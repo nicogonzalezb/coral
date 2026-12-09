@@ -2,7 +2,7 @@
 
 Esta es la única guía operativa del monorepo. Los archivos `CLAUDE.md` y `GEMINI.md` solo apuntan aquí.
 
-Documentación de misión, arquitectura y decisiones: (pendiente), todavía no existe en este repo. No inventar su contenido.
+Leer [docs/architecture.md](docs/architecture.md) antes de cambiar arquitectura, datos o dominio. Misión y registro de decisiones: pendientes; no inventar su contenido.
 
 ## Alcance
 

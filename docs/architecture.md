@@ -1,0 +1,37 @@
+# Arquitectura de coral
+
+## Una empresa por instalación, código para muchas
+
+coral se instala para una sola empresa emisora. Una versión alojada aparte, en otro repositorio, atiende a muchas empresas: reutiliza los crates de coral (`domain`, `infra`) como dependencia y añade la capa multiempresa sin copiar código.
+
+- Todas las entidades llevan `empresa_id` desde el inicio.
+- coral limita la instalación a una empresa. La limitación es una regla, no una ausencia del modelo.
+
+## Datos dinámicos
+
+Ningún dato de empresa se escribe en el código. Todo vive en la base de datos:
+
+- NIT y DV, razón social, régimen y responsabilidades.
+- Resolución de facturación: prefijo, rangos y vigencia.
+- Certificado .p12 y su clave.
+- Credenciales del proveedor de facturación.
+- Ambiente: habilitación o producción.
+- Logo y datos de contacto para la representación gráfica.
+
+Los datos se cargan con una configuración inicial. El archivo declarativo `empresa.example.toml` documenta cada campo y nunca lleva valores reales.
+
+## Usuarios
+
+Varios usuarios por empresa, con roles.
+
+## Secretos
+
+El certificado, su clave y las credenciales del proveedor se guardan cifrados en la base de datos. La llave de cifrado viene del entorno y nunca se guarda en la base.
+
+## Proveedor de facturación
+
+El proveedor va detrás de un adaptador en `crates/infra`. Matías es el primero, no el único.
+
+## Base de datos
+
+PostgreSQL estándar. Desarrollo y la versión alojada usan Neon por sus ramas, pero el código no depende de nada exclusivo de Neon: quien instale coral puede usar cualquier PostgreSQL.
