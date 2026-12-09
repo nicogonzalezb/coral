@@ -1,0 +1,21 @@
+# Rust
+target/
+
+# Node / frontend
+node_modules/
+dist/
+
+# Secretos y entorno local
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Playwright
+test-results/
+playwright-report/
+
+# Sistema
+.DS_Store

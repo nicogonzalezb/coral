@@ -1,0 +1,8 @@
+[package]
+name = "coral-api"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+coral-domain = { path = "../domain" }
+coral-infra = { path = "../infra" }
