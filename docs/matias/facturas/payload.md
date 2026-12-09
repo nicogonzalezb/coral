@@ -126,8 +126,8 @@ No enviar `send_to_queue`: con `1` responde **400** y no consume consecutivo; em
 | Campo | Tipo | Oblig. | Tag | Fuente |
 |-------|------|--------|-----|--------|
 | `line_extension_amount` | string | Sí | O | AG, BF |
-| `tax_exclusive_amount` | string | Sí | `"0"` si no hay impuestos | O | AG, BF |
-| `tax_inclusive_amount` | string | Sí | **C6** | AG, BF |
+| `tax_exclusive_amount` | string | Sí (`"0"` si no hay impuestos) | O | AG, BF |
+| `tax_inclusive_amount` | string | Sí | C | AG, BF (C6) |
 | `payable_amount` | string/number | Sí | O | AG, BF |
 | `total_allowance`, `total_charges` | string | No | O | BF (no OA) |
 | `pre_paid_amount` | string | No | O | BF (no OA) |
