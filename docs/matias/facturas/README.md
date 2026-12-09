@@ -1,29 +1,63 @@
 # Facturación electrónica de venta — API Matías (UBL 2.1 / DIAN Colombia)
 
-Documentación **piloto** para agentes que implementen el adaptador del proveedor (crate `infra`) hacia Matías (LOPEZSOFT). Alcance: **factura electrónica de venta** (`type_document_id` **7**), emisión manual y autoincremento, consultas, PDF/XML, resoluciones y catálogos necesarios.
+> Fuentes descargadas 2026-12-09 de docs.matias-api.com · API v3.12.0 (ver C9) · Tags y siglas: README.md
 
-**Fuera de alcance:** nómina, documento soporte, POS (`20`), RADIAN, sector salud, webhooks, bulk, membresías, notas crédito/débito (`5`/`4`) salvo mención como área aparte.
+Documentación **piloto** para agentes que implementen el adaptador del proveedor (crate `infra`) hacia Matías (LOPEZSOFT). Alcance: **factura electrónica de venta** (`type_document_id` **7**, ver C1), emisión manual y autoincremento, consultas, PDF/XML, resoluciones y catálogos necesarios.
 
-## Leyenda de etiquetas
+**Fuera de alcance:** nómina, documento soporte, POS (`20`), RADIAN, sector salud, webhooks, bulk (salvo mención de `POST /bulk/documents` para asíncrono), membresías, notas crédito/débito (`5`/`4`) salvo mención como área aparte.
 
-| Etiqueta | Significado |
-|----------|-------------|
-| [oficial] | Afirmación respaldada por fuentes Matías listadas al pie de cada sección |
-| [inferido] | Deducción explícita (se indica el origen) |
-| [verificado en sandbox] | Comportamiento probado en sandbox; no aparece o contradice parte de la documentación publicada |
-| [no documentado] | No consta en las fuentes consultadas |
+## Tags y siglas de fuente
+
+| Tag | Significado |
+|-----|-------------|
+| **O** | Oficial (documentación Matías) |
+| **I** | Inferido (origen indicado en celda o nota) |
+| **S** | Verificado en sandbox por pruebas previas; detalle en [contradicciones.md](contradicciones.md) |
+| **N** | No documentado en fuentes consultadas |
+| **C** | Contradicción entre fuentes; id en [contradicciones.md](contradicciones.md) |
+
+| Sigla | Archivo |
+|-------|---------|
+| OA | `openapi.json` |
+| BF | `docs/docs_billing-fields.md` |
+| IP | `docs/invoices-pos.md` |
+| QS | `docs/queries-status.md` |
+| AI | `docs/autoincrement.md` |
+| DR | `docs/dian-resolutions.md` |
+| PD | `docs/public-dian.md` |
+| RJ | `docs/docs_response-json.md` |
+| MV | `docs/docs_sandbox_magic-values.md` |
+| CE | `docs/docs_use-cases_common-errors.md` |
+| AG | `ai/AGENTS.md` |
+| SK | `ai/SKILL.md` |
+| PM | `sandbox-quickstart.postman_collection.json` |
+| QK | `docs/docs_sandbox_quickstart.md` |
+| IA | `docs/intro-auth.md` |
+| ES | `docs/email-sending.md` |
+| DI | `docs/docs_intro.md` |
+
+**Qué fuente manda** cuando difieren:
+
+1. Comportamiento real en sandbox (**S**) para decidir implementación.
+2. **OA** para rutas, métodos, códigos HTTP y nombres de schema.
+3. **BF** para campos, defaults y reglas de cálculo (el schema OA es incompleto).
+4. **AG/SK** para idempotencia y reintento.
+5. **IP/RJ/CE** para respuestas y errores.
+6. **PM** solo para ejemplos.
+
+Toda divergencia se registra en [contradicciones.md](contradicciones.md).
 
 ## Ambientes
 
-| Ambiente | Base URL API | Etiqueta |
-|----------|--------------|----------|
-| Sandbox | `https://sandbox-api.matias-api.com/api/ubl2.1` | [oficial] |
-| Producción | Entregada al contratar el servicio (`{{url}}` en docs) | [oficial] |
-| URL fija de producción pública | — | [no documentado] |
+| Ambiente | Base URL API | Tag | Fuente |
+|----------|--------------|-----|--------|
+| Sandbox (rutas emisión) | `https://sandbox-api.matias-api.com/api/ubl2.1` | O | QK |
+| Sandbox (host en OA `servers`) | `https://sandbox-api.matias-api.com` | O | OA |
+| Producción | URL al contratar (`{{url}}` en docs) | C | **C11**, IP, AG, DI |
 
-Cuentas y tokens de sandbox y producción son independientes. [oficial]
+Cuentas y tokens de sandbox y producción son independientes.
 
-Portal sandbox: `https://sandbox-auth.matias-api.com/` [oficial]
+Portal sandbox: `https://sandbox-auth.matias-api.com/`
 
 ## Autenticación y cabeceras
 
@@ -35,70 +69,65 @@ Content-Type: application/json
 Accept: application/json
 ```
 
-| Cabecera | Notas | Etiqueta |
-|----------|-------|----------|
-| `Authorization` | OAuth2 (`POST /auth/login`) o PAT (`POST /tokens`) | [oficial] |
-| `Accept: application/json` | Sin ella, 401/422 pueden responder HTML 302 en lugar de JSON | [oficial] |
-| `?client_uuid=` | Casa de Software: operar en nombre de cliente | [oficial] |
+| Cabecera | Notas | Tag | Fuente |
+|----------|-------|-----|--------|
+| `Authorization` | OAuth2 (`POST /auth/login`) o PAT (`POST /tokens`; máx. 10/día, token visible una vez, **IA**) | O | OA, IA |
+| `Accept: application/json` | Sin ella, 401/422 pueden responder redirección HTML 302 en lugar de JSON | O | AG, RJ |
+| `?client_uuid=` | Casa de Software: operar en nombre de cliente | O | QS, IP |
 
-Multi-tenant: `POST /invoice?client_uuid=UUID_CLIENTE` [oficial]
+Multi-tenant: `POST /invoice?client_uuid=UUID_CLIENTE`
 
 ## Tipo de documento (factura de venta)
 
-| Campo | Valor correcto FEV | Etiqueta |
-|-------|-------------------|----------|
-| `type_document_id` | **7** (code DIAN 01, CUFE-SHA384) | [oficial] en `docs_billing-fields.md`; [verificado en sandbox] en `GET /document-type` |
-| Referencia obsoleta en web | Algunas páginas listan `type_document_id: 1` para FEV | [oficial] en `invoices-pos.md` pero contradice catálogo y sandbox |
+| Campo | Valor FEV | Tag | Fuente |
+|-------|-----------|-----|--------|
+| `type_document_id` | **7** (code DIAN 01, CUFE-SHA384) | C1 | BF, DR, S1 |
+| Referencias obsoletas | Algunas páginas listan `1` para FEV; IP tabla nombra 7 como sector salud | C1 | IP |
 
-Otros tipos (solo referencia): POS **20**, nota crédito **5**, nota débito **4**. [verificado en sandbox] + [oficial] en `docs_billing-fields.md`
+Otros tipos (referencia): POS **20**, nota crédito **5**, nota débito **4**.
 
-Matías **no** expone catálogo de clientes ni de productos: cada emisión lleva `customer` y `lines` completos. [verificado en sandbox] (tarea piloto; coherente con ausencia de endpoints CRUD de terceros/ítems en OpenAPI para facturación)
+Cada emisión lleva `lines` completos; `customer` según **OA**/**BF** y variantes consumidor final (**C14**, **S3**). `GET /company/customers` lista empresas cliente de Casa de Software (`client_uuid`), no adquirentes. `GET /acquirer` consulta adquirente ante la DIAN (403 en sandbox).
 
 ## Flujo de emisión (manual)
 
-1. **Token** — PAT recomendado para servidor a servidor. [oficial]
-2. **Resolución** — `GET /resolutions` (o datos conocidos de sandbox). `resolution_number` + `prefix` identifican el rango. [oficial]
-3. **Catálogos** — Públicos sin token (`GET /payment-means`, `GET /taxes`, etc.). Ver [endpoints.md](endpoints.md). [oficial]
-4. **Armar JSON** — Reglas en [payload.md](payload.md). Incluir `uuid` v4 en raíz (idempotencia). [oficial]
-5. **`POST /invoice`** — Consecutivo en `document_number` (sin prefijo). [oficial]
-6. **Interpretar respuesta** — Ver siguiente sección. [oficial]
-7. **Post-aceptación** — PDF (`graphic_representation` / `POST /documents/pdf/{trackId}`), XML, correo opcional. [oficial]
+1. **Token** — PAT recomendado servidor a servidor.
+2. **Resolución** — `GET /resolutions`. `resolution_number` + `prefix` identifican el rango.
+3. **Catálogos** — Públicos sin token; ver [endpoints.md](endpoints.md).
+4. **Armar JSON** — [payload.md](payload.md). Incluir `uuid` UUID v4 (idempotencia, **AG/SK**).
+5. **`POST /invoice`** — Consecutivo en `document_number` (sin prefijo).
+6. **Interpretar respuesta** — Sección siguiente.
+7. **Post-aceptación** — PDF, XML, correo opcional.
 
 ### Variante autoincremento
 
-1. Mismo JSON que manual **sin** `document_number`. [oficial]
-2. `POST /auto-increment/invoices` con `resolution_number` y `prefix`. [oficial]
-3. Si rechazo DIAN: corregir y `PATCH /auto-increment/invoices/{uuid_envío}` (no nuevo POST). [oficial]
+1. Mismo JSON **sin** `document_number`.
+2. `POST /auto-increment/invoices` con `resolution_number` y `prefix` (si aplica).
+3. Rechazo DIAN: `PATCH /auto-increment/invoices/{uuid_envío}` (no nuevo POST).
 
-En sandbox, autoincremento **sin** `prefix` puede responder 404 de resolución activa; **con** `prefix` en body funciona y el consecutivo avanza solo. [verificado en sandbox]
+Autoincremento: ver **S2** y [errores-y-reintentos.md](errores-y-reintentos.md) (huecos en numeración, **AI**).
 
 ## Interpretación de la respuesta de emisión
 
-| Señal | Significado | Acción | Etiqueta |
-|-------|-------------|--------|----------|
-| HTTP **200** + `success: true` | La API procesó y la DIAN **respondió** | No asumir aceptación | [oficial] |
-| `response.IsValid` = `"true"` y `StatusCode` = `"00"` | Documento **autorizado** | Persistir CUFE (`XmlDocumentKey`), adjuntos | [oficial] |
-| `response.IsValid` = `"false"` | **Rechazo DIAN** (sigue HTTP 200) | Corregir payload; reemitir con **mismo** `document_number` | [oficial] |
-| `StatusCode` = `"98"` | En validación en DIAN | Consultar estado; no cambiar consecutivo | [oficial] |
-| HTTP **422** | Validación JSON **antes** de DIAN | Corregir `errors` | [oficial] |
-| HTTP **409** / **503** / **500** + códigos | Concurrencia / incertidumbre | Ver [errores-y-reintentos.md](errores-y-reintentos.md) | [oficial] |
+| Señal | Significado | Acción | Tag | Fuente |
+|-------|-------------|--------|-----|--------|
+| HTTP **200** + `success: true` | API procesó; DIAN **respondió** | No asumir aceptación | O | RJ, IP |
+| `response.IsValid` = `"true"` y `StatusCode` = `"00"` | **Autorizado** | Persistir CUFE, adjuntos | O | RJ |
+| `StatusCode` = `"98"` | En validación DIAN (`IsValid` puede ser `"false"` mientras procesa) | Evaluar **antes** que rechazo; poll; no cambiar consecutivo | O | RJ |
+| `response.IsValid` = `"false"` y `StatusCode` ≠ `"98"` | Rechazo DIAN (sigue HTTP 200) | Corregir; **mismo** `document_number` | O | IP, RJ |
+| HTTP **422** | Validación JSON pre-DIAN | Corregir `errors` | O | RJ, OA |
+| HTTP **409** / **503** / **500** | Concurrencia / incertidumbre | [errores-y-reintentos.md](errores-y-reintentos.md) | O | AG, IP, RJ |
 
-Campos útiles en aceptación: `uuid` (id del **envío** en Matías), `XmlDocumentKey` (CUFE), `response`, `XmlBase64Bytes`, `AttachedDocument`, `qr`, `pdf`, `warnings`. [oficial]
+Campos útiles: `uuid` (envío Matías), `XmlDocumentKey` (CUFE), `response`, `XmlBase64Bytes`, `AttachedDocument`, `qr`, `pdf`, `warnings`.
 
-`warnings` no implica reenviar el documento a la DIAN. [oficial]
+`warnings` no implica reenviar el documento a la DIAN.
 
 ## Índice
 
 | Archivo | Contenido |
 |---------|-----------|
-| [endpoints.md](endpoints.md) | Tabla de rutas, catálogos, query params |
-| [payload.md](payload.md) | Campos `POST /invoice`, totales, ejemplo mínimo |
-| [errores-y-reintentos.md](errores-y-reintentos.md) | HTTP, códigos, árbol de reintento, magic values sandbox |
+| [endpoints.md](endpoints.md) | Rutas, catálogos, query params |
+| [payload.md](payload.md) | Campos `POST /invoice`, totales, ejemplos |
+| [errores-y-reintentos.md](errores-y-reintentos.md) | HTTP, códigos, reintento, magic values |
+| [contradicciones.md](contradicciones.md) | C1–C18, S1–S4 |
 
-## Fuentes (solo lectura, fuera del repo coral)
-
-`openapi.json`, `ai/AGENTS.md`, `ai/SKILL.md`, `docs/docs_billing-fields.md`, `docs/invoices-pos.md`, `docs/queries-status.md`, `docs/docs_response-json.md`, `docs/autoincrement.md`, `docs/dian-resolutions.md`, `docs/public-dian.md`, `docs/docs_sandbox_magic-values.md`, `docs/docs_use-cases_common-errors.md`, `docs/intro-auth.md`, `sandbox-quickstart.postman_collection.json` (sección 3.1), `packs/troubleshooting-errors.md` (consultas parciales).
-
----
-
-Fuentes de esta página: `ai/AGENTS.md`, `ai/SKILL.md`, `docs/intro-auth.md`, `docs/invoices-pos.md`, `docs/docs_billing-fields.md`, `docs/autoincrement.md`, `docs/docs_response-json.md`. Los hechos [verificado en sandbox] vienen de pruebas reales previas, no de documentación oficial.
+Fuentes locales de referencia (solo lectura, fuera del repo coral): ver siglas arriba.

@@ -1,107 +1,96 @@
 # Endpoints — factura electrónica de venta (type_document_id 7)
 
-Rutas relativas a la base `https://sandbox-api.matias-api.com/api/ubl2.1` (sandbox) o `{{url}}` (producción). [oficial]
+> Fuentes descargadas 2026-12-09 de docs.matias-api.com · API v3.12.0 (ver C9) · Tags y siglas: README.md
 
-**Prefijo OpenAPI:** las rutas en `openapi.json` incluyen `/api/ubl2.1`; en esta tabla se omiten por brevedad (como en la documentación Matías). [oficial]
+Rutas relativas a `https://sandbox-api.matias-api.com/api/ubl2.1` (sandbox) o `{{url}}` (producción).
 
-Leyenda: [oficial] | [inferido] | [verificado en sandbox] | [no documentado]
+En **OA** las rutas incluyen `/api/ubl2.1`; aquí se omiten como en la documentación Matías.
 
 ## Emisión y numeración
 
-| Método | Ruta | Propósito | Requerido (request) | Respuesta esencial | Etiqueta |
-|--------|------|-----------|----------------------|-------------------|----------|
-| POST | `/invoice` | Emitir FEV con `document_number` manual | Body: ver [payload.md](payload.md). Query opcional: `client_uuid` | HTTP 200: `uuid`, `XmlDocumentKey`, `response.IsValid`, `response.StatusCode`; 409/503 con `code` | [oficial] OpenAPI + `invoices-pos.md` |
-| POST | `/auto-increment/invoices` | FEV; Matías asigna consecutivo | Igual que `/invoice` **sin** `document_number`; `resolution_number`, `prefix` (si aplica resolución) | Misma forma que `/invoice`; número asignado en respuesta/mensaje DIAN | [oficial] `autoincrement.md` |
-| PATCH | `/auto-increment/invoices/{uuid}` | Reenviar FEV autoincrement rechazada | `uuid` = uuid del **envío**; body corregido (sin nuevo consecutivo) | Como emisión; 404 si envío inexistente; 400 si ya validado | [oficial] OpenAPI + `autoincrement.md` |
+| Método | Ruta | Propósito | Requerido (request) | Respuesta esencial | Tag | Fuente |
+|--------|------|-----------|----------------------|-------------------|-----|--------|
+| POST | `/invoice` | Emitir FEV con `document_number` manual | Body: [payload.md](payload.md). Query: `client_uuid` opcional | 200: `uuid`, `XmlDocumentKey`, `response`; 409/503 con `code` | O | OA, IP |
+| POST | `/auto-increment/invoices` | FEV; Matías asigna consecutivo | Como `/invoice` **sin** `document_number`; `resolution_number`, `prefix` si aplica | Como `/invoice` | O | AI, OA |
+| PATCH | `/auto-increment/invoices/{uuid}` | Reenviar FEV autoincrement rechazada | `uuid` del envío; body corregido | Como emisión; 404 inexistente; 400 si ya validado (C2) | O | AI, OA |
 
-Notas:
-
-- En OpenAPI, `InvoiceRequest.required` no lista `document_number` ni `operation_type_id`; la guía de campos los exige en `POST /invoice`. [oficial] OpenAPI vs [oficial] `docs_billing-fields.md` — tratar ambos como obligatorios en manual es [inferido] priorizando `docs_billing-fields.md`.
-- Autoincremento: enviar `document_number` → HTTP 422. [oficial]
-- Autoincremento sin resolución activa (`resolution_number`/`prefix`) → HTTP 404. [oficial]; sin `prefix` en sandbox → 404 en pruebas piloto [verificado en sandbox].
+- **OA** `InvoiceRequest.required` no lista `document_number` ni `operation_type_id`; **BF** los exige en manual (**O** BF, **I** priorizar BF).
+- Autoincremento con `document_number` → 422 (**O** AI).
+- Sin resolución activa → 404 (**O** AI); sin `prefix` en sandbox → **S2**.
 
 ## Consulta y listado
 
-| Método | Ruta | Propósito | Requerido | Respuesta esencial | Etiqueta |
-|--------|------|-----------|-----------|-------------------|----------|
-| GET | `/documents/{uuid}` | Detalle por uuid de envío o uuid anti-duplicados del body | `uuid` path | `dataRecord` o `null` (200 si no existe); 400 si uuid mal formado | [oficial] `queries-status.md` |
-| GET | `/documents` | Listado/búsqueda | Auth; filtros opcionales: `number`, `prefix`, `resolution`, `document_type`, fechas, `limit` (máx. 50) | `dataRecords.data[]` con `uuid`, `document_number`, `is_valid` | [oficial] |
-| GET | `/documents/last` | Último documento válido de una resolución | `resolution` query; `prefix` opcional | `dataRecords.data` con último válido | [oficial] |
-| GET | `/status` | Estado **interno** Matías + QR | Al menos un criterio (`number`, `prefix`, `resolution`, `order_number`, …) | `document.validation_state`, `document.document_key`, `is_valid` | [oficial] |
-| POST | `/status/document/{trackId}` | Estado en **producción** vía DIAN | `trackId` = CUFE/CUDE | `response` DIAN, `is_valid` | [oficial] OpenAPI + `queries-status.md` |
+| Método | Ruta | Propósito | Requerido | Respuesta esencial | Tag | Fuente |
+|--------|------|-----------|-----------|-------------------|-----|--------|
+| GET | `/documents/{uuid}` | Detalle por uuid de envío o del body | `uuid` path | `dataRecord` o `null` (**C3**); 400 uuid mal formado | C | QS, OA |
+| GET | `/documents` | Listado/búsqueda | Auth; filtros: ver nota C8 | `dataRecords.data[]` | C | QS, OA |
+| GET | `/documents/last` | Último documento válido | `resolution` (+ `prefix` en QS); OA solo `client_uuid` (**C8**) | Último válido | C | QS, OA |
+| GET | `/status` | Estado interno Matías + QR | Query: `number` **con prefijo** (ej. `LZT836`, **OA**), `prefix`, `resolution`, … | `document.validation_state`, `document.document_key`, `document.is_valid` | O | QS, OA |
+| POST | `/status/document/{trackId}` | Estado en **producción** vía DIAN | `trackId` = CUFE | `response` DIAN, `is_valid` | O | OA, QS |
 
-Endpoints de estado en habilitación (no flujo sandbox estándar): `POST /status/zip/{trackId}`, `POST /status/document/test/{trackId}`. [oficial] Solo mención; detalle fuera del alcance piloto salvo integración habilitación.
+Parámetros **QS** para `GET /documents` (no todos en **OA**): `order_number`, `query`, `number`, `prefix`, `resolution`, `document_type`, `document_key`, `document_status`, `limit` (máx. 50), `start_date`, `end_date`, `client_uuid` vs **OA** `page`/`per_page` (default 15) — ver **C8**. En `GET /status`, `number` incluye prefijo (distinto de `document_number` en `POST /invoice`).
 
-| Método | Ruta | En OpenAPI | Etiqueta |
-|--------|------|------------|----------|
-| POST | `/status/zip/{trackId}` | Sí | [oficial] |
-| POST | `/status/document/test/{trackId}` | Sí | [oficial] |
+Endpoints de habilitación (no flujo sandbox estándar): `POST /status/zip/{trackId}`, `POST /status/document/test/{trackId}` (**O** OA).
 
 ## Descargas y correo
 
-| Método | Ruta | Propósito | Requerido | Respuesta esencial | Etiqueta |
-|--------|------|-----------|-----------|-------------------|----------|
-| POST | `/documents/pdf/{trackId}` | PDF representación gráfica | `trackId` = CUFE; query `regenerate` 0\|1 | `pdf.url`, `pdf.data` base64 | [oficial] |
-| GET | `/documents/xml/{trackId}` | XML firmado | `trackId` | Archivo/XML en respuesta | [oficial] OpenAPI + `queries-status.md` (solo GET; no hay POST) |
-| POST | `/documents/attached/{trackId}` | ZIP Attached Document | `trackId` | ZIP ApplicationResponse | [oficial] |
-| POST | `/documents/sendmail/{trackId}` | Reenviar correo al adquirente | `trackId` | Mensaje éxito/error | [oficial] |
-| POST | `/documents/{uuid}/resend` | Reconstruir y retransmitir desde historial | `uuid` envío; sin body | Misma respuesta que emisión; fuerza email+PDF | [oficial] `autoincrement.md` / `queries-status.md` |
+| Método | Ruta | Propósito | Requerido | Respuesta esencial | Tag | Fuente |
+|--------|------|-----------|-----------|-------------------|-----|--------|
+| POST | `/documents/pdf/{trackId}` | PDF | `trackId` = CUFE; query `regenerate` 0\|1 (default 0) | **OA:** `pdf.path`, `pdf.outputName`; **QS:** también `pdf.url`, `pdf.data` (**C16**) | C | QS, OA |
+| GET | `/documents/xml/{trackId}` | XML firmado | `trackId` | XML / archivo | C | OA, QS (**C4**); plan de pago (403 FREE) |
+| POST | `/documents/attached/{trackId}` | Archivos adjuntos | `trackId` | ZIP ApplicationResponse (**QS**) | O | QS, OA |
+| POST | `/documents/sendmail/{trackId}` | Reenviar correo adquirente | `trackId`; body JSON obligatorio (**C15**) | Mensaje éxito/error | C | OA, ES |
+| POST | `/documents/{uuid}/resend` | Reconstruir y retransmitir | `uuid` envío; sin body | Como emisión; ver nota abajo | O | AI, OA |
 
-| Método | Ruta | Notas | Etiqueta |
-|--------|------|-------|----------|
-| POST | `/documents/sendmail/to` | Correo libre con adjuntos base64 | Fuera del flujo mínimo FEV; [oficial] en `email-sending.md`, no listado en tarea piloto como obligatorio |
-| GET | `/documents/{uuid}/files` | Archivos por uuid | [oficial] OpenAPI |
-| DELETE | `/documents/{id}` | Solo no validados | [oficial] OpenAPI; `id` numérico, no uuid |
+| Método | Ruta | Notas | Tag | Fuente |
+|--------|------|-------|-----|--------|
+| POST | `/documents/sendmail/to` | Correo libre con adjuntos base64 | O | OA, ES |
+| GET | `/documents/{uuid}/files` | Archivos por uuid | O | OA |
+| DELETE | `/documents/{id}` | Solo no validados; `id` numérico | O | OA, QS |
+
+**`POST /documents/{uuid}/resend`:** reconstruye desde historial; fuerza email+PDF. Si transmite, **CUFE nuevo**; no conserva fecha/hora original ni `health` / `extra_data` (**O** AI). No confundir con PATCH autoincrement.
 
 ## Resoluciones DIAN
 
-| Método | Ruta | Propósito | Requerido | Respuesta esencial | Etiqueta |
-|--------|------|-----------|-----------|-------------------|----------|
-| GET | `/resolutions` | Listar resoluciones empresa | Auth; filtros `query`, `active`, `page`, `limit` | Paginado con `resolution_number`, `prefix`, `type_document_id`, rangos | [oficial] `dian-resolutions.md` |
-| GET | `/resolutions/{id}` | Detalle por id interno | `id` numérico | Objeto resolución | [oficial] |
-| GET | `/numbering-range` | Sincronizar rango con DIAN | Auth | `data` rango; en sandbox puede 403 `NOT_AVAILABLE_IN_SANDBOX` | [oficial] OpenAPI |
+| Método | Ruta | Propósito | Requerido | Respuesta esencial | Tag | Fuente |
+|--------|------|-----------|-----------|-------------------|-----|--------|
+| GET | `/resolutions` | Listar resoluciones | Auth; filtros opcionales **DR**; **OA** solo `client_uuid` | **OA:** `{data:[]}`; **DR:** paginado — **C8** | C | DR, OA |
+| GET | `/resolutions/{id}` | Detalle por id interno | `id` | Objeto (**DR**) vs array en **OA** — **C8** | C | DR, OA |
+| GET | `/numbering-range` | Sincronizar rango DIAN | Auth; QS: `type_id`, `sync`; OA: `client_uuid` | Tres formatos de respuesta — **C8**, **C16**; sandbox 403 `NOT_AVAILABLE_IN_SANDBOX` | C | OA, DR, QS, QK |
 
-**Advertencia:** `GET /numbering-range` **sincroniza** con la DIAN (`?type_id=..&sync=1`); no usarlo como lectura ligera. [oficial] `dian-resolutions.md`. En sandbox la consulta directa a la DIAN no está disponible: registrar la resolución con `POST /resolutions`. [oficial] `docs_sandbox_quickstart.md`
+`GET /numbering-range` **sincroniza** con la DIAN; no usarlo como lectura ligera. En sandbox registrar con `POST /resolutions` (**O** DR, QK).
 
-Creación/actualización resoluciones (`POST/PATCH/DELETE /resolutions`): [oficial] en `dian-resolutions.md`; necesario en onboarding producción, omitido en detalle aquí (configuración, no cada emisión).
+`POST /resolutions` (también sandbox pruebas), `PUT /resolutions/{id}` (objeto completo; falta campo → 500), `DELETE /resolutions/{id}`: onboarding producción (**O** DR); no existe `PATCH`.
 
 ## Catálogos públicos (sin token)
 
-Patrón de respuesta: `dataRecords.data[]` con `id`, `code`, `name`. [oficial] `public-dian.md`
+Patrón: `dataRecords.data[]` con `id`, `code`, `name` (**O** PD).
 
-| Método | Ruta | Uso en FEV | En OpenAPI | Etiqueta |
-|--------|------|------------|------------|----------|
-| GET | `/document-type` | Confirmar `id` 7 para FEV | Sí | [oficial] |
-| GET | `/operation-type` | `operation_type_id` (ej. 1 estándar) | Sí | [oficial] |
-| GET | `/payment-methods` | Contado/crédito (`payment_method_id`) | Sí | [oficial] |
-| GET | `/payment-means` | Medio pago (`means_payment_id`) | Sí | [oficial] |
-| GET | `/taxes` | `tax_id` líneas y cabecera | Sí | [oficial] |
-| GET | `/quantity-units` | `quantity_units_id` en líneas | Sí | [oficial] |
-| GET | `/identity-documents` | `customer.identity_document_id` | Sí | [oficial] |
-| GET | `/organization-type` | `customer.type_organization_id` | Sí | [oficial] |
-| GET | `/fiscal-regime` | `customer.tax_level_id` | Sí | [oficial] |
-| GET | `/accounting-regime` | `customer.tax_regime_id` | Sí | [oficial] |
-| GET | `/cities` | `customer.city_id` | Sí | [oficial] |
-| GET | `/countries` | `customer.country_id` | Sí | [oficial] |
-| GET | `/currencies` | `currency_id` moneda extranjera | Sí | [oficial] |
-| GET | `/type-item-identifications` | `lines.type_item_identifications_id` | Sí | [oficial] |
-| GET | `/reference-price` | `lines.reference_price_id` | Sí | [oficial] |
-| GET | `/discount-codes` | Descuentos/cargos | Sí | [oficial] |
-| GET | `/delivery-conditions` | Exportación INCOTERMS | Sí | [oficial] |
+| Método | Ruta | Uso en FEV | En OA | Tag | Fuente |
+|--------|------|------------|-------|-----|--------|
+| GET | `/document-type` | Confirmar id 7 (C1, S1) | Sí | C | OA, PD |
+| GET | `/operation-type` | `operation_type_id` (1 estándar; no 3 en FEV, **C7**) | Sí | O | BF, OA, RJ |
+| GET | `/payment-methods` | `payment_method_id` | Sí | O | OA |
+| GET | `/payment-means` | `means_payment_id` | Sí | O | OA |
+| GET | `/taxes` | `tax_id` líneas/cabecera | Sí | O | OA |
+| GET | `/quantity-units` | `quantity_units_id` | Sí | O | OA |
+| GET | `/identity-documents` | `customer.identity_document_id` | Sí | O | OA |
+| GET | `/organization-type` | `customer.type_organization_id` | Sí | O | OA |
+| GET | `/fiscal-regime` | `customer.tax_level_id` | Sí | O | OA |
+| GET | `/accounting-regime` | `customer.tax_regime_id` | Sí | O | OA |
+| GET | `/cities` | `customer.city_id` | Sí | O | OA |
+| GET | `/countries` | `customer.country_id` | Sí | O | OA |
+| GET | `/currencies` | `currency_id` | Sí | O | OA |
+| GET | `/type-item-identifications` | `lines.type_item_identifications_id` | Sí | O | OA |
+| GET | `/reference-price` | `lines.reference_price_id` | Sí | O | OA |
+| GET | `/discount-codes` | Descuentos/cargos | Sí | O | OA |
+| GET | `/delivery-conditions` | Exportación INCOTERMS | Sí | O | OA |
 
-Auxiliares públicos:
+Auxiliares públicos (**C10**):
 
-| Método | Ruta | Uso | Etiqueta |
-|--------|------|-----|----------|
-| GET | `/digit-verification?Number=` (alias `/dv/{nit}`) | DV módulo 11 | [oficial] `public-dian.md`; en OpenAPI cuelga de `/api/digit-verification`, **sin** `/ubl2.1` (base distinta; confirmar en sandbox) |
-| GET | `/numbers-to-letters` | Leyenda PDF | [oficial] `public-dian.md`; en OpenAPI cuelga de `/api/numbers-to-letters`, **sin** `/ubl2.1` |
+| Método | Ruta | Uso | Tag | Fuente |
+|--------|------|-----|-----|--------|
+| GET | `/digit-verification?Number=` (alias `/dv/{nit}` en PD) | DV módulo 11 | C | PD, OA |
+| GET | `/numbers-to-letters` | Leyenda PDF; query `number`, `money`, `money2`; alias `/numbersToLetters/{numero}` (**PD**) | C | PD, OA (**C16**) |
 
-## Resumen de conteo
-
-- **Endpoints operativos FEV (tabla principal):** 17 rutas listadas (emisión, consulta, descarga, resoluciones, estado producción).
-- **Catálogos públicos citados:** 16 (+ 2 auxiliares).
-- Rutas contrastadas contra `openapi.json` (auditoría): todas existen, salvo la nota de base distinta de los dos auxiliares.
-
----
-
-Fuentes: `openapi.json`, `docs/invoices-pos.md`, `docs/queries-status.md`, `docs/autoincrement.md`, `docs/dian-resolutions.md`, `docs/public-dian.md`, `ai/AGENTS.md`.
+Rutas contrastadas contra OA; auxiliares pueden colgar de `/api/` sin `/ubl2.1`.

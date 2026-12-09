@@ -1,162 +1,158 @@
 # Payload `POST /invoice` — factura de venta (`type_document_id: 7`)
 
-Schema OpenAPI: `InvoiceRequest` (+ `attachments` opcional en `/invoice`). [oficial] `openapi.json`
+> Fuentes descargadas 2026-12-09 de docs.matias-api.com · API v3.12.0 (ver C9) · Tags y siglas: README.md
 
-Leyenda: [oficial] | [inferido] | [verificado en sandbox] | [no documentado]
+Schema OA: `InvoiceRequest` (+ `attachments` opcional en `/invoice`). Muchos campos de emisión solo están en **BF**; confirmar en sandbox.
 
 ## Obligatoriedad consolidada
 
-| Ámbito | Campos obligatorios FEV | Fuente |
-|--------|-------------------------|--------|
-| OpenAPI `InvoiceRequest.required` | `resolution_number`, `type_document_id`, `payments`, `customer`, `lines`, `legal_monetary_totals` | [oficial] |
-| Guía de campos (`docs_billing-fields`) | Además: `document_number`, `operation_type_id`, `prefix` si la resolución tiene prefijo | [oficial] |
-| Práctica recomendada coral | Tratar como obligatorios en manual: OpenAPI ∪ guía de campos + `uuid` v4 (idempotencia) | [inferido] de `ai/AGENTS.md` |
+| Ámbito | Campos obligatorios FEV | Tag | Fuente |
+|--------|-------------------------|-----|--------|
+| OA `InvoiceRequest.required` | `resolution_number`, `type_document_id`, `payments`, `customer`, `lines`, `legal_monetary_totals` | O | OA |
+| BF | Además: `document_number`, `operation_type_id`, `prefix` si la resolución tiene prefijo | O | BF |
+| Práctica coral | OA ∪ BF + `uuid` UUID v4 (idempotencia) | O | AG, SK |
 
-En `POST /auto-increment/invoices`: **no** enviar `document_number`. [oficial]
+En `POST /auto-increment/invoices`: **no** enviar `document_number` (**O** AI).
+
+No enviar `send_to_queue`: con `1` responde **400** y no consume consecutivo; emisión asíncrona → `POST /bulk/documents` (otra área) (**O** BF, RJ).
 
 ---
 
 ## Cabecera y numeración
 
-| Campo | Tipo | Oblig. | Catálogo / enum | Etiqueta |
-|-------|------|--------|-----------------|----------|
-| `resolution_number` | string | Sí | Resolución DIAN en Matías (`GET /resolutions`) | [oficial] |
-| `prefix` | string | Condicional | Debe coincidir con resolución activa | [oficial] |
-| `document_number` | int/string | Sí en manual | Entero sin prefijo, dentro del rango | [oficial] |
-| `uuid` | string (UUID) | Recomendado | Anti-duplicados; reintento seguro | [oficial] |
-| `type_document_id` | int | Sí | **7** = FEV | [oficial]; no usar **1** de ejemplos viejos [verificado en sandbox] |
-| `operation_type_id` | int | Sí | **1** estándar (`GET /operation-type`) | [oficial] campos; ausente en OpenAPI required [inferido] |
-| `date` | string `YYYY-MM-DD` | No | Default: hoy servidor | [oficial] |
-| `time` | string `HH:mm:ss` | No | Default: hora servidor | [oficial] |
-| `notes` | string | No | Observación cabecera → XML/PDF | [oficial] |
-| `currency_id` | int | No | Default COP **272**; extranjera: `GET /currencies` | [oficial] |
-| `payment_exchange_rate` | object | Condicional | Moneda ≠ COP o exportación (`type_document_id` 8) | [oficial] |
-| `graphic_representation` | int 0\|1 | No | PDF en respuesta | [oficial] |
-| `send_email` | int 0\|1 | No | Email a `customer.email` | [oficial] |
-| `rounding` | number | No | Alias de `legal_monetary_totals.payable_rounding_amount` | [oficial] |
-| `companyId` | uuid | No | Multi-cliente (alternativa a `client_uuid` query) | [oficial] OpenAPI |
-| `order_reference` | object | No | `reference_number`, `reference_date` | [oficial] OpenAPI |
-| `document_signature` | object | No | `cashier`, `seller` (PDF) | [oficial] |
-| `report_header` | object | No | Plantilla PDF | [oficial] |
-| `allowance_charges` | array | No | Descuentos/cargos globales no base | [oficial] |
-| `deliveries`, `delivery_terms` | — | No | Logística / exportación | [oficial] |
-| `shareholders` | array | No | Consorcio UT | [oficial] |
-| `health`, `prepaid_payments` | — | No | Sector salud | Fuera alcance FEV estándar |
-| `point_of_sale`, `software_manufacturer` | — | Cond. | Solo `type_document_id` 20 | Fuera alcance |
-| `additional_document_reference` | array | Cond. | Contingencia tipo 9 | Solo si `type_document_id` 9/10 |
+| Campo | Tipo | Oblig. | Catálogo / enum | Tag | Fuente |
+|-------|------|--------|-----------------|-----|--------|
+| `resolution_number` | string | Sí | `GET /resolutions` | O | OA, BF |
+| `prefix` | string | Condicional | Resolución activa | O | BF |
+| `document_number` | int/string | Sí manual | Sin prefijo, en rango; no está en schema **OA** `InvoiceRequest` | O | BF, PM |
+| `uuid` | string (UUID) | Recomendado | Anti-duplicados | O | BF (no en OA schema) |
+| `type_document_id` | int | Sí | **7** FEV (**C1**) | C | BF, S1 |
+| `operation_type_id` | int | Sí | **1** estándar; no **3** (**C7**) | O | BF (no en OA required) |
+| `date` | string | No | `YYYY-MM-DD`; default hoy | O | BF (no OA) |
+| `time` | string | No | `HH:mm:ss`; default hora servidor | O | BF (no OA) |
+| `notes` | string | No | XML/PDF | O | OA |
+| `currency_id` | int | No | Resolver con `GET /currencies` (**C12**) | C | BF, OA |
+| `payment_exchange_rate` | object | Condicional | Moneda ≠ COP / exportación | O | BF (no OA) |
+| `graphic_representation` | int 0\|1 | No | PDF en respuesta (**C5**) | O | BF (no OA) |
+| `send_email` | int 0\|1 | No | Email automático (**C5**) | C | BF, OA |
+| `rounding` | number | No | Alias `payable_rounding_amount` | O | BF |
+| `companyId` | uuid | No | Multi-cliente | O | OA |
+| `order_reference` | object | No | | O | OA |
+| `document_signature` | object | No | PDF | O | OA |
+| `report_header` | object | No | Plantilla PDF | O | OA |
+| `allowance_charges` | array | No | Descuentos/cargos globales | O | BF (no OA) |
+| `deliveries`, `delivery_terms` | — | No | Logística | O | BF |
+| `shareholders` | array | No | Consorcio UT | O | OA |
+| `health`, `prepaid_payments` | — | No | Sector salud | — | Fuera alcance |
+| `point_of_sale`, `software_manufacturer` | — | Cond. | Solo tipo 20 | — | Fuera alcance |
+| `additional_document_reference` | array | Cond. | Obligatorio tipo **9** (03); opcional tipo **10** (04) | O | BF |
 
 ---
 
 ## `customer`
 
-| Campo | Tipo | Oblig. | Catálogo | Etiqueta |
-|-------|------|--------|----------|----------|
-| `company_name` | string | Sí | — | [oficial] |
-| `dni` | string | Sí | Solo dígitos, **sin** DV | [oficial] |
-| `email` | string | Sí | Placeholder: `correo@example.com` | [oficial] |
-| `identity_document_id` | int/string | No (default 3 NIT) | `GET /identity-documents` | [oficial] |
-| `type_organization_id` | int | No (default 2 natural) | `GET /organization-type` | [oficial] |
-| `tax_regime_id` | int | No (default 2) | `GET /accounting-regime` | [oficial] |
-| `tax_level_id` | int | No (default 5) | `GET /fiscal-regime` | [oficial] |
-| `country_id` | int/string | No (45 CO) | `GET /countries` | [oficial] |
-| `city_id` | int/string | No* | `GET /cities` | [oficial] |
-| `address` | string | No | Requerida lógica export/no residente | [oficial] |
-| `postal_code` | string | No | | [oficial] |
-| `mobile` | string | No | | [oficial] |
-| `city_name` | string | No | Extranjeros sin `city_id` | [oficial] |
-| `extra_data` | array | No | Solo PDF, no DIAN | [oficial] |
+| Campo | Tipo | Oblig. | Catálogo | Tag | Fuente |
+|-------|------|--------|----------|-----|--------|
+| `company_name` | string | Sí | — | O | BF, OA |
+| `dni` | string | Sí | Solo dígitos, sin DV | O | BF, AG |
+| `email` | string | Sí | Oblig. **BF**; opcional en **CE** | O | BF, OA |
+| `identity_document_id` | int/string | No (3) | `GET /identity-documents` (**C13**) | C | BF, OA |
+| `type_organization_id` | int | No (2) | `GET /organization-type` | O | BF (no OA Customer) |
+| `tax_regime_id` | int | No (2) | `GET /accounting-regime` | O | BF (no OA Customer) |
+| `tax_level_id` | int | No (5) | `GET /fiscal-regime` | O | BF (no OA Customer) |
+| `country_id` | int/string | No (45) | `GET /countries` | O | BF |
+| `city_id` | int/string | No* | `GET /cities` | O | BF |
+| `address` | string | No | Exportación / no residente | O | BF |
+| `postal_code` | string | No | | O | BF |
+| `mobile` | string | No | | O | BF (no OA Customer) |
+| `city_name` | string | No | Extranjeros | O | BF |
+| `extra_data` | array | No | Solo PDF | O | BF (no OA) |
 
-\*Consumidor final en Colombia: sandbox Postman envía ciudad y datos completos; mínimos estrictos para persona natural [no documentado] en una sola tabla — validar 422 en integración.
+\*Consumidor final: omitir `customer` (**pack**), `customer` required en **OA**, o datos mínimos con nombre genérico — **C14**; validar en sandbox.
 
-**DV:** campo `customer.dv` no está en schema OpenAPI `Customer`; consorciados sí admiten `dv`. [oficial] OpenAPI. Cálculo NIT: módulo 11 en `ai/AGENTS.md`.
+**DV:** `customer.dv` no está en OA `Customer`; consorcio sí. Módulo 11 en **AG**.
 
 ---
 
 ## `payments[]`
 
-| Campo | Tipo | Oblig. | Catálogo | Etiqueta |
-|-------|------|--------|----------|----------|
-| `payment_method_id` | int | Sí | **1** contado, **2** crédito (`GET /payment-methods`) | [oficial] |
-| `means_payment_id` | int | Sí | `GET /payment-means` (ej. **10** efectivo) | [oficial] |
-| `value_paid` | string/number | Sí | Debe cuadrar con `payable_amount` | [oficial] |
-| `payment_due_date` | string | Cond. | Obligatorio si crédito | [oficial] |
-| `duration_measure` | string | No | Días crédito | [oficial] |
+| Campo | Tipo | Oblig. | Catálogo | Tag | Fuente |
+|-------|------|--------|----------|-----|--------|
+| `payment_method_id` | int | Sí | 1 contado, 2 crédito | O | BF |
+| `means_payment_id` | int | Sí | ej. 10 efectivo | O | BF |
+| `value_paid` | string/number | Sí | Suma de pagos = `payable_amount` | O | BF |
+| `payment_due_date` | string | Cond. | Si crédito; `YYYY-MM-DD` | O | BF |
+| `duration_measure` | string | No | Días crédito | O | BF |
 
 ---
 
 ## `lines[]` (mínimo 1)
 
-| Campo | Tipo | Oblig. | Catálogo | Etiqueta |
-|-------|------|--------|----------|----------|
-| `invoiced_quantity` | string/number | Sí | | [oficial] |
-| `line_extension_amount` | string | Sí | Ver reglas cálculo | [oficial] |
-| `description` | string | Sí | | [oficial] |
-| `code` | string | Sí | Código ítem (integrador) | [oficial] |
-| `price_amount` | string | Sí | Unitario | [oficial] |
-| `base_quantity` | string | Sí | Típico = `invoiced_quantity` | [oficial] |
-| `quantity_units_id` | string | No (default 1093) | `GET /quantity-units` | [oficial] |
-| `type_item_identifications_id` | string | No (default 4) | `GET /type-item-identifications` | [oficial] |
-| `reference_price_id` | string | No (default 1) | `GET /reference-price` | [oficial] |
-| `free_of_charge_indicator` | bool | No | | [oficial] |
-| `tax_totals[]` | array | Si hay impuesto | Misma forma que cabecera | [oficial] |
-| `tax_retentions[]` | array | No | Retenciones informativas línea | [oficial] |
-| `allowance_charges[]` | array | No | Descuento/cargo línea | [oficial] |
-| `notes` | string | Cond. | AIU `operation_type_id` 2 | [oficial] |
+| Campo | Tipo | Oblig. | Catálogo | Tag | Fuente |
+|-------|------|--------|----------|-----|--------|
+| `invoiced_quantity` | string/number | Sí | **BF** string; **OA** number (**C5**) | C | BF, OA |
+| `line_extension_amount` | string | Sí | Tras descuentos línea | O | BF, AG |
+| `description` | string | Sí | | O | BF, OA |
+| `code` | string | Sí | Código ítem integrador | O | BF |
+| `price_amount` | string/number | Sí | Unitario (**C5**) | C | BF, OA |
+| `base_quantity` | string/number | Sí | Típico = cantidad (**C5**) | C | BF, OA |
+| `quantity_units_id` | string | No (1093) | `GET /quantity-units` | O | BF |
+| `type_item_identifications_id` | string | No (4) | `GET /type-item-identifications` | O | BF |
+| `reference_price_id` | string | No (1) | `GET /reference-price` | O | BF (no OA) |
+| `free_of_charge_indicator` | bool | No | | O | OA |
+| `tax_totals[]` | array | Si hay impuesto | | O | OA |
+| `tax_retentions[]` | array | No | Informativas | O | BF |
+| `allowance_charges[]` | array | No | Descuento/cargo línea | O | BF |
+| `notes` | string | Cond. | AIU tipo 2 | O | BF |
 
 ---
 
 ## `tax_totals[]` (cabecera y línea)
 
-Obligatorio cuando hay impuestos. [oficial]
+| Campo | Tipo | Oblig. | Notas | Tag | Fuente |
+|-------|------|--------|-------|-----|--------|
+| `tax_id` | string/int | Sí | ej. `"1"` IVA (**C5**) | C | BF, OA |
+| `tax_amount` | number | Sí | Cabecera: una entrada por par `(tax_id, percent)`; **BF** agrupa por mismo `tax_id` en texto | O | BF, PM |
+| `taxable_amount` | number | Sí | Base; 0 nominal | O | BF |
+| `percent` | number | Sí | ej. 19 | O | BF |
+| `per_unit_amount`, … | — | Nominal | Impuestos por unidad | O | BF |
 
-| Campo | Tipo | Oblig. | Notas | Etiqueta |
-|-------|------|--------|-------|----------|
-| `tax_id` | string | Sí | ej. **"1"** IVA; `GET /taxes` | [oficial] |
-| `tax_amount` | number | Sí | Suma por `tax_id` en cabecera | [oficial] |
-| `taxable_amount` | number | Sí | Base; **0** en impuestos nominales | [oficial] |
-| `percent` | number | Sí | ej. 19; **0** nominal | [oficial] |
-| `per_unit_amount`, `base_unit_measure`, `quantity_units_id` | — | Nominal | `tax_amount = per_unit × base` exacto | [oficial] |
-
-`tax_retentions[]` (cabecera o línea): `tax_id` 5 ReteIVA, 6 Retefuente, 7 ReteICA — **no** reducen `payable_amount`. [oficial]
+`tax_retentions` 5/6/7: no reducen `payable_amount` (**O** OA, BF).
 
 ---
 
 ## `legal_monetary_totals`
 
-| Campo | Tipo | Oblig. | Etiqueta |
-|-------|------|--------|----------|
-| `line_extension_amount` | string | Sí | Suma líneas (bruto ítems) | [oficial] |
-| `tax_exclusive_amount` | string | Sí | Base imponible total | [oficial] |
-| `tax_inclusive_amount` | string | Sí | Bruto + tributos (sin retenciones) | [oficial] |
-| `payable_amount` | string/number | Sí | Total a pagar | [oficial] |
-| `total_allowance`, `total_charges` | string | No | Descuentos/cargos globales | [oficial] |
-| `pre_paid_amount` | string | No | Anticipos (salud) | [oficial] |
-| `payable_rounding_amount` / `rounding` | number | No | Ajuste VLR01; ± | [oficial] |
+| Campo | Tipo | Oblig. | Tag | Fuente |
+|-------|------|--------|-----|--------|
+| `line_extension_amount` | string | Sí | O | AG, BF |
+| `tax_exclusive_amount` | string | Sí | `"0"` si no hay impuestos | O | AG, BF |
+| `tax_inclusive_amount` | string | Sí | **C6** | AG, BF |
+| `payable_amount` | string/number | Sí | O | AG, BF |
+| `total_allowance`, `total_charges` | string | No | O | BF (no OA) |
+| `pre_paid_amount` | string | No | O | BF (no OA) |
+| `payable_rounding_amount` / `rounding` | number | No | O | BF |
 
 ### Reglas de cálculo
 
-| Regla | Fórmula | Etiqueta |
-|-------|---------|----------|
-| Línea | `line_extension_amount` = `(invoiced_quantity × price_amount) − descuentos_línea + cargos_línea` | [oficial] `ai/AGENTS.md` |
-| Cabecera bruto | `legal_monetary_totals.line_extension_amount` = Σ líneas | [oficial] |
-| Base | `tax_exclusive_amount` = Σ bases / líneas menos descuentos globales que afecten base | [oficial] `ai/AGENTS.md` |
-| Con impuestos | `tax_inclusive_amount` = `tax_exclusive_amount` + Σ `tax_totals[].tax_amount` (excluye retenciones) | [oficial] |
-| Pagar | `payable_amount` = `tax_inclusive_amount` − allowances + charges ± `payable_rounding_amount` (− `pre_paid_amount` si aplica) | [oficial] |
-| IVA línea | `tax_amount` = `taxable_amount × percent / 100` (redondeo consistente con DIAN) | [inferido] de los ejemplos Postman; el error DIAN FAS01A (`ERROR_MATH_ROUNDING`) sanciona totales mal redondeados [oficial] |
-| Exportación | `type_document_id` 8: sin IVA (`tax_totals: []`), moneda ≠ COP | [oficial] `ai/AGENTS.md` |
-
-### NIT y dígito de verificación (módulo 11)
-
-- `dni`: solo dígitos. [oficial]
-- Pesos derecha→izquierda: `3,7,13,17,19,23,29,37,41,43,47,53,59,67,71`. [oficial]
-- `r = suma % 11`; DV = `r` si `r∈{0,1}` else `11−r`. [oficial]
-- API pública: `GET /digit-verification?Number=NIT_EMISOR`. [oficial]
+| Regla | Fórmula | Tag | Fuente |
+|-------|---------|-----|--------|
+| Línea | `(invoiced_quantity × price_amount) − descuentos_línea + cargos_línea` → `line_extension_amount` | O | AG |
+| Cabecera bruto | Σ `line_extension_amount` | O | AG |
+| Base | `tax_exclusive_amount` según bases / descuentos globales | O | AG |
+| Con impuestos | **AG:** `tax_exclusive_amount` + Σ `tax_amount`; **BF:** bruto líneas + tributos (**C6**) | C | AG, BF |
+| Pagar | `tax_inclusive_amount` − allowances + charges ± redondeo (− `pre_paid_amount`) | O | AG |
+| IVA línea | `tax_amount` = `taxable_amount × percent / 100` | O | BF |
+| FAS01A | Error en cálculo de impuestos / base imponible IVA (**MV**, **RJ**); no afirmar solo «redondeo» | O | MV, RJ |
+| Exportación | Tipo 8: sin IVA, moneda ≠ COP | O | AG |
 
 ---
 
-## Ejemplo mínimo (IVA 19 %, placeholders, totales cuadrados)
+## Ejemplo mínimo (IVA 19 %, placeholders)
 
-Una línea, contado, FEV:
+`resolution_number` y `prefix` son **placeholders**; el JSON no es ejecutable tal cual. En **PM** §3.1 hay resolución de pruebas del sandbox.
+
+Una línea, contado: 100 + 19 = 119.
 
 ```json
 {
@@ -227,39 +223,139 @@ Una línea, contado, FEV:
 }
 ```
 
-Comprobación: 100 + 19 = 119; `value_paid` = `payable_amount`. [inferido] aritmética del ejemplo.
+---
 
-Ejemplo multi-IVA (19 % + 5 %): ver estructura en `sandbox-quickstart.postman_collection.json` §3.1 (totales 200 + 24 = 224). [oficial] Postman; sustituir datos personales por placeholders en integración coral.
+## Ejemplo dos líneas, descuento línea, IVA 19 % y 5 %
+
+Misma advertencia de placeholders. Dos tasas de IVA (`tax_id` `"1"`) como en **PM** §3.1.
+
+| Concepto | Cálculo | Importe |
+|----------|---------|---------|
+| Línea A bruta | 2 × 55,00 | 110,00 |
+| Descuento línea A | cargo `charge_indicator: false` | −10,00 |
+| `line_extension_amount` línea A | 110 − 10 | **100,00** |
+| IVA 19 % línea A | 100 × 0,19 | **19,00** |
+| Línea B | 1 × 80,00 | **80,00** |
+| IVA 5 % línea B | 80 × 0,05 | **4,00** |
+| Σ `line_extension_amount` | 100 + 80 | **180,00** |
+| `tax_exclusive_amount` | | **180,00** |
+| Σ impuestos | 19 + 4 | **23,00** |
+| `tax_inclusive_amount` / `payable_amount` | 180 + 23 | **203,00** |
+
+```json
+{
+  "uuid": "a1b2c3d4-e5f6-4789-a012-3456789abcde",
+  "resolution_number": "RESOLUCION_SANDBOX",
+  "prefix": "PREF",
+  "document_number": "1002",
+  "operation_type_id": 1,
+  "type_document_id": 7,
+  "graphic_representation": 0,
+  "send_email": 0,
+  "payments": [
+    {
+      "payment_method_id": 1,
+      "means_payment_id": 10,
+      "value_paid": "203.00"
+    }
+  ],
+  "customer": {
+    "company_name": "CLIENTE EJEMPLO SAS",
+    "dni": "900000001",
+    "email": "correo@example.com",
+    "identity_document_id": "3",
+    "type_organization_id": 1,
+    "tax_regime_id": 2,
+    "tax_level_id": 5,
+    "country_id": "45",
+    "city_id": "149",
+    "address": "Calle 1 # 2-3"
+  },
+  "lines": [
+    {
+      "invoiced_quantity": "2",
+      "quantity_units_id": "1093",
+      "line_extension_amount": "100.00",
+      "free_of_charge_indicator": false,
+      "description": "PRODUCTO A",
+      "code": "SKU-A",
+      "type_item_identifications_id": "4",
+      "reference_price_id": "1",
+      "price_amount": "55.00",
+      "base_quantity": "2",
+      "allowance_charges": [
+        {
+          "amount": "10.00",
+          "base_amount": "110.00",
+          "charge_indicator": false,
+          "discount_id": 1,
+          "allowance_charge_reason": "Descuento linea"
+        }
+      ],
+      "tax_totals": [
+        {
+          "tax_id": "1",
+          "tax_amount": 19,
+          "taxable_amount": 100,
+          "percent": 19
+        }
+      ]
+    },
+    {
+      "invoiced_quantity": "1",
+      "quantity_units_id": "1093",
+      "line_extension_amount": "80.00",
+      "free_of_charge_indicator": false,
+      "description": "PRODUCTO B",
+      "code": "SKU-B",
+      "type_item_identifications_id": "4",
+      "reference_price_id": "1",
+      "price_amount": "80.00",
+      "base_quantity": "1",
+      "tax_totals": [
+        {
+          "tax_id": "1",
+          "tax_amount": 4,
+          "taxable_amount": 80,
+          "percent": 5
+        }
+      ]
+    }
+  ],
+  "tax_totals": [
+    {
+      "tax_id": "1",
+      "tax_amount": 19,
+      "taxable_amount": 100,
+      "percent": 19
+    },
+    {
+      "tax_id": "1",
+      "tax_amount": 4,
+      "taxable_amount": 80,
+      "percent": 5
+    }
+  ],
+  "legal_monetary_totals": {
+    "line_extension_amount": "180.00",
+    "tax_exclusive_amount": "180.00",
+    "tax_inclusive_amount": "203.00",
+    "payable_amount": "203.00"
+  }
+}
+```
 
 ---
 
-## Variantes útiles (referencia, no exhaustivo)
+## Variantes útiles (referencia)
 
-| Variante | Campos clave | Fuente |
-|----------|--------------|--------|
-| Consumidor final | `type_organization_id` 2, `identity_document_id` cédula, `dni` persona natural | [oficial] `docs_billing-fields.md` + Postman |
-| Crédito | `payment_method_id` 2, `payment_due_date`, `value_paid` = total | [oficial] |
-| Descuentos/cargos globales | `allowance_charges[]`, `total_allowance`/`total_charges` en totales | [oficial] |
-| Descuento línea | `lines[].allowance_charges[]`, recalcular `line_extension_amount` | [oficial] |
-| Retenciones | `tax_retentions` o `tax_id` 5/6/7 en `tax_totals`; no bajan `payable_amount` | [oficial] |
-| Redondeo DIAN | `payable_rounding_amount` / `rounding` | [oficial] + ejemplo `invoice-with-rounding` en docs web |
-| Moneda extranjera | `currency_id`, `payment_exchange_rate`, tasas en cuenta | [oficial] `currencies.md` |
-| Exportación | `type_document_id` 8, `tax_totals: []`, moneda ≠ COP | [oficial] |
-| Notas crédito/débito | Endpoints `POST /notes/credit`, `/notes/debit`; bloques `billing_reference`, `discrepancy_response` | Área aparte [oficial] |
+| Variante | Campos clave | Tag | Fuente |
+|----------|--------------|-----|--------|
+| Consumidor final | Omitir `customer`, o datos mínimos / `CONSUMIDOR FINAL` | C | **C14**, PM |
+| Crédito | `payment_method_id` 2, `payment_due_date` | O | BF |
+| Descuentos globales | `allowance_charges[]`, totales allowance | O | BF |
+| Retenciones | `tax_id` 5/6/7; no bajan `payable_amount` | O | OA |
+| Moneda extranjera / exportación | `currency_id`, tipo 8 | O | AG |
+| Notas crédito/débito | `/notes/credit`, `/notes/debit` | O | IP |
 
----
-
-## Conteo de campos documentados
-
-- **Cabecera/numeración:** 22 filas en tabla (incl. condicionales).
-- **`customer`:** 14.
-- **`payments`:** 5.
-- **`lines`:** 14.
-- **`tax_totals` / retenciones:** 8 + reglas.
-- **`legal_monetary_totals`:** 8.
-
-Campos avanzados (mandato, AIU, múltiples impuestos nominales, contingencia): ver `docs_billing-fields.md` y pack `invoicing-pos-notes.md`. [oficial]
-
----
-
-Fuentes: `openapi.json` (`InvoiceRequest`, `Customer`, `InvoiceLine`, `LegalMonetaryTotals`, `Payment`), `docs/docs_billing-fields.md`, `ai/AGENTS.md`, `ai/SKILL.md`, `sandbox-quickstart.postman_collection.json`.
+Campos avanzados: **BF**, pack invoicing-pos-notes.

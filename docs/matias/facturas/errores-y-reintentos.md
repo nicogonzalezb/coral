@@ -1,80 +1,94 @@
 # Errores, HTTP y reintento seguro — FEV (type_document_id 7)
 
-Leyenda: [oficial] | [inferido] | [verificado en sandbox] | [no documentado]
+> Fuentes descargadas 2026-12-09 de docs.matias-api.com · API v3.12.0 (ver C9) · Tags y siglas: README.md
 
 ## Regla de oro
 
-Ante **timeout**, **409**, **500** (`DOCUMENT_POSSIBLY_SENT`), **503** o **504** en emisión: **no** reemitir cambiando `document_number` sin consultar antes:
+Ante **timeout**, **409**, **500** (`DOCUMENT_POSSIBLY_SENT`), **503** o **504** en emisión: **no** cambiar `document_number` sin consultar:
 
-1. `GET /documents/{uuid}` (uuid de envío o uuid del body), o  
-2. `GET /status?prefix=&number=&resolution=`, o  
-3. `POST /status/document/{trackId}` si ya hay CUFE.
+1. `GET /documents/{uuid}` (**C3**),
+2. `GET /status?prefix=&number={con_prefijo}&resolution=` (ej. `LZT836`, no solo `836`), o
+3. `POST /status/document/{trackId}` si hay CUFE.
 
-[oficial] `ai/AGENTS.md`, `ai/SKILL.md`, `docs/docs_response-json.md`
+**O** AG, SK, RJ
 
-Enviar **`uuid` v4 único** por documento en el body activa anti-duplicados. [oficial]
+Enviar **`uuid` UUID v4** por documento activa anti-duplicados (**O** BF, **AG/SK**).
+
+Numeración automática puede tener **huecos** si falla la emisión (**O** AI).
 
 ---
 
 ## Formato de errores
 
-| Origen | HTTP | Cuerpo típico | Etiqueta |
-|--------|------|---------------|----------|
-| Validación JSON | 422 | `message` + `errors.{campo}[]` (sin `success` o con `success: false` en algunas rutas) | [oficial] |
-| Regla de negocio | 400, 403, 404, 409 | `success: false`, `message`; a veces `code` / `data` | [oficial] |
-| Autenticación / rate limit | 401, 429 | Solo `message` (`Unauthenticated.`, `Too Many Attempts.`) | [oficial] |
-| Servidor / emisión ambigua | 500+ | `success: false`, `message`, `reference`; emisión puede incluir `code` | [oficial] |
-| Sin `Accept: application/json` | 302 | HTML login en lugar de JSON | [oficial] |
+| Origen | HTTP | Cuerpo típico | Tag | Fuente |
+|--------|------|---------------|-----|--------|
+| Validación JSON | 422 | `message` + `errors.{campo}[]` | O | OA |
+| Regla de negocio | 400, 403, 404, 409 | `success: false`, `message`, a veces `code` | O | RJ |
+| Auth / rate limit | 401, 429 | `message`; `Retry-After` en 429 (límite general 90 req/min, **RJ**) | O | RJ, OA |
+| Servidor / ambiguo | 500+ | `message`, a veces `reference`; `503`/`500` no controlado pueden omitir `reference` (**RJ**) | O | RJ, IP |
+| Sin `Accept: application/json` | 302 | HTML | O | RJ |
 
 ---
 
-## Tabla HTTP — acción recomendada (emisión/consulta FEV)
+## Tabla HTTP — acción recomendada
 
-| HTTP | Significado | Acción | Etiqueta |
-|------|-------------|--------|----------|
-| **200** | Procesado (emisión: DIAN aceptó **o** rechazó) | Leer `response.IsValid` y `StatusCode` | [oficial] |
-| **201** | Recurso creado | No aplica emisión unitaria FEV | [oficial] |
-| **400** | Regla de negocio (uuid reusado en autoincrement, ya validado, cola…) | Leer `message`; PATCH autoincrement o consultar estado | [oficial] |
-| **401** | Token inválido/ausente | Renovar PAT/login | [oficial] |
-| **402** | Membresía/folios | Renovar plan; no reintentar emisión masiva ciega | [oficial] |
-| **403** | Sin permiso (`client_uuid`, plan FREE XML, empresa inactiva) | Corregir tenant/plan | [oficial] |
-| **404** | Recurso no encontrado (resolución autoincrement, documento, PDF) | Verificar ids; autoincrement: revisar `prefix` | [oficial]; sandbox sin `prefix` [verificado en sandbox] |
-| **409** | Conflicto (`DOCUMENT_IN_*`, folios, etc.) | Esperar y **consultar estado**; no nuevo consecutivo | [oficial] |
-| **422** | JSON inválido pre-DIAN | Corregir campos; **no** es rechazo fiscal | [oficial] |
-| **429** | Rate limit (90/min general; límites en `/tokens`) | `Retry-After` + backoff | [oficial] |
-| **500** | Error interno; puede ser `DOCUMENT_POSSIBLY_SENT` | **Consultar estado**; no reemitir otro número | [oficial] |
-| **503** | `DIAN_STATUS_UNAVAILABLE` — no retransmitió | Reintentar **mismo** número más tarde | [oficial] |
-| **504** | Cliente/gateway cortó | Tratar como posible envío: **consultar estado** | [oficial] |
+| HTTP | Significado | Acción | Tag | Fuente |
+|------|-------------|--------|-----|--------|
+| **200** | Procesado (DIAN aceptó o rechazó) | Leer `IsValid`, `StatusCode` | O | RJ |
+| **201** | Recurso creado | No aplica emisión unitaria FEV (**RJ**) | O | RJ, OA |
+| **400** | Regla de negocio | Ver filas específicas abajo | O | RJ, IP |
+| **401** | Token inválido | Renovar PAT/login (**RJ**) | O | RJ, OA |
+| **402** | Membresía/folios | Renovar plan | O | OA, RJ |
+| **403** | Permiso / plan FREE XML / tenant | Corregir cuenta | O | OA, QS, RJ |
+| **404** | No encontrado | Revisar ids; autoincrement **S2** | O / S | AI, S2 |
+| **409** | Conflicto | Esperar; consultar estado | O | IP |
+| **422** | JSON pre-DIAN | Corregir `errors`; no es rechazo fiscal (**RJ**) | O | RJ, OA |
+| **429** | Rate limit (90/min general) | `Retry-After` + backoff | O | RJ, OA |
+| **500** | Puede ser `DOCUMENT_POSSIBLY_SENT` | Consultar estado; 500 sin `code` posible (**RJ**) | O | IP, RJ, MV |
+| **503** | `DIAN_STATUS_UNAVAILABLE` | Reintentar **mismo** número; solo producción (**IP**) | O | IP, RJ |
+| **504** | Gateway timeout | No retransmitir; consultar estado | O | RJ |
 
----
+### 400 — casos frecuentes
 
-## Códigos y mensajes frecuentes (emisión)
-
-| Código / situación | HTTP | Transmitió a DIAN | Acción | Etiqueta |
-|--------------------|------|-------------------|--------|----------|
-| `DOCUMENT_IN_TRANSMISSION` | 409 | No (paralelo) | Esperar segundos; `GET /status` o `/documents/{uuid}` | [oficial] OpenAPI |
-| `DOCUMENT_IN_VALIDATION` | 409 | Anterior en 98 | `POST /status/document/{trackId}` | [oficial] |
-| `DIAN_STATUS_UNAVAILABLE` | 503 | No (evita duplicado) | Reintentar mismo payload/número | [oficial] |
-| `DOCUMENT_POSSIBLY_SENT` | 500 | Posiblemente sí | `GET /documents/{uuid}` con `data.uuid` | [oficial] + magic sandbox |
-| Rechazo DIAN | 200 | Sí, rechazado | Corregir JSON; **mismo** `document_number` (manual) o PATCH (auto) | [oficial] |
-| `StatusCode` **98** | 200 | En cola DIAN | Poll estado; no nuevo consecutivo | [oficial] |
-| UUID duplicado otro doc | 409 | No | Consultar doc existente o nuevo uuid | [oficial] `docs_billing-fields` |
-| UUID reusado en autoincrement POST | 400 | No nuevo consecutivo | Mensaje indica PATCH o consulta | [oficial] `autoincrement.md` |
+| Mensaje / situación | Acción | Tag | Fuente |
+|---------------------|--------|-----|--------|
+| Ya se encuentra **validado** | **No** reemitir ni siguiente número sin consulta (**C2**). `GET /status` o `GET /documents/{uuid}`; usar documento existente | C | IP, AI vs CE |
+| `send_to_queue: 1` | Omitir campo; async → bulk | O | BF, IP |
+| UUID reusado en `POST /auto-increment/*` | 400 con `data.shipping_history_uuid`; PATCH con uuid de envío | O | BF, AI |
 
 ---
 
-## Avisos `warnings[]` (post-procesamiento)
+## Códigos y mensajes (emisión)
 
-| `code` | ¿Reenviar a DIAN? | Acción | Etiqueta |
-|--------|-------------------|--------|----------|
-| `PDF_NOT_GENERATED` | No | `POST /documents/pdf/{trackId}?regenerate=1` | [oficial] |
-| `EMAIL_NOT_SENT` | No | `POST /documents/sendmail/{trackId}` | [oficial] |
-| `ATTACHED_DOCUMENT_NOT_GENERATED` | No | `POST /documents/attached/{trackId}` | [inferido] de patrón PDF/email [oficial] nombres en AGENTS |
-| `ALREADY_AUTHORIZED_RECOVERED` | No | Documento válido recuperado | [oficial] producción |
-| `ALREADY_AUTHORIZED_OTHER_CONTENT` | No con ese número | Investigar consecutivo | [oficial] |
-| `ALREADY_PROCESSED_NOT_CONFIRMED` | No hasta consultar | Poll estado | [oficial] |
+| Código / situación | HTTP | Transmitió DIAN | Acción | Tag | Fuente |
+|--------------------|------|-----------------|--------|-----|--------|
+| `DOCUMENT_IN_TRANSMISSION` | 409 | No (paralelo) | Esperar (máx. **5 min** si proceso cortado); `GET /status` o `/documents/{uuid}` | O | IP |
+| `DOCUMENT_IN_VALIDATION` | 409 | Anterior en 98 | Solo **producción**; poll DIAN | O | IP, RJ |
+| `ALREADY_AUTHORIZED_OTHER_CONTENT` | 409 | Sí (otro contenido) | Solo **producción**; otro consecutivo; consultar autorizado | O | IP, CE |
+| `DIAN_STATUS_UNAVAILABLE` | 503 | No | Reintentar mismo payload/número; solo **producción** | O | IP, RJ |
+| `DOCUMENT_POSSIBLY_SENT` | 500 | Posiblemente sí | `GET /documents/{uuid}` | O | IP, MV |
+| Rechazo DIAN | 200 | Sí, rechazado | Mismo `document_number` o PATCH auto | O | IP |
+| `StatusCode` **98** | 200 | En cola DIAN | Esperar **3–5 min** (**O** RJ); luego `POST /status/document/{trackId}`; tiempo máximo total **N** | O / N | RJ |
+| UUID en otro documento | 409 | No | Consultar doc o uuid nuevo | O | BF, IP |
+| Rango resolución agotado (autoincrement) | 409 | No | Nueva resolución DIAN | O | AI |
+| Fallo **antes** de transmitir | — | No | `uuid` se libera; reutilizable | O | BF |
 
-En sandbox, `ERROR_ALREADY_PROCESSED` no reproduce avisos `ALREADY_*` de producción. [oficial] `docs_sandbox_magic-values.md`
+---
+
+## Avisos `warnings[]`
+
+| `code` | ¿Reenviar a DIAN? | Acción | Tag | Fuente |
+|--------|-------------------|--------|-----|--------|
+| `PDF_NOT_GENERATED` | No | `POST /documents/pdf/{trackId}?regenerate=1` | O | IP, RJ |
+| `EMAIL_NOT_SENT` | No | `POST /documents/sendmail/{trackId}` (body obligatorio, **C15**) | O | RJ, AG |
+| `ATTACHED_DOCUMENT_NOT_GENERATED` | No | Reintentar descarga adjuntos si aplica | I | IP, RJ |
+| `ATTACHMENTS_NOT_LINKED` | No si documento válido | No reenviar; investigar adjuntos | O | IP, RJ |
+| Descarga tras aviso PDF/attached | — | Endpoints anteriores | I | Patrón IP |
+| `ALREADY_AUTHORIZED_RECOVERED` | No | Válido recuperado; **no descuenta** plan | O | IP |
+| `ALREADY_AUTHORIZED_OTHER_CONTENT` | No con ese número | Solo producción | O | IP |
+| `ALREADY_PROCESSED_NOT_CONFIRMED` | Consultar antes | Solo producción | O | IP |
+
+En sandbox, `ERROR_ALREADY_PROCESSED` no reproduce avisos `ALREADY_*` (**O** MV).
 
 ---
 
@@ -83,84 +97,80 @@ En sandbox, `ERROR_ALREADY_PROCESSED` no reproduce avisos `ALREADY_*` de producc
 ```text
 Emisión POST /invoice o /auto-increment/invoices
 │
-├─ HTTP 422 → Corregir JSON (campos). Mismo uuid opcional si falló antes de registrar.
+├─ HTTP 422 → Corregir JSON. Mismo uuid si falló antes de registrar (BF: uuid liberado si no transmitió).
 │
 ├─ HTTP 200
-│   ├─ IsValid true + StatusCode 00 → Éxito. Guardar CUFE y uuid envío.
-│   ├─ IsValid false (99, …) → Rechazo fiscal. Corregir datos.
-│   │       • Manual: mismo document_number
-│   │       • Autoincrement: PATCH /auto-increment/invoices/{uuid_envío}
-│   └─ StatusCode 98 → Consultar POST /status/document/{trackId} o GET /status
+│   ├─ IsValid true + 00 → Éxito.
+│   ├─ StatusCode 98 → Esperar 3–5 min (IsValid puede ser false); POST /status/document/{trackId} o GET /status
+│   └─ IsValid false y StatusCode ≠ 98 → Rechazo fiscal. Manual: mismo document_number; Auto: PATCH.
 │
-├─ HTTP 409 DOCUMENT_IN_* → Esperar → GET /documents/{uuid} o GET /status
+├─ HTTP 400 ya validado → No reemitir (C2). Consultar estado.
+├─ HTTP 400 uuid autoincrement ya usado → Usar data.shipping_history_uuid en PATCH (AI).
 │
-├─ HTTP 503 DIAN_STATUS_UNAVAILABLE → Reintentar MISMO número/payload (backoff)
+├─ HTTP 409 DOCUMENT_IN_* → Esperar (hasta 5 min si IN_TRANSMISSION) → consultar
+├─ HTTP 409 ALREADY_AUTHORIZED_OTHER_CONTENT → Otro consecutivo; consultar autorizado (solo producción)
+├─ HTTP 409 uuid en otro documento / rango agotado (auto) → Consultar o nueva resolución
 │
-├─ HTTP 500 con code DOCUMENT_POSSIBLY_SENT → GET /documents/{data.uuid}
-│   ├─ Validado → Fin
-│   └─ No existe / no validado → Soporte o reintento mismo número según política [inferido] no inventar reemisión alternativa
+├─ HTTP 503 → Reintentar MISMO número (backoff)
+├─ HTTP 500 DOCUMENT_POSSIBLY_SENT → GET /documents/{data.uuid}
+├─ HTTP 500 sin code → Reportar reference; no reemitir a ciegas (RJ)
 │
-├─ HTTP 504 / timeout cliente → Como posible envío: consultar por uuid o prefix+number
+├─ HTTP 504 / timeout → Consultar por uuid o status con number con prefijo
 │
-└─ HTTP 402/403 → No reintentar emisión hasta cuenta/plan resuelto
+└─ HTTP 402/403 → Resolver cuenta/plan antes de emitir
 ```
 
 ---
 
 ## Idempotencia práctica (adaptador coral)
 
-| Estrategia | Detalle | Etiqueta |
-|------------|---------|----------|
-| `uuid` en body | Un uuid por factura de negocio coral; persistir antes del POST | [oficial] |
-| Reintento red | Mismo uuid + mismo `document_number` (manual) | [oficial] |
-| Autoincrement rechazado | PATCH con uuid **envío** devuelto por Matías | [oficial] |
-| Nunca | Incrementar consecutivo tras 500/timeout sin consulta | [oficial] |
-
-Comportamiento exacto al repetir mismo uuid + mismo número: procesamiento normal [oficial]; clave distinta con mismo uuid → 409 [oficial].
+| Estrategia | Detalle | Tag | Fuente |
+|------------|---------|-----|--------|
+| `uuid` en body | Un uuid por factura coral; persistir antes del POST | O | BF |
+| Reintento red | Mismo uuid + mismo `document_number` → procesamiento normal | O | BF |
+| Mismo uuid en **otro** documento | HTTP **409**; consecutivo no consumido | O | BF |
+| `POST /auto-increment/*` uuid ya usado | **400** con estado del envío original | O | BF, AI |
+| Emisión falla antes de transmitir | `uuid` liberado; reutilizable | O | BF |
+| Autoincrement rechazado | PATCH con uuid **envío** Matías | O | AI |
+| Nunca | Nuevo consecutivo tras 500/timeout sin consulta | O | AG |
 
 ---
 
-## Magic values sandbox (solo FEV / autoincrement FEV)
+## Magic values sandbox
 
-Cabecera: `X-Sandbox-Force-Status: {valor}` en `POST /invoice` o `POST /auto-increment/invoices`. [oficial] Ignorada en producción.
+Cabecera `X-Sandbox-Force-Status` en `POST /invoice` o `POST /auto-increment/invoices` (**O** MV). Ignorada en producción.
 
-### Infraestructura (todos los documentos)
-
-| Valor | Efecto | Prueba |
-|-------|--------|--------|
-| `ERROR_REJECTED` | Rechazo validación (`IsValid false`) | Manejo rechazo 200 |
-| `ERROR_DUPLICATE` | Duplicado DIAN 89 | Idempotencia |
-| `ERROR_500` / `ERROR_TIMEOUT` | HTTP 500 `DOCUMENT_POSSIBLY_SENT` | Árbol consulta estado |
-| `ERROR_AUTH`, `ERROR_SCHEMA` | Fallos firma/XSD | Errores técnicos |
-
-### Factura electrónica (Anexo 1.9) — selección
-
-| Valor | Código DIAN (doc) | Uso |
-|-------|-------------------|-----|
-| `ERROR_MATH_ROUNDING` | FAS01A | Totales |
+| Valor | Efecto | Código / uso |
+|-------|--------|----------------|
+| `ERROR_REJECTED` | Rechazo 200 | Código DIAN `B7B01` (**MV**) |
+| `ERROR_DUPLICATE` | Duplicado 89 | Idempotencia |
+| `ERROR_500` / `ERROR_TIMEOUT` | HTTP **500** `DOCUMENT_POSSIBLY_SENT` (no 504) | Consulta estado |
+| `ERROR_MATH_ROUNDING` | FAS01A — cálculo impuestos | No equivale solo a «redondeo» |
 | `ERROR_GROSS_TOTAL` | FAD04 | Sumas líneas |
-| `ERROR_CUFE_MISMATCH` | FAD12 | CUFE |
-| `ERROR_NIT_INVALID` | DAJ48 | Cliente/NIT |
-| `ERROR_RESOLUTION_EXPIRED` | FAD09B | Resolución |
-| `ERROR_ALREADY_PROCESSED` | 90 | Regla 90 (sandbox sin ALREADY_*) |
-| `ERROR_DATE_OUT_OF_RANGE` | FAD11 | Fechas |
-| `CERT_EXPIRED` / `CERT_NEAR_EXPIRY` | — | Certificado |
+| `ERROR_ALREADY_PROCESSED` | 90 | Regla 90 |
 
-Lista completa (32 valores): `docs/docs_sandbox_magic-values.md`. [oficial]
+Lista completa: **MV**. Sin cabecera: sandbox acepta `00` (**O** MV).
 
-Default sin cabecera: sandbox responde aceptación `StatusCode 00`. [oficial]
+---
+
+## Contratos de respuesta y tipos
+
+| Tema | Detalle | Tag | Fuente |
+|------|---------|-----|--------|
+| `IsValid` emisión | String `"true"` / `"false"` en `POST /invoice` | O | RJ |
+| `is_valid` consultas | Boolean en `GET /status` → `document.is_valid`; entero `1`/`0` en `GET /documents`, `GET /documents/{uuid}`, `POST /status/document/{trackId}` | O | QS, RJ |
+| `GET /documents/{uuid}` | Con uuid de **envío**: `dataRecord` plano. Con uuid del **body** (anti-duplicados): `shipping_history_uuid`, `document_uuid`, `shipping_history` | O | QS |
+| `validation_state` | `VALID`, `NOT_VALIDATED`, `PENDING_REVALIDATION`, `NOT_FOUND_OR_REJECTED`, `CERTIFICATE_EXPIRED`, `PENDING_RESEND`, `PENDING`, `UNKNOWN` | O | QS |
+| Auth login | Credenciales inválidas o correo sin verificar → **HTTP 404**, no 401 | O | AG |
+| Rate limit | 90 solicitudes/minuto por usuario (general) | O | RJ |
+| Timeout cliente HTTP | No documentado | N | — |
 
 ---
 
 ## Dudas / no documentado
 
-| Tema | Estado |
-|------|--------|
-| Tiempo máximo recomendado de polling para `98` | [no documentado] |
-| Backoff exacto entre reintentos `503` | [no documentado] — usar minutos [oficial] solo cualitativo |
-| Límite de reintentos PATCH autoincrement | [no documentado] |
-| Mapeo coral interno `reference` → ticket soporte | [no documentado] |
-
----
-
-Fuentes: `docs/docs_response-json.md`, `docs/docs_use-cases_common-errors.md`, `docs/docs_sandbox_magic-values.md`, `docs/invoices-pos.md`, `docs/autoincrement.md`, `ai/AGENTS.md`, `ai/SKILL.md`, `openapi.json` (respuestas 409/503), `packs/troubleshooting-errors.md` (tablas HTTP).
+| Tema | Tag | Fuente |
+|------|-----|--------|
+| Tiempo máximo total de polling para `98` | N | — |
+| Backoff exacto `503` | N | IP cualitativo |
+| Límite reintentos PATCH autoincrement | N | — |
