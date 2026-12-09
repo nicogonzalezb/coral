@@ -35,3 +35,18 @@ El proveedor va detrás de un adaptador en `crates/infra`. Matías es el primero
 ## Base de datos
 
 PostgreSQL estándar. Desarrollo y la versión alojada usan Neon por sus ramas, pero el código no depende de nada exclusivo de Neon: quien instale coral puede usar cualquier PostgreSQL.
+
+## Roles
+
+- Cada empresa tiene su propio administrador, que gestiona sus usuarios y roles.
+- Aparte existe un rol de plataforma (súper admin), separado de las membresías de empresa. Se modela en coral desde el inicio aunque su uso principal sea la versión alojada.
+
+## Panel de plataforma
+
+Panel del súper admin, construido dentro del producto y servido por el backend:
+
+- Vista macro: todas las empresas, su estado, facturas emitidas, errores con el proveedor y certificados por vencer.
+- Vista atómica: una empresa en detalle, con sus usuarios, facturas y configuración.
+- Es de solo lectura por defecto.
+- Cada acceso del súper admin a los datos de una empresa queda registrado: quién, cuándo y qué consultó.
+- No se usan herramientas externas con acceso directo a la base para esto, porque se saltan las reglas del dominio.
