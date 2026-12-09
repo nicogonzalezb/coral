@@ -10,6 +10,25 @@ Documentación de misión, arquitectura y decisiones: (pendiente), todavía no e
 - No convertir coral en ERP ni anticipar módulos.
 - Implementar capacidades pequeñas con fronteras comprobables.
 
+## Proyecto open source
+
+coral es un producto de código abierto: todo lo que entra al repo es público. Nunca subir secretos, llaves, certificados, datos de clientes ni `.env`; los ejemplos usan valores ficticios.
+
+## Forma de trabajo
+
+- Todo agente que construya este software crea subagentes según la tarea pedida: divide el trabajo en partes con alcance claro, delega cada parte a un subagente adecuado y audita lo que devuelve antes de integrarlo.
+
+## Estilo de código
+
+- Código sin comentarios. La lógica debe entenderse con solo leer el código.
+- Claridad antes que astucia: nombres explícitos, funciones cortas, flujo directo. La velocidad la da Rust; no sacrificar legibilidad por micro-optimizaciones.
+- Si un fragmento necesita un comentario para entenderse, se reescribe hasta que no lo necesite.
+
+## Logs
+
+- Siempre hay logs. Cada operación relevante (peticiones, emisiones, integraciones externas, errores y reintentos) deja un log estructurado con contexto suficiente para reconstruir qué pasó.
+- Los logs nunca incluyen secretos, tokens, contraseñas ni claves.
+
 ## Reglas de dominio y seguridad
 
 - **Aislamiento por empresa (tenant):** el servidor valida el contexto de empresa en cada operación. Roles de plataforma separados de membresías.
