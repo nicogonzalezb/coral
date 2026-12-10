@@ -25,16 +25,33 @@ Patrón `records` como **string JSON** anidado: igual que [empresa-configuracion
 
 | Campo | Tipo | Obl. | Descripción | Tag | Fuente |
 |-------|------|------|-------------|-----|--------|
-| `blade_content` | string | Sí | Blade completo | O | CT |
-| `css_content` | string | No | Si se omite, CSS base del template | O | CT |
+| `blade_content` | string | Sí | Blade completo; sin límite de tamaño ni sandbox documentados (**N**); en coral solo operadores autorizados | N | CT:357-411 |
+| `css_content` | string | No | Si se omite, CSS base del template | O | CT:379 |
 
 ### `additional_data` en emisión (solo PDF)
 
-No va a la DIAN; solo afecta la representación gráfica (**O** CT:449-455, **BF**). También existen `customer.extra_data` y `lines[].extra_data` (mismas reglas de impresión; ver [facturas/payload.md](../facturas/payload.md)).
+No va a la DIAN; solo afecta la representación gráfica (**O** CT:449-455, **BF**).
 
-Solo la plantilla **Preprinted** imprime `additional_data`; Classic, Minimal y Modern lo validan pero no lo muestran en el PDF (**O** CT:457-459). En **Preprinted**, secciones «centro de costo» y «afiliado/del usuario» tienen posición fija y solo los **3 primeros campos** por sección (**O** CT:461-476).
+**`customer.extra_data`:** lista plana `{ "title", "value" }` obligatorios (máx. 60/500); no secciones ni alineación (**O** BF:1022-1034).
 
-Límites: máx. 10 ítems en el arreglo raíz (10 secciones o 10 campos en lista plana); 20 campos por sección; `section` ≤ 120 caracteres; `title` obligatorio ≤ 60; `value` dato simple (no objeto ni arreglo) ≤ 500; tipos `TEXT`, `NUMBER`, `DATE`, `CURRENCY`; en `CURRENCY` valor numérico en crudo sin separadores de miles (**O** CT:502-528). Lista plana sin secciones: arreglo de `{ "title", "value" }` (**O** CT:502-511). Forma inválida `{ "sections": [...] }` → **422** «El campo sections requiere un título.» (**O** CT:513-515).
+**`lines[].extra_data`:** columnas dinámicas en el PDF con `{ "title", "value", "align", "position" 1-7 }` (**O** BF:1280-1314); `title` idéntico entre líneas que comparten columna.
+
+Solo la plantilla **Preprinted** imprime `additional_data`; Classic, Minimal y Modern lo validan pero no lo muestran (**O** CT:457-459, BF:1754-1756). En **Preprinted**, secciones «centro de costo» y «afiliado/del usuario» tienen sitio fijo: el `title` de campos en «del usuario»/«afiliado» se ignora; solo **3 primeros campos**; primera sección coincidente gana (**O** CT:461-476, BF:1760-1768). Campo titulado `Anticipos` también aparece en fila informativa de totales (**O** BF:1772).
+
+Mezclar secciones y campos sueltos **no** se rechaza: el PDF decide por el **primer** elemento (lista plana vs secciones) y descarta el resto **sin aviso**; en lista plana el primer campo debe tener `value` no nulo (vale `""`) (**O** BF:1643-1648). Envío masivo recorta/omite en lugar de **422** (**O** BF:1746).
+
+Límites (exceso → **422** en emisión estándar): máx. 10 elementos de primer nivel; 20 campos por sección; `section`/`title` alias; `align`/`order`; tipos y alineación con alias minúsculas (**O** CT:517-528, BF:1651-1721). Lista plana: `{ "title", "value" }`. Forma inválida `{ "sections": [...] }` → **422** (**O** CT:513-515).
+
+### `report_header` en emisión
+
+| Campo | Regla | Tag | Fuente |
+|-------|-------|-----|--------|
+| `uuid` | Requerido | O | BF:660 |
+| `vars` | Requerido; cada `{ "name", "value" }` | O | BF:661-668 |
+| `name` | Placeholder **sin** llaves `{}` | O | BF:667 |
+| `value` | Texto o HTML insertado tal cual en plantilla | O | BF:668 |
+
+En coral sanear/limitar `vars[].value` (riesgo HTML en PDF). Distinto del registro T063 en `/settings/reports` (**I**). Nombre histórico `report_header_template` (v3.8.0, **OV**).
 
 ## Encabezados de reporte
 
@@ -56,7 +73,7 @@ Body:
 
 ### Actualizar — `PUT /settings/reports/{id}`
 
-Mismo envoltorio `records` con subconjunto de campos (**O** RS:243-248). Logo: `PUT …/{id}/image` con `records` → `{ "imgdata": "data:image/png;base64,...", "imgname": "logo.png" }` (**O** RS:321-325).
+Mismo envoltorio `records` con subconjunto de campos (**O** RS:243-248); opcional `imgdata`+`imgname` en el mismo `records` (**O** RS:243). Logo dedicado: `PUT …/{id}/image` con `records` → `{ "imgdata": "data:image/png;base64,...", "imgname": "logo.png" }` (**O** RS:321-325). Sin saneamiento ni tope documentado en `line1`/`line2`/`foot` (**N**).
 
 ## Marca blanca — `type` y cuerpo
 
@@ -64,7 +81,7 @@ Mismo envoltorio `records` con subconjunto de campos (**O** RS:243-248). Logo: `
 
 | Valor | Uso | Tag | Fuente |
 |-------|-----|-----|--------|
-| `INVOICE` | Emisión y `POST /documents/sendmail/{trackId}` | O | EB:28-31 |
+| `INVOICE` | Emisión y `POST /documents/sendmail/{trackId}` | O | EB:26-31 |
 | `EVENT` | Correos RADIAN | O | EB |
 | `CUSTOM` | `POST /documents/sendmail/to` | O | EB |
 | `PDF` | Firma/leyenda en PDF (**OA** solo) | C | OA (**CI12**); no documentado en **EB** |
@@ -75,7 +92,7 @@ Otro valor → **422** «Tipo de correo inválido…» (**O** EB:34; **OA** admi
 
 | Campo | Límite / regla | Tag | Fuente |
 |-------|----------------|-----|--------|
-| `properties.primary_color` | `#RRGGBB` o `null` | O | EB:186-193 |
+| `properties.primary_color` | `#RRGGBB` o `null`; colores también en raíz con precedencia de `properties` | O | EB:186-193 |
 | `properties.secondary_color` | Igual | O | EB |
 | `properties.border_color` | Igual | O | EB |
 | `properties.pdf_signature_text` | Leyenda software emisor en PDF, máx. 255 (**OA**) | C | OA (**CI12**); no en **EB** |
@@ -83,7 +100,7 @@ Otro valor → **422** «Tipo de correo inválido…» (**O** EB:34; **OA** admi
 | `greeting_text` | HTML, máx. 2000 caracteres | O | EB |
 | `body_text` | HTML, máx. 10000 | O | EB |
 | `footer_text` | HTML, máx. 4000; con contenido sustituye por completo el pie de plataforma (acuse/aceptación/rechazo con `{{issuer_email}}`, aviso «no responda», «Correo generado por…»); replicar esos tres bloques en el pie personalizado (**O** EB:321-335) | O | EB |
-| `subject_template` | Máx. 255; solo `CUSTOM`; no aplica al envío real (**CI10**) | O | EB:190, 36-44 |
+| `subject_template` | Máx. 255; solo `CUSTOM`; no aplica al envío real (**CI10**) | C | EB:190, 36-44 (**CI10**) |
 | `is_active` | Default `true` si se omite en PUT | O | EB:173-174 |
 
 Reemplazo **completo** en cada PUT: omitir un campo lo borra (**O** EB:172-174). En `INVOICE`, si se personaliza `greeting_text` o `body_text`, incluir manualmente `{{document_number}}` y `{{document_total}}` (**O** EB:318). Pie personalizado recomendado cuando se usa `footer_text`:
@@ -96,6 +113,8 @@ Reemplazo **completo** en cada PUT: omitir un campo lo borra (**O** EB:172-174).
 
 El recuadro final del emisor (razón social, NIT, dirección, logo) no forma parte del pie y se mantiene (**O** EB:337).
 
+**Saneamiento HTML:** etiquetas/estilos/`href` cerrados; esquemas `http`/`https`/`mailto`; HTML mal cerrado se repara; sin contenido visible → `""`; saltos → `<br />` (**O** EB:308-350). **Alcance por tipo:** `border_color` solo `INVOICE`; `secondary_color` solo con `footer_text`; en `EVENT`, «Documento Nº» y «Total» siempre se imprimen (**O** EB:308-316). **`POST …/preview`:** sanea como al guardar pero **no** valida longitudes, colores ni variables (**O** EB:519-524). **422:** tipo inválido, claves desconocidas en `properties`, `subject_template` en `INVOICE`/`EVENT`, logo faltante/dañado (**O** EB:34, 297, 301, 474-478).
+
 ### Variables de marca por tipo
 
 Variables con `{{nombre}}`; variable ajena al tipo → **422** al guardar (**O** EB:355-356). En texto se admiten espacios dentro de las llaves; en `href`, no (**O** EB:382).
@@ -107,7 +126,7 @@ Variables con `{{nombre}}`; variable ajena al tipo → **422** al guardar (**O**
 | `issuer_name`, `issuer_trade_name`, `issuer_tax_id`, `issuer_address`, `issuer_phone`, `issuer_mobile`, `issuer_email`, `issuer_website` | ✅ | ✅ | ✅ |
 | `issuer_tax_id_dv` | ✅ | ✅ | |
 | `document_type`, `document_dian_url` | ✅ | | |
-| `document_number`, `document_total` | ✅ | ✅ | |
+| `document_number`, `document_total` (`document_total` ya formateado; `document_dian_url` puede ir vacía) | ✅ | ✅ | |
 | `event_name` | | ✅ | |
 | `email_title` | | | ✅ |
 
@@ -117,7 +136,7 @@ Variables con `{{nombre}}`; variable ajena al tipo → **422** al guardar (**O**
 
 | Campo | Regla | Tag | Fuente |
 |-------|-------|-----|--------|
-| `logo` (file) | PNG, JPEG o GIF; máx. **512 KB**; magic bytes | O | EB:413-477 |
+| `logo` (file) | PNG, JPEG o GIF; máx. **512 KB**; magic bytes; respuesta en `dataRecord` | O | EB:413, 472-478 |
 
 ## Envío de correo
 
@@ -125,12 +144,12 @@ Variables con `{{nombre}}`; variable ajena al tipo → **422** al guardar (**O**
 
 | Campo | Default | Descripción | Tag | Fuente |
 |-------|---------|-------------|-----|--------|
-| `email_to` | — | Varias direcciones con `,` o `;`; total > 10 caracteres | O | ES, OA |
+| `email_to` | — | Requerido; varias direcciones con `,` o `;`; total > 10 caracteres; espacios eliminados automáticamente | O | ES:47, 148, 175, 221 |
 | `subject` | `Titulo del correo` | Asunto | O | ES |
 | `title` | `Titulo del correo` | Título cuerpo | O | ES |
 | `message` | `Mensaje del correo` | Cuerpo (marca `CUSTOM` parcial) | O | ES |
 | `documents[]` | `[]` | `name`, `content` base64, `mime` | O | ES, OA |
-| `attachments[]` | `[]` | Máx. 4; como emisión (`filename`, `content`, `content_type`) | O | ES |
+| `attachments[]` | `[]` | Máx. 4 archivos, 2 MB c/u, 8 MB total; `filename` (req. ≤255), `content` (req.), `content_type` opc. ≤100; 9 MIME permitidos (**OA**) | O | ES:52, OA, BF:384-386 |
 
 ```json
 {
@@ -172,7 +191,8 @@ Body **snake_case** (camelCase ignorado → **422**) (**O** MH:342-344, OA):
 
 | Campo | Regla | Tag | Fuente |
 |-------|-------|-----|--------|
-| `assigned_documents` | Entero ≥ 0; upsert reemplaza cuota | O | MH |
+| `client_uuid` | Requerido (body o query); receptor; Casa de Software = token; `client_company_id` obsoleto; acepta cliente `is_active=0` | O | MH:319-366 |
+| `assigned_documents` | Entero ≥ 0; upsert reemplaza cuota; bolsa finita ≤ `min(bolsa−asignado solapado, bolsa−consumido)` | O | MH:365-368 |
 | `start_date` / `end_date` | `YYYY-MM-DD`; fin ≥ inicio | O | MH, OA |
 
 ### `GET /memberships/summary` — campos `data`
@@ -184,14 +204,22 @@ Body **snake_case** (camelCase ignorado → **422**) (**O** MH:342-344, OA):
 | `is_unlimited` | Plan sin límite de documentos | O | MH:48 |
 | `valid_until` | Vencimiento `YYYY-MM-DD` | O | MH:49 |
 | `limit` / `consumed` | Documentos del plan o cuota | O | MH |
-| `daily_limit` | Solo FREE cuenta principal | O | MH |
+| `daily_limit` | Solo FREE cuenta principal: `limit`, `consumed`, `remaining`, `next_reset` (ISO 8601 inicio día siguiente) | O | MH:135-140 |
 | `assigned_quotas` | Solo `developer`; paginado 15 | O | MH |
 
-Consumo cobrado: validación DIAN en emisión (`IsValid` true); no rechazados ni recuperados `ALREADY_AUTHORIZED_RECOVERED` (**O** MH:59-68).
+Consumo cobrado: validación DIAN en emisión (`response.IsValid == "true"`) y aceptación DIAN de eventos RADIAN (**O** MH:60-61). **No** consumen: rechazados o pendientes; `ALREADY_AUTHORIZED_RECOVERED`; validación tardía vía `POST /status/document/{trackId}` o revalidación automática (**O** MH:62-66).
+
+### `GET /memberships/recharges`
+
+Respuesta en raíz con `success: true` (sin envoltorio `data`). `base_documents + recharged_documents = total_documents`. Se consumen primero documentos del plan (**O** MH:227). `expiry_warning` solo si `remaining_days < 30` y `unused_recharged_documents > 0` (**O** MH:230). `TRANSFERRED`: `documents` es cantidad **original** recargada; sobrantes ya en `base_documents` — no sumar todos `recharges[].documents` (**O** MH:241, 248-250).
+
+### Registros `/email-logs*`
+
+Campos clave: `status`, `status_translated`, `bounce_type`, `bounce_subtype`, `opens`, `clicks`, `message_id`; fechas `dd/mm/YYYY hh:mm:ss AM/PM` y variantes `*_original` `YYYY-MM-DD HH:MM:SS` (**O** EL:33-50). Webhook de queja: `email.complaint` (no `complained` del log) (**O** WH:87).
 
 ### Estadísticas `server-stats`
 
-Objeto no calculable → `{"error": "..."}` sin afectar el resto (**O** MH:552). En `storage` y `attachments`, `limit_*`/`limit_gb` **`0`** = sin límite; en `emails`, `limit` **`0`** = sin límite y `remaining` **`-1`** = ilimitado (**O** MH:521, 546-547). No interpretar esos valores como cupo agotado.
+Objeto no calculable → `{"error": "..."}` sin afectar el resto (**O** MH:552). `storage.limit_gb == 0` → sin límite (**O** MH:521). `attachments.limit_gb` es `number | null` (`null` si `is_shared` / `status: shared_with_custody`) (**O** MH:535-539). En `emails`, `limit` **`0`** = sin límite y `remaining` **`-1`** = ilimitado (**O** MH:546-547). Casa de Software: uso agregado propio + sub-cuentas en `storage`/`emails`; `attachments` solo empresa consultada (**O** MH:505).
 
 **`storage`** (y **`attachments`** cuando aplica):
 
@@ -204,7 +232,7 @@ Objeto no calculable → `{"error": "..."}` sin afectar el resto (**O** MH:552).
 
 | Campo | Significado | Tag | Fuente |
 |-------|-------------|-----|--------|
-| `used` / `limit` / `remaining` | Enviados, tope e restantes del periodo | C | MH:541-550, PK:685 (**no OA**) |
+| `used` / `limit` / `remaining` | Enviados, tope y restantes del periodo | C | MH:541-550, PK:685 (**CI15**) |
 | `status` | `unlimited`, `normal`, `critical` (≥90 %), `exceeded`, `no_subscription` (sin `warning`) | O | MH:550 (**no OA**, **CI4**) |
 
 **`GET …/emails/resend-count/{documentId}`**

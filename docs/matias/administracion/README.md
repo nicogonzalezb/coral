@@ -21,18 +21,14 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 | OA | `openapi.json` |
 | BF | `docs/docs_billing-fields.md` |
 | RJ | `docs/docs_response-json.md` |
-| CE | `docs/docs_use-cases_common-errors.md` |
-| AG | `ai/AGENTS.md` |
-| SK | `ai/SKILL.md` |
-| PM | `sandbox-quickstart.postman_collection.json` |
 | PMv3 | `postman-documenter-v3.json` |
-| QK | `docs/docs_sandbox_quickstart.md` |
-| IA | `docs/intro-auth.md` |
+| AG | `ai/AGENTS.md` |
 | ES | `docs/email-sending.md` |
 | CT | `docs/company-templates.md` |
 | RS | `docs/report-settings.md` |
 | EB | `docs/email-branding.md` |
 | EL | `docs/email-logs.md` |
+| WH | `docs/webhooks.md` |
 | MH | `docs/memberships-health.md` |
 | OV | Evidencia previa del equipo (ambiente y fecha en cada fila **SI**; sin rutas internas) |
 | PK | `packs/quickstart-auth-sandbox.md` |
@@ -56,12 +52,12 @@ Ver [facturas/README.md — Ambientes](../facturas/README.md#ambientes) y [Auten
 
 | Objetivo | Pasos | Notas |
 |----------|-------|-------|
-| PDF con diseño propio | Asignar plantilla → opcional `customize` → emitir con `graphic_representation: 1` o `POST /documents/pdf/{trackId}` (`?regenerate=1` si aplica, **O** OA, [facturas/endpoints.md](../facturas/endpoints.md)) | Sin flag ni PDF post-emisión, `pdf` puede ser `null` (**SI1**, **O** LL); solo **Preprinted** imprime `additional_data` (**O** CT); plan FREE: sin edición (**CT**) |
-| Encabezado en emisión | Campo `report_header` (`uuid` + `vars: [{ "name", "value" }]`) en el JSON de emisión (**O** BF); antes `report_header_template` (v3.8.0) | Distinto del registro T063 (`/settings/reports`); flags en `jsonData` (`report_uuid`, `report_header`, `graphic_representation`, `send_email`, **SI6**) |
+| PDF con diseño propio | Asignar plantilla → opcional `customize` → emitir con `graphic_representation: 1` o `POST /documents/pdf/{trackId}` (`?regenerate=1` si aplica, **O** OA, [facturas/endpoints.md](../facturas/endpoints.md)) | Sin `graphic_representation` ni `send_email` (ni PDF post-emisión), `pdf` puede ser `null` (**SI1**, **O** LL, invoices-pos:149); solo **Preprinted** imprime `additional_data` (**O** CT); plan FREE: sin edición (**CT**) |
+| Encabezado en emisión | Campo `report_header` en JSON de emisión (**O** BF; ver [payload.md](payload.md#report_header-en-emisión)) | Antes `report_header_template` (v3.8.0, **OV**). Distinto del registro T063 (`/settings/reports`, **I**). Flags en `jsonData` vía consulta (**SI6**) |
 | Encabezado en PDF/reportes | `GET /settings/reports` (auto-crea vacío) → crear/actualizar HTML → logo Base64 | Creación vía `POST /crud?tbPrefix=T063` fijo en adaptador (**O** RS, **no OA**, **CI4**) |
-| Correo con marca | Casa de Software: `PUT /settings/email-branding/{type}` + logo (token propio, sin `?client_uuid=` sub-cuenta) → emisión o `sendmail` | Sub-cuenta solo **GET** heredado (**EB:14-15**) |
+| Correo con marca | Casa de Software: `PUT /settings/email-branding/{type}` + logo (token propio o cuenta directa, sin `?client_uuid=` sub-cuenta) → emisión o `sendmail` | Sub-cuenta solo **GET** heredado (**EB:14, 24**; **CI19**) |
 | Auditar entrega | Tras envío: `GET /email-logs/document/{document_id}?type_document_id=` | `GET /email-logs/{id}` roto (**EL**, **CI8**) |
-| Cupo antes de emitir | `GET /memberships/summary` → si agotado, **402** en emisión; tratar `plan_name` «SIN SUSCRIPCIÓN» como sin plan (**CI13**, **SI3**) | Consumo cobrado solo al validar DIAN (**MH**); sub-cuenta `client_shared`: monitorear summary con el token Casa de Software o `?client_uuid=` del cliente (**O** MH) |
+| Cupo antes de emitir | `GET /memberships/summary` → si agotado, **402** en emisión; tratar `plan_name` «SIN SUSCRIPCIÓN» como sin plan (**CI13**, **SI3**) | Consume: validación DIAN en emisión (`response.IsValid == "true"`) y aceptación DIAN de RADIAN (**MH:60-61**); no consume rechazados, pendientes, `ALREADY_AUTHORIZED_RECOVERED` ni validación tardía (**MH:62-66**). Sub-cuenta `client_shared`: summary con token Casa de Software o `?client_uuid=` (**O** MH) |
 
 Reenvío por CUFE/CUDE y warning `EMAIL_NOT_SENT` en emisión: [facturas/errores-y-reintentos.md](../facturas/errores-y-reintentos.md). Interpretación `IsValid`/`StatusCode`: [facturas/README.md](../facturas/README.md#interpretación-de-la-respuesta-de-emisión).
 
@@ -72,4 +68,4 @@ Reenvío por CUFE/CUDE y warning `EMAIL_NOT_SENT` en emisión: [facturas/errores
 | [endpoints.md](endpoints.md) | Rutas del área |
 | [payload.md](payload.md) | Cuerpos, enums y ejemplos |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | HTTP, 402, idempotencia de correo y cuotas |
-| [contradicciones.md](contradicciones.md) | CI1–CI18, SI1–SI6 |
+| [contradicciones.md](contradicciones.md) | CI1–CI19, SI1–SI6 |
