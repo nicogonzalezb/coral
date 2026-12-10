@@ -1,0 +1,21 @@
+# Contradicciones y hechos verificados — bulk
+
+> Fuentes descargadas 2026-12-09 de docs.matias-api.com · API v3.12.0 (ver facturas:C9) · Tags y siglas: README.md
+
+Ids **CBK** = contradicciones y vacíos críticos; **SBK** = hechos comprobados en sandbox (ninguno registrado aún en esta sección). Referencias externas con prefijo (ej. **facturas:C2**, **webhooks:CWH12**, **notas:CN1**).
+
+| Id | Qué dice cada fuente | Decisión coral |
+|----|----------------------|----------------|
+| **CBK1** Tope del plan en POST | **OA:329** (`documents` description): si se supera el máximo del plan responde **422**. **BD:74, 817** y **BE:149**: **413** antes del esquema, con `max_items` y `upgrade_url`. | Implementar **413** según **BD**; marcar **OA** desactualizado en este punto. |
+| **CBK2** Endpoints en schema `payload` | **OA:14561** cita `POST /invoices`, `POST /credit-notes`. Rutas reales: `/invoice`, `/notes/credit` (**notas:CN1** para débito). **BD:85–92** tabla kinds alineada con rutas reales. | Mapear `kind` → rutas de **BD**; no usar nombres del comentario OA. |
+| **CBK3** Formato `Idempotency-Key` | **OA:275** `format: uuid`. **BD:903** mensaje **422**: «use un UUID v4». **BD:166** exige «UUID v4 válido» para anti-duplicados en lote. | Generar siempre UUID v4 para `Idempotency-Key` y `documents[].uuid`. |
+| **CBK4** | Reservado; id retirado de uso activo en esta sección. | No asignar nuevos hallazgos a CBK4. |
+| **CBK5** Migración `response` / `status_code` | Versión antigua: `raw` con XML; `status_code` mezclado con lecturas DIAN. **BD:1125–1126** y **OA:14754**: string JSON resumen; `status_code`/`http_status` = HTTP entero de la emisión; StatusCode DIAN en `dian_status_code` y `items[].dian_response`. No es contradicción entre fuentes vigentes. | Parser solo del resumen; no tratar `status_code` como código DIAN; descargar adjuntos vía `document_uuid` ([facturas/endpoints.md](../facturas/endpoints.md)). |
+| **CBK6** `client_uuid` inválido (Casa de Software) | **BD:58**: antes del lote, **500** `{"success": false, "message": "Error interno al verificar la membresía."}`. No figura en **OA** bulk. | Validar `client_uuid` con `GET /company/customers` antes del POST; no reintentar a ciegas el mismo uuid. |
+| **CBK7** Vigencia resolución en bulk auto-increment | **BD:781**: en bulk **no** se valida rango de fechas de la resolución; solo que esté **activa**. **AI** y emisión unitaria pueden ser más estrictos. | Comprobar vigencia en coral antes de encolar si la política de negocio lo exige (**I**). |
+| **CBK8** `POST /notes/debit` vía `debit_note` | **BD:89** mapea a `POST /notes/debit`. **notas:CN1**: ruta ausente en **OA** pero documentada en **IP/AG**. | Incluir `debit_note` en bulk igual que notas unitarias; tag **C** heredado de notas. |
+| **CBK9** Webhook `bulk.batch.completed` — `status` | **webhooks:CWH12**: ejemplo **WH** en minúsculas vs **RBW:6826** `COMPLETED`/`PARTIAL`/`FAILED`. | Comparación case-insensitive; persistir enum en mayúsculas. |
+| **CBK10** Ejemplo oficial vs placeholders | **BE/BD** ejemplos traen NITs, resoluciones y correos de demo distintos a sandbox coral (`RESOLUCION_SANDBOX`, `900000001`). | Usar solo placeholders de coral en ejemplos del repo; no copiar JSON oficiales con terceros. |
+| **CBK11** **402** en GET bulk | **BD:48–49**: los tres GET (`/bulk/documents`, `/{batchId}`, `/{batchId}/items`) responden **402** sin cupo. **OA:160–259**, **535–587**, **588+**: GET listado y items solo declaran **200**; show declara **404** pero no **402**; items no declara **404**. | Implementar **402** en los tres GET según **BD**; no depender solo de **OA** para códigos de consulta. |
+| **CBK12** `documents` vacío en **422** | **BD:821**, **916**: `Compañía o lote inválido.` con `success:false`. **BD:920**: en algunos entornos `Debe incluir al menos un documento en el lote.` **OA:328** `minItems: 1`. | Tratar como lote inválido/vacío ante cualquier **422** con esos mensajes; no distinguir solo por texto. |
+| **CBK13** Versión documentada bulk | Sección coral referencia API **3.12.0** (**facturas:C9**). **BD:5** y paths bulk en **OA** arrancan en etiqueta **v2.10.0** del grupo Envío Masivo. | Informativo: priorizar **BD** para comportamiento bulk; **OA** para rutas y schemas. |
