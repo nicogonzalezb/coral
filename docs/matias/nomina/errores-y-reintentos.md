@@ -33,7 +33,7 @@ Envío con **`uuid`** recomendado (**C** **CNO1**: **BF** no enumera `/ep/*`; ej
 
 ### Habilitación DIAN
 
-**PY:105** indica misma estructura que producción en habilitación (`uuid`, `pdf`, `warnings`, etc.). **RJ:159** describe respuesta reducida sin esos campos en pruebas DIAN (**C** **CNO11**). Contrasta con documento soporte ([documento-soporte/errores-y-reintentos.md](../documento-soporte/errores-y-reintentos.md)). Validar forma real en sandbox antes de parsear fijo.
+**PY:105** indica misma estructura que producción en habilitación (`uuid`, `pdf`, `warnings`, etc.). **RJ:159** describe respuesta reducida sin esos campos en pruebas DIAN (**C** **CNO11**). Terminar habilitación de facturación no configura software ni resoluciones de nómina (**SNO4**). Contrasta con documento soporte ([documento-soporte/errores-y-reintentos.md](../documento-soporte/errores-y-reintentos.md)). Validar forma real en sandbox antes de parsear fijo.
 
 ### Sin PATCH autoincremento
 

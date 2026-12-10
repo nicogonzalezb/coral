@@ -12,7 +12,7 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 |-----|-------------|
 | **O** | Oficial (documentación Matías) |
 | **I** | Inferido (origen indicado en celda) |
-| **S** | Verificado en sandbox por pruebas previas; detalle en [contradicciones.md](contradicciones.md) |
+| **S** | Evidencia previa del equipo (**OV**); detalle en [contradicciones.md](contradicciones.md) |
 | **N** | No documentado en fuentes consultadas |
 | **C** | Contradicción entre fuentes; id en [contradicciones.md](contradicciones.md) |
 
@@ -35,6 +35,7 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 | GL | `docs/docs_glossary.md` |
 | **PY** | `docs/payroll.md` |
 | **PK** | `packs/payroll-support-doc.md` (campos nómina ~833-1947) |
+| **OV** | Evidencia previa del equipo (fecha en entradas **SNO**) |
 
 **Qué fuente manda** cuando difieren (igual que [facturas](../facturas/README.md)):
 
@@ -62,7 +63,7 @@ Ver [facturas/README.md — Autenticación](../facturas/README.md#autenticación
 | **13** | 102 | Nómina individual | `POST /ep/payroll` | **CUNE** | O | BF:240, PY, **SNO1** |
 | **14** | 103 | Nota ajuste nómina (reemplazo o eliminación) | `POST /ep/payroll/replace` · `POST /ep/payroll/delete` | **CUNE** de la nota | O | BF:241, PY, **SNO1** |
 
-Prefijos sugeridos en catálogo (`nie`, `niae`) no sustituyen el `prefix` de la resolución activa (**I**, análogo **notas:SN4**). El JSON de nómina en **PK** no incluye `type_document_id`; el tipo lo fija la ruta (**C** **CNO3**).
+Prefijos sugeridos en catálogo (`nie`, `niae`) no sustituyen el `prefix` de la resolución activa (**I**, análogo **notas:SN4**). En `GET /document-type`, **13**/**14** traen `electronic: 1`, `apply_notes: 1`, `invoice: 0`, `active: 1` (**SNO1**); otras notas (`4`, `5`, `15`, `93`, `94`) suelen llevar `apply_notes: 0` (**SNO2**). Confirmar ids con la ruta singular sin token (**SNO3**; ver [catalogos](../catalogos/README.md)). El JSON de nómina en **PK** no incluye `type_document_id`; el tipo lo fija la ruta (**C** **CNO3**).
 
 ## Tipos de ajuste (catálogo)
 
@@ -86,7 +87,7 @@ La eliminación es irreversible ante la DIAN (**O** PY). **N**: efecto de `/dele
 ## Flujo de emisión (manual)
 
 1. **Token** — Ver [facturas](../facturas/README.md).
-2. **Resolución** — `GET /resolutions` con rango para nómina/nota (**C** **CNO2**: **DR** no lista `13`/`14` en la tabla tipada; **PK** sí envía `resolution_number`). `GET /numbering-range` **no** aplica a nómina (**O** DR:145).
+2. **Resolución** — `GET /resolutions` con rango para nómina/nota (**C** **CNO2**: **DR** no lista `13`/`14` en la tabla tipada; **PK** sí envía `resolution_number`). `GET /numbering-range` **no** aplica a nómina (**O** DR:145). Completar habilitación DIAN de facturación **no** deja configurado el software ni las resoluciones de nómina (**SNO4**).
 3. **Catálogos** — `GET /ep/payroll-period`, `/ep/worker-type`, `/ep/contract-type`, etc. ([endpoints.md](endpoints.md)); medios de pago vía [facturas/endpoints.md](../facturas/endpoints.md).
 4. **Armar JSON** — [payload.md](payload.md); `uuid` v4 recomendado (**AG/SK** genérico); aceptación en `/ep/*` no confirmada en **PK**/**OA**/**PM** (**C** **CNO1**); probar en sandbox.
 5. **`POST /ep/payroll`** (o `/replace` / `/delete`) — `document_number` **sin** prefijo de resolución; predecesor con prefijo en `replacing_predecessor.number` / `deleting_predecessor.number` (**I** PK:1401, PK:1924).
@@ -97,6 +98,14 @@ La eliminación es irreversible ante la DIAN (**O** PY). **N**: efecto de `/dele
 
 **OA** no define `POST /auto-increment/*` para nómina (**N**). La numeración va en `document_number` del body.
 
+## Integración coral
+
+| Tema | Recomendación | Tag | Fuente |
+|------|---------------|-----|--------|
+| Clave fiscal | Persistir el algoritmo del identificador (**CUNE-SHA384** en **13**/**14**) junto al valor único del documento | I | Adaptador `infra` |
+| Depuración | Guardar cuerpos de request y response crudos ante rechazos DIAN | I | Adaptador `infra` |
+| Evidencia en sandbox | Fijar en pruebas los JSON reales de `POST /ep/payroll*`, respuestas y formas de catálogos `/ep/*` antes de producción; en coral aún no hay emisiones nómina verificadas de punta a punta | I | Estado implementación |
+
 ## Índice
 
 | Archivo | Contenido |
@@ -104,4 +113,4 @@ La eliminación es irreversible ante la DIAN (**O** PY). **N**: efecto de `/dele
 | [endpoints.md](endpoints.md) | Emisión `/ep/payroll*` y catálogos `/ep/*` |
 | [payload.md](payload.md) | Campos por bloque, obligatoriedad, ejemplos |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | HTTP, magic values nómina, reintento |
-| [contradicciones.md](contradicciones.md) | CNO1–CNO13, SNO1 |
+| [contradicciones.md](contradicciones.md) | CNO1–CNO13, SNO1–SNO4 |

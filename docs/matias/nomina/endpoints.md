@@ -39,7 +39,7 @@ No hay rutas de autoincremento de nómina en **OA** ni en **AG** (**N**). Numera
 | GET | `/ep/disability-type` | **PD** solo nombra «Tipo de discapacidad»; sin vínculo documentado a `incapacity` | Sí | I | OA, PD |
 | GET | `/ep/extra-hours` | Sin campo asociado en **PK** (arrays `HEDs`… sin `type_id`) | Sí | I | OA, PD, PK |
 
-Catálogos compartidos (país, ciudad DANE, método/medio de pago, moneda, documento de identidad): [facturas/endpoints.md — Catálogos públicos](../facturas/endpoints.md#catálogos-públicos-sin-token) y `GET /document-type` para confirmar ids **13**/**14** (**SNO1**).
+Catálogos compartidos (país, ciudad DANE, método/medio de pago, moneda, documento de identidad): [facturas/endpoints.md — Catálogos públicos](../facturas/endpoints.md#catálogos-públicos-sin-token). Confirmar **13**/**14** con `GET /document-type` en singular, sin token (**SNO1**, **SNO3**); variantes plurales **404** (**SNO3**).
 
 ### `GET /ep/payroll-period` (forma PMv3)
 
