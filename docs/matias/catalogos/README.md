@@ -38,7 +38,7 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 | GL | `docs/docs_glossary.md` |
 | PMv3 | `postman-documenter-v3.json` (respuestas reales de catálogos) |
 | **CUR** | `docs/currencies.md` (monedas con autenticación; distinto de `GET /currencies` público) |
-| **TE** | `packs/troubleshooting-errors.md` (errores de integridad en emisión) |
+| **TE** | `packs/troubleshooting-errors.md` (errores HTTP por endpoint; integridad en `/company/*`, no rechazo DIAN en emisión) |
 | **OV** | Evidencia previa del equipo en sandbox/producción, 2026-09/10 |
 
 **Qué fuente manda** cuando difieren (igual que [facturas](../facturas/README.md)):
@@ -47,7 +47,7 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 2. **OA** para rutas, métodos y códigos HTTP.
 3. **BF** para qué campo del JSON de emisión referencia cada catálogo (`tax_id`, `city_id`, etc.).
 4. **PD** para uso funcional de catálogos públicos.
-5. **PMv3** para forma de respuesta cuando **OA** no define schema (casi todos los catálogos).
+5. **PMv3** para forma de respuesta cuando **OA** no define schema (ningún catálogo UBL en **OA**; solo las 2 utilidades tienen schema).
 6. **PM** solo para ejemplos de petición.
 
 Toda divergencia se registra en [contradicciones.md](contradicciones.md).
@@ -70,18 +70,18 @@ Producción: la URL la entrega Matías al contratar (**O**); no hardcodear host 
 | Aspecto | Detalle | Tag | Fuente |
 |---------|---------|-----|--------|
 | Autenticación | No requiere `Authorization` en catálogos públicos | O | PD:3-5 |
-| `client_uuid` | **OA** lo declara opcional en muchos GET; **PD** dice que no hace falta | C | OA, PD (**CT2**, **notas:CN12**) |
-| Cabeceras | `Accept: application/json` recomendado (misma regla que emisión, **facturas/README**) | I | AG |
+| `client_uuid` | **OA** lo declara opcional en todos los GET públicos; **PD** dice que no hace falta | C | OA, PD (**CT2**, **notas:CN12**) |
+| Cabeceras | `Accept: application/json` obligatorio en el adaptador (sin ella, **401**/**422** pueden responder **302** HTML y romper la detección de **401** al probar sin token) | O | AG:24, RJ:82-84 |
 
 En el adaptador coral: **no** enviar token ni `client_uuid` a catálogos UBL públicos salvo prueba explícita en sandbox. Utilidades DV y números a letras: **PMv3** hereda Bearer; **OA**/**PD**/**QK** las tratan como públicas (**CT4**, **CT5**) — probar sin token y, si **401**, reintentar con Bearer.
 
 ## Patrón de respuesta (catálogos UBL)
 
-**PD:8-20** muestra un esquema simplificado `id`, `code`, `name`. La forma real en **PMv3** usa `dataRecords.data[]` con campos distintos por catálogo (**CT1**). Casi siempre incluye `success: true` a nivel raíz (**PMv3**).
+**PD:8-20** muestra un esquema simplificado `id`, `code`, `name`. En **PMv3**, la mayoría de catálogos UBL de facturación, ubicación, salud y RADIAN usan `dataRecords.data[]` con campos distintos por fila (**CT1**); los siete `GET /ep/*` listados abajo responden `{ success, records[], total }`; `/claim-concepts` y los cinco `GET /health/*` devuelven filas solo con `code` y `description` (sin `id`). En las 31 respuestas guardadas de «Referenciadas DIAN» en **PMv3** aparece `success: true` a nivel raíz.
 
 | Elemento | Detalle | Tag | Fuente |
 |----------|---------|-----|--------|
-| Envoltorio | `{ "dataRecords": { "data": [ … ] }, "success": true }` | C | PD, PMv3 (**CT1**) |
+| Envoltorio UBL | `{ "dataRecords": { "data": [ … ] }, "success": true }` (no aplica a `/ep/*`, ni a la forma mínima de `/health/*` y `/claim-concepts`) | C | PD, PMv3 (**CT1**) |
 | Paginación | No hay `page` / `per_page` en **OA** para estos GET | N | OA |
 | Errores | Misma familia HTTP que el resto de la API; 429 posible (90 req/min global, **RJ** vía facturas) | I | RJ |
 
@@ -106,7 +106,7 @@ Detalle por endpoint: [endpoints.md](endpoints.md) y [payload.md](payload.md).
 
 Prefetch al arranque del worker: document-type, taxes, identity-documents, payment-methods, payment-means, countries, quantity-units. Sin token el cupo de 90 req/min es **por IP** (**RJ:48**): serializar esas peticiones (no lanzar las siete en paralelo) y cachear en una sola réplica tras el primer arranque OK.
 
-`GET /currencies` sin token es catálogo de referencia; monedas **habilitadas** por empresa se resuelven con `GET /currency` (token, **CUR:68-72**, **BF:297**).
+`GET /currencies` sin token es catálogo de referencia; **BF:297** exige moneda habilitada en cuenta pero remite al público `/currencies`; monedas asignadas y tasas por empresa: `GET /currency` (token, **CUR:68-76**).
 
 ## Ids frecuentes (PMv3 / sandbox; no fijar en código)
 
@@ -119,22 +119,25 @@ Valores de la respuesta real referenciada en **PMv3**; el ambiente puede variar 
 | Contingencia facturador | `type_document_id` | **9** | `03` CUDE-SHA384 | S | PMv3, OV |
 | Contingencia DIAN | `type_document_id` | **10** | `04` CUFE-SHA384 | S | PMv3, OV |
 | DS | `type_document_id` | **11** | `05` CUDS-SHA384 | S | PMv3, OV |
-| Eventos | `type_document_id` | **12** | `96` | S | PMv3, OV |
-| Nómina | `type_document_id` | **13** | `102` | S | PMv3, OV |
-| Nota ajuste nómina | `type_document_id` | **14** | `103` | S | PMv3, OV |
+| Eventos | `type_document_id` | **12** | `96` CUDE-SHA384 | S | PMv3, OV |
+| Nómina | `type_document_id` | **13** | `102` CUNE-SHA384 | S | PMv3, OV |
+| Nota ajuste nómina | `type_document_id` | **14** | `103` CUNE-SHA384 | S | PMv3, OV |
 | Nota ajuste DS | `type_document_id` | **15** | `95` CUDS-SHA384 | S | PMv3, OV |
 | NC / ND | `type_document_id` | **5** / **4** | `91` / `92` | O | PMv3, notas:SN1 |
 | POS | `type_document_id` | **20** | `20` | O | PMv3 |
-| NC POS | `type_document_id` | **94** | `94` | S | PMv3, OV |
+| NC POS | `type_document_id` | **94** | `94` CUDE-SHA384 | S | PMv3, OV |
 | ND POS | `type_document_id` | **93** | `93` CUDE-SHA384 | S | PMv3, OV |
-| Attached document | `type_document_id` | **99** | `999` | S | PMv3, OV |
+| Attached document | `type_document_id` | **99** | `999` CUDS-SHA384 | S | PMv3, OV |
 | IVA línea | `tax_id` | **1** | `01` | O | PMv3, BF |
 | ReteIVA / ReteRenta / ReteICA | `tax_id` | **5** / **6** / **7** | `05`/`06`/`07`; informativas, no restan `payable_amount` (**BF:1537**); ReteICA no en DS (**BF:1539**) | O | PMv3, BF:1535-1539 |
-| Contado / crédito | `payment_method_id` | **1** / **2** | `1` / `2` | O | PMv3, BF:626 |
-| Efectivo | `means_payment_id` | **10** | `10` | O | PMv3, BF:627 |
+| Contado / crédito | `payment_method_id` | **1** / **2** | `1` / `2` | O | PMv3, BF:636 |
+| Efectivo | `means_payment_id` | **10** | `10` | O | PMv3, BF:638 |
 | NIT adquiriente | `identity_document_id` | **3** | `31` (NIT) | O | PMv3 (**CT6**, facturas:C13) |
 | CC | `identity_document_id` | **1** | `13` | O | PMv3 |
-| Persona jurídica | `type_organization_id` | **1** | `1` | O | PMv3, BF |
+| Persona jurídica / natural (emisión) | `type_organization_id` | **1** / **2** | `1` Jurídica; `2` Persona natural (**BF:1009**) | O | PMv3, BF |
+| Régimen contable cliente | `tax_regime_id` | **2** | No responsable IVA (**BF:1010**) | O | PMv3, BF |
+| Responsabilidad fiscal cliente | `tax_level_id` | **5** | `R-99-PN` (**BF:1011**) | O | PMv3, BF |
+| Precio referencia línea | `reference_price_id` | **1** | default línea (**BF:1234**) | O | PMv3, BF |
 | Colombia | `country_id` | **45** | `CO` (`abbreviation_A2`) | O | PMv3, CE:426 |
 | COP / USD (catálogo) | `currency_id` | **272** / **188** | ISO en `CurrencyISO` | C | PMv3, BF, **CT7**, facturas:C12 |
 | Unidad «mutuamente definido» | `quantity_units_id` | **1093** | `ZZ` | O | PMv3, BF:1232 |
@@ -152,9 +155,9 @@ Solo existe la ruta singular `GET /document-type` (**O** OA:11822); `/document-t
 
 El catálogo `GET /document-type` expone 15 filas activas en sandbox (**ST4**, OV **2026-09-16**); el id `1` de ejemplos **BF** no está en esa lista (**CT14**).
 
-Notas sobre documento referenciado: el POS (**id** **20**) no se ajusta con la nota crédito **5** sino con **94**/**93**; elegir el tipo de nota según el documento referenciado (**I**, regla derivada del catálogo; **notas:SN2**). Ver [notas](../notas/README.md).
+Notas sobre documento referenciado: para POS (**id** **20**) el catálogo expone tipos propios **94**/**93**; elegir el tipo de nota según el documento referenciado (**I**; **notas:SN2** no prohíbe **5**/**4** ni lo probó en emisión). Ver [notas](../notas/README.md).
 
-Campos extra en `GET /document-type` (**PMv3**): `prefix` sugerido (`fv`, `fvex`, `FCF`, `FCDIAN`, `de`, `nc`, `nd`, `ndac`, `ndad`, `nas`, `ds`, `nie`, `niae`, `ar`, `ad`, …), `invoice` y `apply_notes` por fila (p. ej. POS **20** `apply_notes=1`; NC/ND POS **94**/**93** `invoice=0`, `apply_notes=0`; nota ajuste DS **15** `apply_notes=0`).
+Campos extra en `GET /document-type` (**PMv3**): `prefix` sugerido (`fv`, `fvex`, `FCF`, `FCDIAN`, `de`, `nc`, `nd`, `ndac`, `ndad`, `nas`, `ds`, `nie`, `niae`, `ar`, `ad`), `invoice` y `apply_notes` por fila (p. ej. POS **20** `apply_notes=1`; NC/ND POS **94**/**93** `invoice=0`, `apply_notes=0`; nota ajuste DS **15** `apply_notes=0`).
 
 No usar el `prefix` sugerido en `GET /document-type` como prefijo autorizado de resolución DIAN (**S**, OV; **notas:SN4**, **facturas:S2**).
 
@@ -175,7 +178,7 @@ No usar el `prefix` sugerido en `GET /document-type` como prefijo autorizado de 
 | Nómina `/ep/*` | `adjustment-note-type`, `contract-type`, `disability-type`, `extra-hours`, `payroll-period`, `worker-type`, `worker-subtype` | **PMv3** además alias sin guión (`/ep/adjustmentnotetype`, `contracttype`, …) (**N**, fuera de alcance) | O | OA, PD:63-73, PMv3 |
 | Salud `/health/*` | `user-type`, `contracting`, `coverage`, `collection-concepts`, `invoice-without-contract-justifications`, `operation-types` | Fuera de alcance funcional | O | OA, PD:54-61 |
 | RADIAN | `GET /claim-concepts` | Reclamos evento 031 | O | OA, PMv3 |
-| Impuestos extra | `GET /tax-rates` | Tarifas; sin respuesta en **PMv3** | N | OA |
+| Impuestos extra | `GET /tax-rates` | Tarifas; ausente en **PMv3** | N | OA |
 
 ## Índice
 
