@@ -14,24 +14,24 @@ Campos de raíz compartidos con FEV: [facturas/payload.md](../facturas/payload.m
 
 ## Objeto `health`
 
-Schema **OA** (`HealthRequest`): propiedades nullable; obligatoriedad real al enviar el bloque según **BF:903** (**C** **CH2**).
+Schema **OA** (`HealthRequest`): todas las propiedades son `nullable` salvo `invoice_period` (OA:15169-15171); obligatoriedad real al enviar el bloque según **BF:903** (**C** **CH2**).
 
 | Campo | Tipo | Obligatoriedad API | Descripción | Tag | Fuente |
 |-------|------|-------------------|-------------|-----|--------|
-| `operation_type` | string | Sí en FEV; opcional en NC/ND (texto) | `SS-CUFE`, `SS-CUDE`, `SS-POS`, `SS-SNum`, `SS-Recaudo`, `SS-Reporte`, `SS-SinAporte` | O | OA:15101, BF:894, **SH1** |
+| `operation_type` | string | Sí en FEV; opcional en NC/ND (texto) | `SS-CUFE`, `SS-CUDE`, `SS-POS`, `SS-SNum`, `SS-Recaudo`, `SS-Reporte`, `SS-SinAporte` | C | OA:15101, BF:894, **SH1** |
 | `provider_code` | string | Sí si hay `health` | 10 dígitos REPS en XML o `IPSnoREPS`; sede (+2) solo RIPS JSON | O | OA:15108, BF:895 |
 | `payment_modality` | string | Sí (`01`–`04`) | Catálogo `GET /health/contracting` | O | BF:896, OA |
 | `coverage` | string | Sí (`01`–`17`) | Catálogo `GET /health/coverage` | O | BF:897, OA |
-| `contract_number` | string | Opcional API; vacío `""` si no hay (**BF:898**) | CUCON si aplica Ley 1966/2019 | O | BF:898, **CH14** |
-| `justification_without_contract` | string | Sí si omites `contract_number` o envías `null` | `01`–`07`, catálogo dedicado; vacío `""` si hay contrato (**BF:900**) | O | BF:903, OA:15130, **CH14** |
-| `policy_number` | string | Opcional para el API (**BF:903**); obligatorio por norma si `coverage` `04`/`12` (**BF:899**) → validar en adaptador | SOAT (`04`) o pólizas (`12`); en otros `""` | I | BF:899, BF:903, **CH7** |
+| `contract_number` | string | Opcional API; vacío `""` si no hay (**BF:898**) | CUCON si aplica Ley 1966/2019 | C | BF:898, **CH14** |
+| `justification_without_contract` | string (máx. 2, OA:15132) | Sí si omites `contract_number` o envías `null` | `01`–`07`, catálogo dedicado; vacío `""` si hay contrato (**BF:900**) | C | BF:903, OA:15130, **CH14** |
+| `policy_number` | string | Opcional para el API (**BF:903**); obligatorio por norma si `coverage` `04`/`12` (**BF:899**) → validar en adaptador | SOAT (`04`) o pólizas (`12`); en otros `""` | C | BF:899, BF:903, **CH7** |
 | `copayment` | number | No (`null` → `0`) | Cuadra con RIPS; multiusuario = sumatoria de copagos | O | BF:959,963, OA |
 | `moderator_fee` | number | No (`null` → `0`) | Idem; multiusuario = sumatoria de cuotas | O | BF:959,964, OA |
 | `shared_payments` | number | No (`null` → `0`) | Idem pagos compartidos PVS | O | BF:959,965, OA |
 | `advance` | number | No (`null` → `0`) | Anticipo contractual | O | BF:959,966, OA:15162 |
 | `invoice_period` | object | Sí salvo `SS-Recaudo` | `start_date`, `start_time`, `end_date`, `end_time` | C | BF:903,970, **CH3** |
-| `download_attachments` | object | No | `url` (default `""`), `arguments[]` (default `[]`); si se envía, viaja en el XML (**BF:981**) | I | OA:15172, BF:981-987 |
-| `document_delivery` | object | No | `ws` URL válida si va (**BF:992**); `arguments[]` (default `[]`); si se envía, viaja en el XML (**BF:981**) | I | OA:15181, BF:981, BF:989-993 |
+| `download_attachments` | object | No | `url` (default `""`), `arguments[]` (default `[]`); si se envía, viaja en el XML (**BF:981**) | O | OA:15172, BF:981-987 |
+| `document_delivery` | object | No | `ws` URL válida si va (**BF:992**); `arguments[]` (default `[]`); si se envía, viaja en el XML (**BF:981**) | O | OA:15181, BF:981, BF:989-993 |
 
 No enviar secretos, tokens ni URLs firmadas o temporales en `download_attachments` / `document_delivery`; lo enviado se serializa en el XML que reciben DIAN y pagador (**I**, **BF:981**).
 
@@ -46,7 +46,7 @@ En NC (`91`) y ND (`92`) el periodo se serializa con zona horaria `-05:00` (`CND
 
 ### Modo `SS-Recaudo`
 
-Solo `health.operation_type`: `"SS-Recaudo"` omite extensión XML de salud e `InvoicePeriod`; permite `lines[].mandate` (**O** BF:904, AG:48). Resto de campos `health` en ese modo: **N** obligatoriedad explícita en **OA**.
+Solo `health.operation_type`: `"SS-Recaudo"` omite extensión XML de salud e `InvoicePeriod`; permite `lines[].mandate` para asociar el tercero mandante; `SS-Recaudo` sirve para facturar al usuario copagos o cuotas moderadoras. Campos de `lines[].mandate`: `dni`, `dv`, `code` (`"0"` ingreso propio / `"1"` ingresos recibidos para terceros) (**O** BF:904, BF:1256-1276; ver **CH18**). Resto de campos `health` en ese modo: **N** obligatoriedad explícita en **OA**.
 
 ## `prepaid_payments` (sector salud)
 
@@ -61,6 +61,8 @@ Objeto único o arreglo **1..4**; en salud cada ítem lleva `scheme_id` del cat�
 | `instruction_id` | No (15–5000 chars si va) | O | BF:615 |
 | `id` | No (autonumera en arreglo) | O | BF:605 |
 
+**Tipos (N14):** `paid_amount` es `number` (float) en **OA:15774-15779** y string `"8400.00"` en **BF:589** (único tipo conflictivo; análogo **facturas:C5**). Huecos de **OA:** `prepaid_payments` declara `oneOf` solo con objeto (`PrepaidPaymentItem`) aunque describe un arreglo de hasta 4 (OA:15082), y `LegalMonetaryTotals` no declara `pre_paid_amount` (OA:15496-15535).
+
 Códigos `scheme_id` (`conceptoRecaudo`): `01` Copago, `02` Cuota moderadora, `03` Pagos compartidos PVS, `04` Anticipo (solo XML, no en RIPS JSON); `05` no aplica en XML (solo RIPS JSON, **O** BF:607, PD:61).
 
 Reglas: `scheme_id` únicos por documento (**FED061**); suma `paid_amount` = `legal_monetary_totals.pre_paid_amount` (**FAU12**); alinear `health.copayment` / cuotas con RIPS y totales (**I**; ejemplo 2 es inferencia, no **BF:597-601**).
@@ -73,6 +75,8 @@ Reglas: `scheme_id` únicos por documento (**FED061**); suma `paid_amount` = `le
 |------|---------------------|-----|--------|
 | Factura multiusuario | Texto BF exige misma `payment_modality` y sumas en `health` | O | BF:896,963-964 |
 | Arreglo `users` / `health_users` en JSON | No en **OA** ni **BF** | N | **CH8** |
+| Bloque raíz `additional_data` (PDF) | Solo la plantilla **Preprinted** lo imprime; se usa la **primera** sección que coincide, las demás con el mismo título no se imprimen | O | BF:1754, 1768 |
+| Montos de `health` (`copayment`, `moderator_fee`, `shared_payments`, `advance`) | ≥ 0, sin separadores de miles y con punto decimal | O | BF:957 |
 | Tipo de usuario RIPS | Catálogo `GET /health/user-type` | O | OA, PD:58 |
 | Bloque PDF «INFORMACIÓN DEL USUARIO» | Solo plantilla **Preprinted** (**BF:1754-1755**). Sección cuyo título contiene «del usuario» o «afiliado»; imprime solo los **3 primeros** campos con etiquetas fijas (`Afiliado Dependiente/Particular`, `Identificación`, `Descripción`); el `title` enviado se ignora | O | BF:1760-1767 |
 
@@ -89,6 +93,8 @@ Además de `health`, aplican [notas/payload.md](../notas/payload.md): `billing_r
 | `health.invoice_period` | Igual que FEV salvo `SS-Recaudo`; en NC/ND con `-05:00` en XML; vs `invoice_period` raíz en notas sin referencia: **CH13** | O | BF:970, **CH13** |
 
 ## Ejemplo 1 — FEV sector salud mínima (placeholders)
+
+Los ejemplos no copian los totales ni `value_paid` de los ejemplos oficiales cuando no cuadran (**CH6**).
 
 ```json
 {
@@ -225,7 +231,7 @@ Además de `health`, aplican [notas/payload.md](../notas/payload.md): `billing_r
 }
 ```
 
-Fragmento ilustrativo; en emisión real completar raíz según ejemplo 1.
+Fragmento ilustrativo; en emisión real completar `customer` y `lines` según ejemplo 1.
 
 ## Ejemplo 3 — `download_attachments` y `document_delivery`
 
@@ -243,7 +249,7 @@ Fragmento ilustrativo; en emisión real completar raíz según ejemplo 1.
     "invoice_period": {
       "start_date": "2026-07-01",
       "start_time": "00:00:00",
-      "end_date": "2026-07-30",
+      "end_date": "2026-07-31",
       "end_time": "23:59:59"
     },
     "download_attachments": {
@@ -268,4 +274,4 @@ Fragmento ilustrativo; en emisión real completar raíz según ejemplo 1.
 }
 ```
 
-Fragmento ilustrativo; en emisión real completar raíz según ejemplo 1.
+Fragmento ilustrativo; en emisión real completar `customer` y `lines` según ejemplo 1.

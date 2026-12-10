@@ -112,4 +112,4 @@ Mismo flujo que [notas/README.md](../notas/README.md#flujo-de-emisión-manual) c
 | [endpoints.md](endpoints.md) | Catálogos `/health/*` y rutas de emisión relacionadas |
 | [payload.md](payload.md) | `health`, `prepaid_payments`, modos SS-*, ejemplos |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | Reglas FED/FAU, reintento, magic values |
-| [contradicciones.md](contradicciones.md) | CH1–CH15, SH1–SH2 |
+| [contradicciones.md](contradicciones.md) | CH1–CH18, SH1–SH2 |

@@ -32,12 +32,12 @@ Patrón de respuesta: `{ "dataRecords": { "data": [ … ] }, "success": true }` 
 
 | Método | Ruta | Propósito | Auth | Query | En OA | Tag | Fuente |
 |--------|------|-----------|------|-------|-------|-----|--------|
-| GET | `/health/user-type` | Tipo de usuario (afiliado, beneficiario, etc.) | Sin token; no enviar `client_uuid` (**notas:CN12**) | Sin query requerida (**PD:4-5**) | Sí | C | OA:11444, PD:58, **notas:CN12** |
-| GET | `/health/contracting` | Modalidad de contratación/pago `01`–`04` | Sin token; **notas:CN12** | Sin query requerida | Sí | O | OA:11471, PD:59, **notas:CN12**, **SH1** |
-| GET | `/health/coverage` | Cobertura/plan `01`–`17` (`16`/`17` UPC) | Sin token; **notas:CN12** | Sin query requerida | Sí | O | OA:11498, PD:60, **notas:CN12** |
-| GET | `/health/collection-concepts` | `conceptoRecaudo` `01`–`05` para `prepaid_payments.scheme_id` | Sin token; **notas:CN12** | Sin query requerida | Sí | O | OA:14468, PD:61, **notas:CN12** |
-| GET | `/health/invoice-without-contract-justifications` | Causales factura sin contrato `01`–`07` | Sin token (**O** OA, PMv3) | No enviar `client_uuid` (**notas:CN12**) | Sí | C | OA:11525, **CH5**, **notas:CN12** |
-| GET | `/health/operation-types` | Códigos `SS-CUFE` … `SS-SinAporte` | Sin token (**O** OA, PMv3) | No enviar `client_uuid` (**notas:CN12**) | Sí | C | OA:11552, **CH5**, **notas:CN12** |
+| GET | `/health/user-type` | Tipo de usuario (afiliado, beneficiario, etc.) | Sin token; no enviar `client_uuid` (**notas:CN12**) | Sin query requerida (**PD:4-5**) | Sí | C | OA:11444, PD:58, **notas:CN12**, **SH1** |
+| GET | `/health/contracting` | Modalidad de contratación/pago `01`–`04` | Sin token; **notas:CN12** | Sin query requerida | Sí | C | OA:11471, PD:59, **notas:CN12**, **SH1** |
+| GET | `/health/coverage` | Cobertura/plan `01`–`17` (`16`/`17` UPC) | Sin token; **notas:CN12** | Sin query requerida | Sí | C | OA:11498, PD:60, **notas:CN12**, **SH1** |
+| GET | `/health/collection-concepts` | `conceptoRecaudo` `01`–`05` para `prepaid_payments.scheme_id` | Sin token; **notas:CN12** | Sin query requerida | Sí | C | OA:14468, PD:61, **notas:CN12**, **SH1** |
+| GET | `/health/invoice-without-contract-justifications` | Causales factura sin contrato `01`–`07` | Sin token (**O** OA, PMv3) | No enviar `client_uuid` (**notas:CN12**) | Sí | C | OA:11525, **CH5**, **notas:CN12**, **SH1** |
+| GET | `/health/operation-types` | Códigos `SS-CUFE` … `SS-SinAporte` | Sin token (**O** OA, PMv3) | No enviar `client_uuid` (**notas:CN12**) | Sí | C | OA:11552, **CH5**, **notas:CN12**, **SH1** |
 
 **PD** lista cuatro rutas `/health/*`; **OA** declara seis (**CH5**). **PMv3** agrupa cinco bajo «Sector Salud» (sin `collection-concepts`) y trae catálogos obsoletos de `contracting` (12 filas) y `coverage` (15) (**CH5**).
 
@@ -50,7 +50,7 @@ Patrón de respuesta: `{ "dataRecords": { "data": [ … ] }, "success": true }` 
 | `/health/invoice-without-contract-justifications` | `health.justification_without_contract` |
 | `/health/collection-concepts` | `prepaid_payments[].scheme_id`: `01` Copago, `02` Cuota moderadora, `03` PVS, `04` Anticipo (solo XML, no en RIPS JSON); `05` solo RIPS (**O** BF:607, PD:61) |
 | `/health/operation-types` | Validar `health.operation_type` |
-| `/health/user-type` | RIPS / PDF (bloque «INFORMACIÓN DEL USUARIO», **O** BF:1760-1767); **N** campo raíz `users` en **OA** |
+| `/health/user-type` | RIPS / PDF (bloque «INFORMACIÓN DEL USUARIO»; vínculo con el PDF **I**, BF:1760-1767 describe `additional_data` sin mencionar esta ruta); **N** campo raíz `users` en **OA** |
 
 No cachear textos normativos: resolver códigos en runtime del ambiente.
 

@@ -40,6 +40,8 @@ Validación previa API y rechazo DIAN si no cuadran (**O** BF:597-601, PKH:1137)
 | **FAU12** | Σ `prepaid_payments.paid_amount` = `legal_monetary_totals.pre_paid_amount` | O | BF:599 |
 | **FBD02** | `cac:PrepaidPayment/cbc:ID` válido; el anticipo no puede superar el total de la factura | N | normativa validación DIAN (no citada en BF/OA) |
 | **DAU12** | En ND: `round(PrepaidAmount) = round(Σ PrepaidPayment/cbc:PaidAmount)` (contraparte de **FAU12**) | N | normativa validación DIAN (no citada en BF/OA) |
+| **FBD08** | `prepaid_payments[].instruction_id`: 15 a 5000 caracteres | O | BF:615, OA:15794-15797 |
+| **CND100** / **CND101** | Zona horaria `-05:00` en `invoice_period` de NC/ND | O | BF:970 |
 | RIPS | `copayment`, `moderator_fee`, `shared_payments` en `health` alineados con JSON RIPS | O | BF:963-965, PKH:3262 |
 | Montos cero `PrepaidAmount` | Etiqueta omitida en XML si total `0` | O | BF:598 |
 
