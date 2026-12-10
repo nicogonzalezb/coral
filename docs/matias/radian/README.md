@@ -4,7 +4,7 @@
 
 Documentación para agentes que implementen el adaptador del proveedor (crate `infra`) hacia Matías (LOPEZSOFT). Alcance: **recepción** de facturas electrónicas de venta a **crédito** (CUFE/CUDE), **importación** (Excel, trackId, bulk-keys), **buzón**, **personas de recepción**, **eventos RADIAN** del adquiriente (`030`–`033`) y **aceptación tácita** del emisor (`034`), consulta DIAN, archivos, export ZIP, cancelación y eliminación.
 
-**Fuera de alcance:** emisión de FEV/notas/DS/POS ([../facturas/README.md](../facturas/README.md)); configuración detallada de webhooks ([../webhooks/README.md](../webhooks/README.md)); API Bulk de emisión ([../facturas/README.md](../facturas/README.md)); endoso u otros códigos RADIAN distintos de `030`–`034` en Matías (**N** en fuentes).
+**Fuera de alcance:** emisión de FEV/notas/DS/POS ([../facturas/README.md](../facturas/README.md)); configuración detallada de webhooks ([../webhooks/README.md](../webhooks/README.md)); API Bulk de emisión ([../bulk/README.md](../bulk/README.md)); endoso u otros códigos RADIAN distintos de `030`–`034` en Matías (**N** en fuentes).
 
 ## Tags y siglas de fuente
 
@@ -22,8 +22,6 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 | **ER** | `docs/events-radian.md` |
 | **RBW** | `packs/radian-bulk-webhooks.md` (parte RADIAN) |
 | BF | `docs/docs_billing-fields.md` |
-| QS | `docs/queries-status.md` |
-| DR | `docs/dian-resolutions.md` |
 | PD | `docs/public-dian.md` |
 | RJ | `docs/docs_response-json.md` |
 | MV | `docs/docs_sandbox_magic-values.md` |
@@ -36,14 +34,14 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 | IA | `docs/intro-auth.md` |
 | ES | `docs/email-sending.md` |
 | GL | `docs/docs_glossary.md` |
-| **OV** | Observaciones verificadas en sandbox (fecha en **SR**); no documentación oficial |
+| **OV** | Observaciones verificadas en sandbox (fecha en entradas **SR** con prueba local) |
 
 **Qué fuente manda** cuando difieren (igual que [facturas](../facturas/README.md)):
 
 1. Comportamiento real en sandbox (**S**) para decidir implementación.
 2. **OA** para rutas, métodos, códigos HTTP y nombres de schema.
 3. **ER** para reglas de negocio, límites, mensajes y ejemplos del módulo `/events/*`.
-4. **ER** para idempotencia de eventos (`ER:730-732`, `ER:1116`); **AG:53-57** solo como analogía de emisión FEV.
+4. **ER** para idempotencia de eventos (`ER:728`, `ER:730`, `ER:732`, `ER:1116`); **AG:53-57** solo como analogía de emisión FEV.
 5. **RJ/MV** para forma de `data` DIAN e interpretación sandbox.
 6. **PM/PMv3** solo para contrastar respuestas reales (**no** copiar datos de terceros).
 
@@ -57,14 +55,14 @@ Prefijo del módulo: `/api/ubl2.1/events` (sandbox: `https://sandbox-api.matias-
 
 | Tema | Detalle | Tag | Fuente |
 |------|---------|-----|--------|
-| Cabeceras | `Authorization: Bearer …`, `Content-Type: application/json` en POST con body | O | ER:6-7, IA |
-| `client_uuid` | Query o body en muchas rutas; empresa = token si se omite | O | ER:8-17 |
+| Cabeceras | `Authorization: Bearer …`, `Content-Type: application/json` en POST con body | O | ER:6, IA |
+| `client_uuid` | Query o body en muchas rutas; empresa = token si se omite | O | ER:8-17, 30 |
 | Plan de pago | Todo `/events/*` exige plan **distinto de FREE**, vigente; `403` + `error_code` `RECEPTION_NOT_IN_PLAN` **antes** del body (**prioridad sobre 422**) | O | ER:23-42, OA |
 | Sandbox | Módulo siempre incluido; no emite `RECEPTION_NOT_IN_PLAN` | O | ER:32 |
 | Sub-cuenta | Plan de la Casa de Software; buzón comparte cupo | O | ER:29-30, 1764 |
 | `403` acceso | `client_uuid` ajeno: `403` **sin** `error_code` (permisos, no plan) | O | ER:30 |
 | Cambio de plan | Hasta **60 s** en reflejarse | O | ER:31 |
-| Scope `reception-connector` | Token limitado a `GET /events/mailbox/address`, `POST /events/import-excel`, `POST /events/import-bulk-keys`; resto `403` con `reason_code` `TOKEN_SCOPE_FORBIDDEN` | O | IA:596-598, CE:759 |
+| Scope `reception-connector` | Token limitado a `GET /events/mailbox/address`, `POST /events/import-excel`, `POST /events/import-bulk-keys`; resto `403` con `reason_code` `TOKEN_SCOPE_FORBIDDEN`; al crear uno nuevo se revocan los anteriores del mismo usuario con ese scope | O | IA:596-599, CE:759 |
 
 Autenticación general: [../autenticacion/README.md](../autenticacion/README.md).
 
@@ -72,19 +70,19 @@ Autenticación general: [../autenticacion/README.md](../autenticacion/README.md)
 
 | Situación | Eventos RADIAN | Tag | Fuente |
 |-----------|----------------|-----|--------|
-| FEV **a crédito** (`payment_method_id` **2** / `PaymentMeans/ID = 2`) | `030`–`034` según rol y plazos | O | ER:58-60, ER:1052, BF:636, GL:169-176 |
-| FEV contado o **sin** medio de pago (se asume contado) | No; `status_reason` legible | O | ER:58-60, 738-745 |
-| Notas crédito/débito (`91`/`92`) | No; `import_status` `SKIPPED` | O | ER:58-60, 326-327 |
+| FEV **a crédito** (`payment_method_id` **2** / `PaymentMeans/ID = 2`) | `030`–`034` según rol y plazos | O | ER:58-60, ER:1052, BF:636, GL:170-174 |
+| FEV contado o **sin** medio de pago (se asume contado) | No; `status_reason` legible | O | ER:58-60, 729, 745 |
+| Notas crédito/débito (`91`/`92`) | No; `import_status` `SKIPPED` | O | ER:58-60, 1493 |
 | Otros tipos en importación Excel | Omitidos (`DOCUMENT_TYPE_NOT_ALLOWED`) | O | ER:219-227 |
 
 ## Códigos de evento DIAN (Matías)
 
 | `code` | Nombre (resumen) | Quién emite | Endpoint | `claim_code` | Tag | Fuente |
 |--------|------------------|-------------|----------|--------------|-----|--------|
-| `030` | Acuse de recibo | Adquiriente | `POST /events/send/{trackId}` | — | O | ER:83-85, OA:EventRequest |
-| `031` | Reclamo | Adquiriente | Igual | **Sí** (`01`–`04` o catálogo) | O | ER:86-87, OA |
-| `032` | Recibo bien/servicio | Adquiriente | Igual | — | O | ER:87-88 |
-| `033` | Aceptación expresa | Adquiriente | Igual | — | O | ER:88-89 |
+| `030` | Acuse de recibo | Adquiriente | `POST /events/send/{trackId}` | — | O | ER:83, OA:EventRequest |
+| `031` | Reclamo | Adquiriente | Igual | **Sí** (`01`–`04` o catálogo) | O | ER:86, OA |
+| `032` | Recibo bien/servicio | Adquiriente | Igual | — | O | ER:87 |
+| `033` | Aceptación expresa | Adquiriente | Igual | — | O | ER:88 |
 | `034` | Aceptación tácita | **Emisor** | `POST /events/tacit-acceptance/{trackId}` | — | O | ER:89, 1045-1094 |
 
 `034` enviado en `POST /send/{trackId}` con `code` `"034"` → `400` (**O** ER:717). No hay rutas Matías para endoso ni otros eventos RADIAN (**N**). AG/SK mencionan «Rechazo» como evento; en API el reclamo es **`031`** (**CR15**).
@@ -108,9 +106,9 @@ Importar el CUFE es **opcional**: `POST /send/{trackId}` puede descargar de la D
 | `send_events` | Al registrar FEV a crédito (buzón / importación) | Tag | Fuente |
 |---------------|--------------------------------------------------|-----|--------|
 | `true` | Crea y envía `030`, `032`, `033` automáticos; `031` nunca automático; `033` automático impide `031` | O | ER:64-69 |
-| `false` (default empresa nueva) | **No** crea ningún evento, ni `030` | O | ER:68-69, GL:265 |
+| `false` (default empresa nueva) | **No** crea ningún evento, ni `030` | O | ER:73, GL:265 |
 
-Cambio: `PUT /events/reception-people/mode`. Envíos explícitos (`/send/{trackId}`, `/send-bulk`) **siempre** salen, también en manual (**O** ER:75, 731). Persona al importar firma solo automáticos; envíos manuales usan `reception_person_uuid` de la petición o la por defecto (**O** ER:103-109).
+Cambio: `PUT /events/reception-people/mode`. Envíos explícitos (`/send/{trackId}`, `/send-bulk`) **siempre** salen, también en manual (**O** ER:75, 731). Persona al importar firma solo automáticos; envíos manuales usan `reception_person_uuid` de la petición o la por defecto (**O** ER:103-109). Si tras eliminar la **última** persona se registró una nueva y la empresa **había** estado en automático, el modo automático se **reactiva** (eventos `030`/`032`/`033`, consumo de plan, bloqueo de `031`) (**O** ER:2041, 2227).
 
 Reglas adicionales del modo automático (**O** ER:74-78):
 
@@ -122,15 +120,15 @@ Reglas adicionales del modo automático (**O** ER:74-78):
 
 ## Identificadores de eventos (tipo `96`)
 
-Los ApplicationResponse de eventos usan **CUDE** (SHA-384, **SR5**); conviene persistir el algoritmo. En sandbox conviene confirmar con `GET /document-type` (público, sin auth): el tipo `12` trae `prefix` sugerido `ar`, distinto al prefijo de la resolución DIAN (**SR4**, **SR5**). La respuesta de `034` incluye campo `cude` (**O** ER:1094, OA).
+Los ApplicationResponse de eventos usan **CUDE** (**S** **SR5**; **O** GL:121 SHA-384); conviene persistir el algoritmo. En sandbox conviene confirmar con `GET /document-type` (público, sin auth): el tipo `12` trae `prefix` sugerido `ar`, distinto al prefijo de la resolución DIAN (**S** **SR4**, **SR5**). La respuesta de `034` incluye campo `cude` (**O** ER:1094, OA).
 
 ## Prerrequisitos operativos
 
 | Requisito | Si falta | Tag | Fuente |
 |-----------|----------|-----|--------|
-| Numeración activa eventos recepción (`type_document_id` **12**, **CR9**, **SR4**) | `400` «No tiene una numeración activa para los eventos de recepción» | O | ER:97-98, OA:8101, QK:335 |
-| Persona de recepción (o `reception_person` / `reception_person_uuid` en la misma petición) | `400` «No tiene una persona de recepción asignada» | O | ER:98-99, 744 |
-| Software FE (`type_id=1`) + certificado | `GET /events/status/{trackId}` → `400` (consulta DIAN) | O | OA:8489-8490 |
+| Numeración activa eventos recepción (`type_document_id` **12**, **CR9**, **S** **SR4**) | `400` «No tiene una numeración activa para los eventos de recepción» | O | ER:97, OA:8101, QK:335 |
+| Persona de recepción (o objeto `reception_person` inline al importar) | `400` «No tiene una persona de recepción asignada» | O | ER:98, 744 |
+| Software FE (`type_id=1`) + certificado | `GET /events/status/{trackId}` → `400` (consulta DIAN); también prerrequisito de `034` | O | OA:8489-8490, ER:1055 |
 
 Resoluciones: [../empresa-configuracion/README.md](../empresa-configuracion/README.md), [../consultas-numeracion/README.md](../consultas-numeracion/README.md).
 
@@ -146,26 +144,28 @@ Acuse masivo manual: `POST /events/send-bulk` solo `030` (asíncrono; ver [endpo
 
 ## Interpretación de respuesta de envío
 
-Igual que emisión FEV en lo que comparte (`IsValid`, `StatusCode`, rechazo `200`): ver [facturas/README.md — Interpretación](../facturas/README.md). Particularidades RADIAN:
+Igual que emisión FEV en lo que comparte (`IsValid`, `StatusCode`) para **`030`–`033`**: ver [facturas/README.md — Interpretación](../facturas/README.md#interpretación-de-la-respuesta-de-emisión). **`034`**: rechazo DIAN → **HTTP `422`**, no `200` (**O** ER:1094, OA). Particularidades RADIAN:
 
 | Campo / caso | Uso | Tag | Fuente |
 |--------------|-----|-----|--------|
-| `data` | Respuesta DIAN completa (`XmlDocumentKey`, `StatusCode`, `StatusMessage`, `XmlBase64Bytes`, `ErrorMessage`) aunque DIAN rechace | O | ER:728, OA:7939 |
-| `ToleratedDuplicate: true` | Duplicado idempotente DIAN (`LGC01`, `LGC20`, «Documento procesado anteriormente») | O | ER:728, OA |
+| `data` | Respuesta DIAN completa (`XmlDocumentKey`, `StatusCode`, `StatusMessage`, `XmlBase64Bytes`, `ErrorMessage`) en aceptación y rechazo `200` de `030`–`033` | O | ER:728 |
+| `data.ToleratedDuplicate === true` | Duplicado idempotente DIAN; evaluar **antes** que `IsValid` (`LGC01`, `LGC20`, «Documento procesado anteriormente») | O | ER:728, OA |
+| `success` en `200` rechazado (`030`–`033`) | Puede ser `false`; no confiar en `success === true` solamente (**N** ejemplo oficial) | N | ER:728 |
 | `message` | `Evento creado con éxito` (nuevo) vs `Evento enviado con éxito` (reenvío) | O | ER:808 |
-| Consumo plan | Evento **aceptado** por DIAN cuenta **una vez** por documento del plan | O | ER:79 |
+| Consumo plan | Cada evento **aceptado** por DIAN consume **1 documento del plan** una sola vez (reintentos/duplicados no vuelven a cobrar) | O | ER:79 |
 | Rechazo extemporáneo / no crédito | `REJECTED` en plataforma; **sin** cobro consumo (`DC24c`, `LGC62`) | O | ER:728 |
 
 ## PDF, XML y archivos
 
 | Necesidad | Ruta | Tag | Fuente |
 |-----------|------|-----|--------|
-| XML del **ApplicationResponse** del envío | `data.XmlBase64Bytes` en respuesta `POST /send/{trackId}` o `034` | O | ER:728, 1094 |
+| XML del **ApplicationResponse** del envío | `data.XmlBase64Bytes` en respuesta `POST /send/{trackId}` (`034`: campo `data`; **I** vía `SendEventUpdateStatusResult`, OA:8091) | O / I | ER:728 |
 | ZIP del evento `034` | Campo `zip_path` en respuesta `034` | O | OA:8081-8084 |
-| XML/PDF de la **factura recibida** | `GET …/files`, `…/download`; export `POST …/export-zip` (no OA, **CR7**) | C | ER:503-627, 641-661 |
+| Archivos custodiados del buzón (sin PDF suelto) | `GET …/files`, `…/download` → `INBOUND_EMAIL_RAW`, `XML`, `ZIP`, `ATTACHED_DOC` | O | ER:503-639 |
+| XML/PDF de facturas recibidas (lote) | `POST …/export-zip` (no OA, **CR7**) | C | ER:641-661 |
 | Representación gráfica del evento | No hay `GET /events/.../pdf` dedicado | N | — |
 
-Correo del evento: `POST /events/send/mail/{id}` (id numérico del evento; OA nombra el path param `trackId`, **CR3**; no usar ruta `/sendmail/` de **ES**/**RBW**, **CR13**).
+Correo del evento: `POST /events/send/mail/{trackId}` (valor = id numérico del evento; **CR3**; no usar ruta `/sendmail/` de **ES**/**RBW**, **CR13**).
 
 ## Webhooks relacionados
 
@@ -182,4 +182,4 @@ Módulo siempre habilitado; cupo de recepción **ilimitado**; no emite `RECEPTIO
 | [endpoints.md](endpoints.md) | Rutas `/events/*` y catálogo `claim-concepts` |
 | [payload.md](payload.md) | Cuerpos, enums, ejemplos |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | HTTP, `RECEPTION_NOT_IN_PLAN`, idempotencia, rate limits |
-| [contradicciones.md](contradicciones.md) | CR1–CR15, SR1–SR5 |
+| [contradicciones.md](contradicciones.md) | CR1–CR23, SR1–SR5 |
