@@ -16,7 +16,7 @@ Auth, cabeceras, `client_uuid` y **402** en GET: [README.md](README.md). Consult
 | GET | `/bulk/documents/{batchId}/items` | Items paginados y filtrados | `batchId`; query `status`, `kind`, `page`, `per_page` (1–200, default 50), `client_uuid` | **200**: `data[]` con mismos campos que `items[]` del GET lote | O | OA:588, BD:434 |
 
 - **Cancelación de lote:** no documentada (**N**). Solo `stop_on_error` → items `CANCELLED` ([README.md](README.md)).
-- **OA** no declara schema de respuesta completo en GET listado (solo `current_page`, `data`, `per_page`, `total`, `last_page`, `next_page_url`); campos extra (`links`, `path`, …) vienen de **BD/BE** (**I** desde ejemplos oficiales).
+- **OA** no declara schema de respuesta completo en GET listado (solo `current_page`, `data`, `per_page`, `total`, `last_page`, `next_page_url`); campos extra (`links`, `path`, …) vienen de **BD/BE** (**O** BD:440, BD:493–507).
 - Path param **OA** `batchId`; docs usan `batch_id` como valor UUID intercambiable con `batch_id`/`uuid` en respuesta (**O** BD:324).
 
 ## Parámetros de consulta (detalle)
@@ -24,18 +24,21 @@ Auth, cabeceras, `client_uuid` y **402** en GET: [README.md](README.md). Consult
 | Ruta | Parámetro | Valores / default | Tag | Fuente |
 |------|-----------|-------------------|-----|--------|
 | `GET /bulk/documents` | `status` | `PENDING`, `PROCESSING`, `COMPLETED`, `PARTIAL`, `FAILED` | O | OA:176, BD:525 |
+| `GET /bulk/documents` | `page` | default 1 | O | BD:527, OA:198 |
 | `GET /bulk/documents` | `per_page` | 1–100, default 15 | O | OA:193, BD:526 |
 | `GET /bulk/documents/{batchId}/items` | `status` | `QUEUED`, `PROCESSING`, `SUCCESS`, `FAILED`, `REJECTED_BY_DIAN`, `POSSIBLY_SENT`, `CANCELLED` | O | OA:614, BD:446 |
 | `GET /bulk/documents/{batchId}/items` | `kind` | `invoice`, `credit_note`, `debit_note`, `support_document`, `adjustment_note`, `pos_document` | O | OA:632, BD:447 |
+| `GET /bulk/documents/{batchId}/items` | `page` | default 1 | O | BD:449, OA:643 |
+| `GET /bulk/documents/{batchId}/items` | `per_page` | 1–200, default 50 | O | BD:448, OA:663 |
 
 ## Códigos HTTP por ruta (resumen)
 
 | Ruta | Éxito | Errores documentados | Tag | Fuente |
 |------|-------|----------------------|-----|--------|
-| POST `/bulk/documents` | 201 | 402, 409, 413, 422, 429, **500** (`client_uuid` inválido, **CBK6**) | O | OA:343, BD:803, BD:58 |
-| GET `/bulk/documents` | 200 | 402 | O | BD:48–49, **CBK11** |
-| GET `/bulk/documents/{batchId}` | 200 | 402, 404 | O | BD:428, OA:577, **CBK11** |
-| GET `/bulk/documents/{batchId}/items` | 200 | 402, 404 | I | BD (mismo patrón que show), **CBK11** |
+| POST `/bulk/documents` | 201 | 401, 402, 409, 413, 422, 429, **500** (`client_uuid` inválido, **CBK6**) | O | OA:343, BD:803, BD:58, RJ:42 |
+| GET `/bulk/documents` | 200 | 401, 402, **500** (`client_uuid` inválido, **CBK6**) | C | BD:45, BD:48–49, **CBK11**, RJ:42 |
+| GET `/bulk/documents/{batchId}` | 200 | 401, 402, 404, **500** (`client_uuid` inválido, **CBK6**) | C | BD:45, BD:428, OA:577, **CBK11**, RJ:42 |
+| GET `/bulk/documents/{batchId}/items` | 200 | 401, 402, 404, **500** (`client_uuid` inválido, **CBK6**) | C | BD:45, BD:49, OA:710, **CBK11**, RJ:42 |
 
 Tabla HTTP genérica y redirección sin `Accept`: [facturas/errores-y-reintentos.md](../facturas/errores-y-reintentos.md).
 

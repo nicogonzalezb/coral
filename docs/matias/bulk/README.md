@@ -42,6 +42,7 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 | BD | `docs/docs_bulk-documents.md` |
 | BE | `docs/bulk-documents.md` |
 | RBW | `packs/radian-bulk-webhooks.md` |
+| WH | `docs/webhooks.md` |
 
 **Qué fuente manda** cuando difieren (igual que [facturas](../facturas/README.md)):
 
@@ -51,7 +52,7 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 4. **BD/BE** para reglas bulk que OA omite o resume mal (orden de controles, estados, retención).
 5. **AG/SK** para idempotencia fuera de bulk; en bulk primar **BD** (`Idempotency-Key`, `documents[].uuid`).
 6. **RBW** duplica BD/BE en el pack IA; citar **BD** o **OA** si **RBW** y **OA** divergen.
-7. **PM/PMv3** solo para ejemplos; carpeta bulk en PMv3: **«Documentos (Bulk)»** (**O** PMv3). **N**: respuestas de ejemplo reales de bulk en PMv3 no verificadas en esta pasada.
+7. **PM/PMv3** solo para ejemplos; carpeta bulk en PMv3: **«Documentos (Bulk)»** (**O** PMv3): tres requests (`bulk`, `get`, `ger all`), **sin** respuestas de ejemplo guardadas y **sin** ruta `/items` (**O** PMv3 verificado en esta pasada).
 
 Toda divergencia se registra en [contradicciones.md](contradicciones.md).
 
@@ -68,7 +69,7 @@ Ver [facturas/README.md — Autenticación](../facturas/README.md#autenticación
 | `Authorization` | Bearer obligatorio | O | BD:38, OA |
 | `Accept: application/json` | Evita 302/HTML en errores | O | BD:46, AG |
 | `Content-Type: application/json` | Solo en `POST` | O | BD:120, OA |
-| `Idempotency-Key` | UUID v4, máx. 36 caracteres, 24 h; idempotencia de **lote** | O | BD:756, OA:269, **CBK3** |
+| `Idempotency-Key` | Solo en `POST`: UUID v4, máx. 36 caracteres, 24 h; idempotencia de **lote** | O | BD:756, OA:271 |
 | `?client_uuid=` | Casa de Software: lote y consultas ligados a esa empresa | O | BD:45, BE:20 |
 
 Todo el grupo `/bulk` exige membresía con cupo; los **GET** también responden **402** si la membresía está inactiva o sin cuota (**O** BD:48–49, BE:17).
@@ -85,7 +86,7 @@ Todo el grupo `/bulk` exige membresía con cupo; los **GET** también responden 
 
 ## Flujo de integración
 
-1. **Armar lote** — [payload.md](payload.md): `mode`, `documents[]` con `kind` + `payload` (JSON completo del endpoint unitario), cada uno con `documents[].uuid` (anti-duplicados, UUID v4 **obligatorio en coral**, **I** desde BD:715/764); opcional `default_resolution_number` / `default_prefix`, `stop_on_error`.
+1. **Armar lote** — [payload.md](payload.md): `mode`, `documents[]` con `kind` + `payload` (JSON completo del endpoint unitario), cada uno con `documents[].uuid` (anti-duplicados, UUID v4 **obligatorio en coral**, **I** desde BD:160–168, BD:715); opcional `default_resolution_number` / `default_prefix`, `stop_on_error`.
 2. **`POST /bulk/documents`** — Con `Idempotency-Key` (UUID v4, **obligatorio en coral**, **I** desde BD:764/767) y el body persistido en los **bytes exactos** enviados (**O** BD:766). Sin ambas protecciones, un timeout seguido de reintento puede crear un segundo lote (duplicados en `auto-increment`). Respuesta **201**: `batch_id`, `status` (`PENDING`), `items[]` con `index`, `item_id`, `status` (`QUEUED`) (**O** BD:292, OA).
 3. **Esperar fin** — Polling `GET /bulk/documents/{batchId}` hasta `status` ∈ {`COMPLETED`, `PARTIAL`, `FAILED`}, o webhook [bulk.batch.completed](../webhooks/payload.md) (**O** BD:31, RBW:6815).
 4. **Reconciliar por item** — Por cada `items[]`: leer `status`, `document_uuid`, `cufe`, `dian_response`, `error` / `next_action`. Ver [errores-y-reintentos.md](errores-y-reintentos.md).
@@ -140,7 +141,7 @@ La decisión éxito/rechazo la toma la **respuesta DIAN**, no el HTTP de la emis
 |--------|------------------------------|-------------------------|-----|--------|
 | `invoice` | `POST /invoice` | `POST /auto-increment/invoices` | O | BD:87 |
 | `credit_note` | `POST /notes/credit` | `POST /auto-increment/credit-notes` | O | BD:88 |
-| `debit_note` | `POST /notes/debit` | `POST /auto-increment/debit-notes` | C | BD:89, **notas:CN1** |
+| `debit_note` | `POST /notes/debit` | `POST /auto-increment/debit-notes` | C | BD:89, **notas:CN1**, **CBK8** |
 | `support_document` | `POST /ds/document` | `POST /auto-increment/support-documents` | O | BD:90 |
 | `adjustment_note` | `POST /ds/adjustment-note` | `POST /auto-increment/adjustment-notes` | O | BD:91 |
 | `pos_document` | `POST /invoice` con `type_document_id` **20** (documento equivalente POS, **O** IP:28) | `POST /auto-increment/pos-documents` | O | BD:92, IP:28 |
@@ -155,13 +156,14 @@ El `payload` debe ser el body completo del endpoint equivalente; validación JSO
 | Tope técnico por lote | 200 documentos | O | BD:73 |
 | Lotes por minuto | FREE 1, Pago 10, Ilimitado 60 (por usuario **y** por empresa) | O | BD:67 |
 | Documentos en proceso (empresa) | máx. 1000 → **429** + `Retry-After` | O | BD:77 |
-| Reintentos por item (transitorios) | hasta 3 (`408`, `429`, `5xx`), 30 s entre intentos | O | BD:737 |
+| Cuota al admitir / replay | Cupo disponible **descuenta** documentos pendientes de lotes en curso, incluido el lote original; un replay idempotente puede recibir **402** aunque el lote ya exista | O | BD:76, BD:830 |
+| Intentos por item (transitorios) | 1 normal; hasta **3 intentos totales** (máx. 2 reintentos en `408`/`429`/`5xx`), 30 s entre intentos | O | BD:599, BD:738 |
 
 Detalle HTTP y orden de controles: [errores-y-reintentos.md](errores-y-reintentos.md).
 
 ## Webhook de lote
 
-Al cerrar el lote (todos los items terminales), una vez: **`bulk.batch.completed`**. Sobre estándar: `id`, **`type`** (no `event`), `created_at`, `api_version`, `data` con `object: "document_batch"`, `batch_id`, `status`, `total_items`, `succeeded`, `failed`, `finished_at`. `failed` suma items `FAILED`, `REJECTED_BY_DIAN` y `POSSIBLY_SENT` (igual que el lote). Sin detalle por documento; firma HMAC y reintentos como el resto de webhooks. Ver [webhooks/payload.md — bulk.batch.completed](../webhooks/payload.md), **webhooks:CWH12** y **BD:972–996**, **RBW:6815–6832**.
+Al cerrar el lote (todos los items terminales), una vez: **`bulk.batch.completed`**. Sobre estándar: `id`, **`type`** (no `event`), `created_at`, `api_version`, `data` con `object: "document_batch"`, `batch_id`, `status`, `total_items`, `succeeded`, `failed`, `finished_at`. `failed` suma items `FAILED`, `REJECTED_BY_DIAN` y `POSSIBLY_SENT` (igual que el lote). Sin detalle por documento; firma HMAC y reintentos como el resto de webhooks. Ver [webhooks/payload.md — bulk.batch.completed](../webhooks/payload.md), **webhooks:CWH12** y **BD:972–996**, **RBW:6815–6839**.
 
 ## Índice
 
@@ -170,6 +172,6 @@ Al cerrar el lote (todos los items terminales), una vez: **`bulk.batch.completed
 | [endpoints.md](endpoints.md) | Rutas `/bulk/*` |
 | [payload.md](payload.md) | Cuerpo del lote, items, respuestas |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | HTTP, `error_code`, reintento, duplicados |
-| [contradicciones.md](contradicciones.md) | CBK1–CBK3, CBK4 (reservado), CBK5–CBK13 |
+| [contradicciones.md](contradicciones.md) | CBK1–CBK2, CBK4 (reservado), CBK5–CBK16 |
 
 Fuentes locales de referencia (solo lectura, fuera del repo coral): ver siglas arriba.
