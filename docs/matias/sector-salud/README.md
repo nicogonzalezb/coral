@@ -12,7 +12,7 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 |-----|-------------|
 | **O** | Oficial (documentación Matías) |
 | **I** | Inferido (origen en celda) |
-| **S** | Verificado en sandbox por pruebas previas; detalle en [contradicciones.md](contradicciones.md) |
+| **S** | Verificado en sandbox por pruebas previas (**OV**); detalle en [contradicciones.md](contradicciones.md) |
 | **N** | No documentado en fuentes consultadas |
 | **C** | Contradicción entre fuentes; id en [contradicciones.md](contradicciones.md) |
 
@@ -40,6 +40,7 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 | **PKH** | `packs/health-sector-rips.md` |
 | **IH** | Ejemplo FEV sector salud en **PKH** (sección invoice-health-sector) |
 | **CNH** | Ejemplo NC sector salud en **PKH** (sección credit-note-health-sector) |
+| **OV** | Evidencia previa del equipo en sandbox/producción (fecha en entradas **SH**) |
 
 **Qué fuente manda** cuando difieren (igual que [facturas](../facturas/README.md)):
 
@@ -110,4 +111,4 @@ Mismo flujo que [notas/README.md](../notas/README.md#flujo-de-emisión-manual) c
 | [endpoints.md](endpoints.md) | Catálogos `/health/*` y rutas de emisión relacionadas |
 | [payload.md](payload.md) | `health`, `prepaid_payments`, modos SS-*, ejemplos |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | Reglas FED/FAU, reintento, magic values |
-| [contradicciones.md](contradicciones.md) | CH1–CH15, SH1 |
+| [contradicciones.md](contradicciones.md) | CH1–CH15, SH1–SH2 |
