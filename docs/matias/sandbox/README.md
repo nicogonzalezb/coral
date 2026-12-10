@@ -42,6 +42,9 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 | **SW** | `docs/dian-software.md` |
 | **OV** | Evidencia previa del equipo (rescate); fechas en texto cuando aplica |
 | **LL** | `docs.matias-api.com_llms-full.txt` (compilación docs; corroboración puntual) |
+| **CY** | `docs/currencies.md` |
+| **EL** | `docs/email-logs.md` |
+| **DC** | `docs/digital-certificate.md` |
 
 **Qué fuente manda** cuando difieren (igual que [facturas](../facturas/README.md)):
 
@@ -59,11 +62,11 @@ Toda divergencia se registra en [contradicciones.md](contradicciones.md).
 
 | Recurso | Sandbox | Producción (referencia) | Tag | Fuente |
 |---------|---------|-------------------------|-----|--------|
-| API emisión (`{{url}}` / `{{SANDBOX_URL}}`) | `https://sandbox-api.matias-api.com/api/ubl2.1` | URL entregada al contratar; ver [facturas:C11](../facturas/contradicciones.md), [autenticacion:SA4](../autenticacion/contradicciones.md) | O | QK, DI |
+| API emisión (`{{url}}` / `{{SANDBOX_URL}}`) | `https://sandbox-api.matias-api.com/api/ubl2.1` (validar base; **DI** lista host sin sufijo) | URL entregada al contratar; ver [facturas:C11](../facturas/contradicciones.md), [autenticacion:SA4](../autenticacion/contradicciones.md) | O | QK, DI |
 | Host en `servers` OA | `https://sandbox-api.matias-api.com` | no fijo en OA | O | OA |
-| Petición sin prefijo `/api/ubl2.1` al host | **302** HTML hacia raíz (aun con `Accept: application/json`) | Misma regla: usar base completa | S | OV, 2026-09-17 |
+| Petición sin prefijo `/api/ubl2.1` al host | **302** HTML hacia raíz (aun con `Accept: application/json`); deshabilitar auto-redirect con `Authorization: Bearer` ([autenticacion:CA22](../autenticacion/contradicciones.md), [autenticacion:SA6](../autenticacion/contradicciones.md)) | Misma regla: usar base completa | S | OV, 2026-09-17 |
 | `client_uuid` en emisión/consulta | Query opcional para Casa de Software (sub-cuenta) | Idem en producción | O | AG:32 |
-| Sub-cuenta creada por desarrollador | Plan FREE **100** documentos / 1 año; correo verificado sin envío | Según contrato | O | OA:6790 |
+| Sub-cuenta creada por desarrollador | Plan FREE **100** documentos / 1 año; correo verificado sin envío | Plan FREE **100** documentos / 1 año (empresa padre no puede estar en FREE; **OA:6790**) | O | OA:6790 |
 | Portal web | `https://sandbox-auth.matias-api.com/` | [autenticacion:SA5](../autenticacion/contradicciones.md) | O | QK |
 | HTTPS obligatorio | sí | sí | O | DI |
 | Cuentas | Gratis, sin contrato; registro sandbox independiente | Contrato + certificado y resoluciones reales | O | QK |
@@ -110,13 +113,13 @@ Archivo: `sandbox-quickstart.postman_collection.json` (descarga enlazada en **PK
 
 | Carpeta | Requests | Cubre |
 |---------|----------|--------|
-| 1. Producción | 1 | Registro productivo (fuera de sandbox) |
+| 1. Producción | 1 | Registro productivo — **no** usar para onboarding sandbox (**CB12**, [autenticacion:CA21](../autenticacion/contradicciones.md)) |
 | 2. Sandbox — Auth | 2 | Login + PAT |
 | 3. Sandbox — Facturación | 25 | Happy path + magic values FEV/NC/DS/POS/nómina |
 | 4. Sandbox — PDF & Status | 3 | PDF, estado documento, `GET /certificate` |
 | 5–10 | 2–5 c/u | NC/ND, DS, nómina, autoincremento, POS, DS no residente |
 
-Variables sugeridas: `sandbox_url`, `pat_token` (**O** PM); `access_token` define **PK** pero **PM** no declara esa key en el JSON local. Scripts en Auth guardan tokens en environment (**O** PK). Documentador **PMv3**: petición `PUT /resolutions/{id}` sin cuerpo ni ejemplo de respuesta (**S**, OV 2026-09-29).
+Variables sugeridas: `sandbox_url`, `pat_token` (**O** PM); `access_token` define **PK** pero **PM** no declara esa key en el JSON local. **PK** documenta scripts que guardan tokens en `environment`; **PM** `2.2 Generate PAT` tiene bugs de status/cuerpo/variables (**CB12**, [autenticacion:CA8](../autenticacion/contradicciones.md), [autenticacion:CA9](../autenticacion/contradicciones.md)). Documentador **PMv3**: petición `PUT /resolutions/{id}` sin cuerpo ni ejemplo de respuesta (**O** PMv3).
 
 ## Sandbox vs producción (resumen)
 
@@ -129,11 +132,14 @@ Variables sugeridas: `sandbox_url`, `pat_token` (**O** PM); `access_token` defin
 | Consultas SOAP (`/acquirer`, `/exchange-emails`, `POST /status/zip/*`, `POST /status/document/test/*`) | **403** | Disponibles | O | QK:472-480 |
 | Test Cert | Auto | Certificado ONAC del emisor | O | TC, QK |
 | RADIAN | Habilitado; cupo ilimitado; prerrequisitos manuales | Plan / cupo reales | O | QK:332-338 |
-| Set habilitación `POST /document/run-test` | Ruta en **OA**; simulación sandbox de emisión suelta **N** en **OA** (consulta habilitación **403** **OA:2862**). Formal vs prod (**CB8**); errores sin `testsetid`/proceso abierto **OA** **400** vs **SW** **500** (**CB10**) | Envío real al set DIAN con `testsetid` | C | OA, SW, **CB8**, **CB10** |
+| Set habilitación `POST /document/run-test` | **Matías Sandbox:** DIAN simulada; consulta habilitación **403** (**OA:2862**); si `run-test` simula o **403** en sandbox **N** en **OA** (**CB8**). Errores sin `testsetid`/proceso abierto **OA** **400** vs **SW** **500** (**CB10**) | **Habilitación DIAN real** con `testsetid` (resolución `18760000001`, prefijo `SETP`, rango `990000000–995000000`, **no apto para facturar en producción**) | C | OA, SW, **CB8**, **CB10** |
 | PDF en respuesta síncrona autorizada | `"pdf": null` observado; **MV** muestra `"pdf": {}` (**CB11**). QR habilitación DIAN en URL catálogo VPFE | PDF según plan / ruta | S | OV, 2026-09-17, **CB11** |
-| Validación impuestos globales | Puede aceptar líneas con IVA y `taxTotals` vacío en persistencia | Validación DIAN real | S | OV, 2026-09-30 |
+| Validación impuestos globales | `StatusCode: "00"` **no** garantiza coherencia aritmética: puede persistir `jsonData.taxTotals: []` con IVA en líneas y QR `ValIva: 0.00`; validar impuestos localmente en coral | Validación DIAN real | S | OV, 2026-09-30 |
+| TRM / tasas de cambio | Factor fijo **1.0** (`value` y `amount` = `1.0 × quantity`) | Tasas reales / controlables (**QK:510**) | O | CY:468 |
+| Resumen diario de correos | No se envía desde sandbox | Consolidación diaria **07:00** COL en producción | O | EL:203 |
+| Cupos certificado MATICERTS | Sandbox no recibe cupos de plan | Planes pagados según contrato | O | DC:25 |
 
-Composición numérica del set DIAN (habilitación FEV, resolución `SETP`): evidencia previa **30** FEV, **10** ND, **10** NC, mínimo **1** aceptada (**S**, OV 2026-10-01); no es documentación oficial. Mecánica API en [empresa-configuracion](../empresa-configuracion/README.md).
+Composición numérica del set de habilitación DIAN (resolución `18760000001`, prefijo `SETP`, rango `990000000–995000000`, **no apto para facturar en producción**): **30** FEV, **10** ND, **10** NC, mínimo **1** aceptada (**S**, OV 2026-10-01); vía producción con `testsetid`, no el sandbox simulado (**CB8**). Mecánica API en [empresa-configuracion](../empresa-configuracion/README.md).
 
 ## Pruebas sin emitir y anti-duplicados
 
@@ -148,7 +154,7 @@ Composición numérica del set DIAN (habilitación FEV, resolución `SETP`): evi
 
 ## Set de habilitación (API)
 
-Flujo producción: software con `testsetid` + certificado vigente → `POST /document/run-test` → poll `GET /software/test/{software_id}` hasta `FINISHED`/`ERROR` (**O** SW:535). Emisión suelta sandbox: resultado síncrono en `response` al emitir (**N** **OA** para `run-test`). `POST /status/zip/*` en sandbox → **403** resultado en `response` del envío (**OA:2815**). Set formal de habilitación en sandbox: ver **CB8**; no asumir solo simulación. Detalle: [empresa-configuracion/endpoints.md](../empresa-configuracion/endpoints.md).
+Flujo habilitación DIAN (producción): software con `testsetid` + certificado vigente → `POST /document/run-test` → poll `GET /software/test/{software_id}` hasta `FINISHED`/`ERROR` (**O** SW:514-528, SW:535). Emisión suelta en **Matías Sandbox**: resultado síncrono en `response` al emitir; `run-test` vs simulación **N** en **OA** (**CB8**). `POST /status/zip/*` en sandbox → **403** resultado en `response` del envío (**OA:2815**). No confundir sandbox simulado con el set `SETP` de habilitación real (**CB8**). Detalle: [empresa-configuracion/endpoints.md](../empresa-configuracion/endpoints.md).
 
 ## Índice
 
@@ -157,4 +163,4 @@ Flujo producción: software con `testsetid` + certificado vigente → `POST /doc
 | [endpoints.md](endpoints.md) | Rutas propias del sandbox, bloqueadas y de soporte |
 | [payload.md](payload.md) | Registro, magic values (tabla completa), run-test, ejemplos |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | Rate limit, 403 sandbox, magic errors, regla 90 |
-| [contradicciones.md](contradicciones.md) | CB1–CB11, SB1–SB3 |
+| [contradicciones.md](contradicciones.md) | CB1–CB12, SB1–SB3 |

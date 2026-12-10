@@ -18,11 +18,11 @@ Rutas relativas a `https://sandbox-api.matias-api.com/api/ubl2.1` salvo que se i
 
 | Método | Ruta | Propósito | Requerido | Respuesta esencial | Tag | Fuente |
 |--------|------|-----------|-----------|-------------------|-----|--------|
-| GET | `/pki/test-ca.crt` | Descargar CA sandbox para truststore local | Ninguno | Certificado raíz PEM/DER | N | TC:95 (no OA) |
+| GET | `/pki/test-ca.crt` | Descargar CA sandbox para truststore local | Ninguno | Certificado raíz `.crt` (formato exacto **N** en **TC**) | O | TC:95 (no OA) |
 | GET | `/certificate` | Metadata Test Cert (passphrase **TC** vs sandbox **CB7**) | `Authorization` | Objeto certificado activo | C | TC:39, **CB7** |
-| POST | `/certificate` | Subir `.p12` de prueba propio | multipart | Igual que producción | O | TC:38 |
+| POST | `/certificate` | Subir `.p12` de prueba propio | multipart (`certificate`, `password`) | **201** | O | TC:38, OA |
 | GET | `/certificate/expiration/{dni}` | Expiración del cert activo | `dni` path, Bearer | Fechas vigencia | O | TC:40, OA |
-| PUT | `/certificate/{id}` | Reemplazar firma | Bearer, body | 200 | O | TC:41 |
+| PUT | `/certificate/{id}` | Reemplazar firma | Bearer; `requestBody` **N** en **OA** | **200** | O | TC:41, OA |
 | DELETE | `/certificate/{id}` | Desvincular | Bearer | 200 | O | TC:42 |
 
 Gestión completa: [empresa-configuracion/endpoints.md](../empresa-configuracion/endpoints.md).
@@ -44,7 +44,7 @@ La API responde `error_code: "NOT_AVAILABLE_IN_SANDBOX"` con `operation` y `how_
 | Método | Ruta | Uso en producción | Alternativa sandbox (`how_to_proceed`) | Tag | Fuente |
 |--------|------|-------------------|----------------------------------------|-----|--------|
 | GET | `/acquirer` | Datos adquirente en DIAN | Enviar `customer` completo al emitir | O | QK, OA |
-| GET | `/numbering-range` | Rangos autorizados + sync | `POST /resolutions`; sync **solo producción** | C | QK:477, DR:134 (**CB3**) |
+| GET | `/numbering-range` | Rangos autorizados + sync | `POST /resolutions`; sync **solo producción** | C | QK:477, DR:135 (**CB3**) |
 | GET | `/exchange-emails` | Correo intercambio DIAN | Correo del adquirente en el JSON | O | QK, OA |
 | POST | `/status/zip/{trackId}` | `GetStatusZip` DIAN | `response` al emitir o `GET /documents/{uuid}` | O | QK, OA |
 | POST | `/status/document/test/{trackId}` | Estado en habilitación DIAN | Idem | O | QK, OA |
@@ -60,7 +60,7 @@ Cabecera `X-Sandbox-Force-Status` en **cualquier** endpoint de generación/trans
 | POST | `/invoice` | FEV, salud; **MV** incluye POS vía esta ruta (**CB4**) | C | MV:19, QK:225 |
 | POST | `/pos` | **QK**/**TC** listan ruta; **MV**/**OA**/**PM**/**PMv3** no; **CB4** | C | QK:257, MV:34, **CB4** |
 | POST | `/notes/credit` | NC | O | MV, QK |
-| POST | `/notes/debit` | ND | C | MV, QK (no OA; ver **notas:CN7**) |
+| POST | `/notes/debit` | ND | C | MV, QK (no OA; ver **notas:CN1**) |
 | POST | `/ds/document` | DS | O | MV, QK |
 | POST | `/ds/adjustment-note` | Nota ajuste DS | O | MV, QK |
 | POST | `/ep/payroll` | Nómina | O | MV, QK |
@@ -89,7 +89,7 @@ Consultas generales `GET /documents`, `GET /status`: [consultas-numeracion/endpo
 
 ## RADIAN y bulk (sandbox)
 
-Módulo recepción **habilitado** en sandbox; cupo **ilimitado** (**O** QK:332-333). Prerrequisitos: numeración eventos (`type_document_id` **12**), persona recepción, modo manual/automático (**O** QK:334-338). Endpoints `/events/*` y `POST /bulk/documents` con paridad declarada (**O** QK:420-465); **no** usan magic values (**O** MV:282).
+Módulo recepción **habilitado** en sandbox; cupo **ilimitado** (**O** QK:332-333). Prerrequisitos: numeración eventos (`type_document_id` **12**), persona recepción, modo manual/automático (**O** QK:334-338). Endpoints `/events/*` y `POST /bulk/documents` con paridad declarada (**O** QK:420-465). `/events/*` **no** requieren magic values (**O** MV:282). `POST /bulk/documents` **no** figura en la matriz **MV:194-210**; items con `ERROR_500`/`ERROR_TIMEOUT` en envío masivo quedan en `POSSIBLY_SENT` (**O** MV:89). Cabecera magic en bulk: **I**/**N** hasta probar.
 
 La colección **PM** actual **no** incluye carpeta RADIAN (11.ª carpeta solo en **PK** embebido — **CB2**).
 

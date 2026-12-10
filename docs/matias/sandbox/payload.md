@@ -57,8 +57,8 @@ Respuesta 200 típica:
 | `Authorization` | Request | `Bearer TOKEN` | O | AG |
 | `Content-Type` | Request | `application/json` | O | AG |
 | `Accept` | Request | `application/json` (evitar 302) | O | AG |
-| `X-RateLimit-Limit` | Response | En **200** sandbox: no verificable (**SB1**) | N | SB1 |
-| `X-RateLimit-Remaining` | Response | Idem (**SB1**) | N | SB1 |
+| `X-RateLimit-Limit` | Response | Presente en **200** correctas (**O** packs/radian-bulk-webhooks:6785); sandbox verificado (**S**, **autenticacion:SA10**) | O | packs/radian-bulk-webhooks:6785, SA10 |
+| `X-RateLimit-Remaining` | Response | Idem | O | packs/radian-bulk-webhooks:6785, SA10 |
 | `Retry-After` | Response | Límite general **429** (**90**/min, **O** RJ:48; espejo LL:16441) | O | RJ:48, LL:16441 |
 
 ## Cabecera `X-Sandbox-Force-Status`
@@ -165,8 +165,8 @@ Aplicación: enviar en `POST` de documentos según **MV** (lista en [endpoints.m
 | Campo | Tipo | Obligatorio | Notas | Tag | Fuente |
 |-------|------|-------------|-------|-----|--------|
 | `software_id` | integer | sí | Software con `testsetid` | O | SW:514, OA |
-| `companyId` | uuid | no | Sub-cuenta Casa de Software | O | SW:515 |
-| `client_uuid` | uuid | no | Alias query/body sub-cuenta | O | SW:516 |
+| `companyId` | uuid | no | Sub-cuenta Casa de Software | O | SW:515, OA |
+| `client_uuid` | uuid | no | Query (**SW:502**, **OA:731**) o body alias de `companyId` (**SW:516**, **OA**) | O | SW:502, SW:516, OA |
 
 ```json
 {
@@ -174,7 +174,7 @@ Aplicación: enviar en `POST` de documentos según **MV** (lista en [endpoints.m
 }
 ```
 
-Respuesta 200:
+Respuesta 200 (campo `success` en ejemplo **SW:524**; schema **OA:782-792** solo declara `message` y `process_id`):
 
 ```json
 {
@@ -184,7 +184,7 @@ Respuesta 200:
 }
 ```
 
-Cantidad y tipos del set (habilitación FEV, prefijo `SETP`): **30** FEV, **10** ND, **10** NC, mínimo **1** aceptada (**S**, OV 2026-10-01); no documentación oficial. Poll: `GET /software/test/{software_id}`.
+Cantidad y tipos del set de habilitación DIAN (resolución `18760000001`, prefijo `SETP`, rango `990000000–995000000`, **no apto para facturar en producción**): **30** FEV, **10** ND, **10** NC, mínimo **1** aceptada (**S**, OV 2026-10-01); vía producción con `testsetid`, no el sandbox simulado (**CB8**). Poll: `GET /software/test/{software_id}`.
 
 ## Cuerpo error `NOT_AVAILABLE_IN_SANDBOX` (403)
 
