@@ -182,4 +182,4 @@ Módulo siempre habilitado; cupo de recepción **ilimitado**; no emite `RECEPTIO
 | [endpoints.md](endpoints.md) | Rutas `/events/*` y catálogo `claim-concepts` |
 | [payload.md](payload.md) | Cuerpos, enums, ejemplos |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | HTTP, `RECEPTION_NOT_IN_PLAN`, idempotencia, rate limits |
-| [contradicciones.md](contradicciones.md) | CR1–CR23, SR1–SR5 |
+| [contradicciones.md](contradicciones.md) | CR1–CR24, SR1–SR5 |
