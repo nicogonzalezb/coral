@@ -35,6 +35,7 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 | GL | `docs/docs_glossary.md` |
 | **PY** | `docs/payroll.md` |
 | **PK** | `packs/payroll-support-doc.md` (campos nómina ~833-1947) |
+| **SW** | `docs/dian-software.md` |
 | **OV** | Evidencia previa del equipo (fecha en entradas **SNO**) |
 
 **Qué fuente manda** cuando difieren (igual que [facturas](../facturas/README.md)):
@@ -54,7 +55,7 @@ Ver [facturas/README.md — Ambientes](../facturas/README.md#ambientes). Misma b
 
 ## Autenticación y cabeceras
 
-Ver [facturas/README.md — Autenticación](../facturas/README.md#autenticación-y-cabeceras). En emisión `/ep/payroll*`: `Authorization`, `Content-Type: application/json`, `Accept: application/json` (**I** PM:1825; **PY**/**OA** no listan `Accept`), `?client_uuid=` opcional (**O** OA). Catálogos `/ep/*`: **PD** los lista como públicos sin token (**C** **CNO8** vs **OA** con `client_uuid`).
+Ver [facturas/README.md — Autenticación](../facturas/README.md#autenticación-y-cabeceras). En emisión `/ep/payroll*`: `Authorization`, `Content-Type: application/json`, `Accept: application/json` (**O** AG:16-24, RJ:82-84, PM:1821-1830; sin ella, 422/401 pueden responder con redirección HTML 302), `?client_uuid=` opcional (**O** OA). Catálogos `/ep/*`: **PD** los lista como públicos sin token (**C** **CNO8** vs **OA** con `client_uuid`).
 
 ## Tipos de documento
 
@@ -91,7 +92,7 @@ La eliminación es irreversible ante la DIAN (**O** PY). **N**: efecto de `/dele
 3. **Catálogos** — `GET /ep/payroll-period`, `/ep/worker-type`, `/ep/contract-type`, etc. ([endpoints.md](endpoints.md)); medios de pago vía [facturas/endpoints.md](../facturas/endpoints.md).
 4. **Armar JSON** — [payload.md](payload.md); `uuid` v4 recomendado (**AG/SK** genérico); aceptación en `/ep/*` no confirmada en **PK**/**OA**/**PM** (**C** **CNO1**); probar en sandbox.
 5. **`POST /ep/payroll`** (o `/replace` / `/delete`) — `document_number` **sin** prefijo de resolución; predecesor con prefijo en `replacing_predecessor.number` / `deleting_predecessor.number` (**I** PK:1401, PK:1924).
-6. **Interpretar respuesta** — Igual patrón FEV: [facturas/README.md](../facturas/README.md#interpretación-de-la-respuesta-de-emisión); clave en `XmlDocumentKey` = **CUNE** (**O** RJ:149, PY); persistir **`XmlBase64Bytes`** (único documento entregado en respuesta) y el CUNE. `send_to_queue` en **PY** (**O** PY:78-93). En nómina `AttachedDocument` y `pdf` suelen ser `null` (**O** PY:101).
+6. **Interpretar respuesta** — Igual patrón FEV: [facturas/README.md](../facturas/README.md#interpretación-de-la-respuesta-de-emisión); clave en `XmlDocumentKey` = **CUNE** (**O** RJ:149, PY); persistir **`XmlBase64Bytes` de la raíz** (XML de nómina firmado; `response.XmlBase64Bytes` es el `ApplicationResponse`) y el CUNE. Respuestas reales de PMv3: sin `uuid`/`warnings`, y `qr` polimórfico (`null`, string u objeto) (**C** **CNO14**). `send_to_queue` siempre devuelve `0` (envío a cola aún no habilitado; enviar `1` → HTTP 400) (**O** PY:77, RJ:54, 148). En nómina `AttachedDocument` y `pdf` **siempre** son `null`: no se genera AttachedDocument, PDF ni correo (**O** PY:101).
 7. **Consulta post-aceptación** — Mismas rutas que facturas; `trackId` = CUFE/CUDE/CUNE del emitido (**I** RJ:149, QS:602; **N** aceptación de CUNE en esas rutas). PDF/correo no aplican como en FEV (**O** PY:101).
 
 ### Sin autoincremento
@@ -113,4 +114,4 @@ La eliminación es irreversible ante la DIAN (**O** PY). **N**: efecto de `/dele
 | [endpoints.md](endpoints.md) | Emisión `/ep/payroll*` y catálogos `/ep/*` |
 | [payload.md](payload.md) | Campos por bloque, obligatoriedad, ejemplos |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | HTTP, magic values nómina, reintento |
-| [contradicciones.md](contradicciones.md) | CNO1–CNO13, SNO1–SNO4 |
+| [contradicciones.md](contradicciones.md) | CNO1–CNO14, SNO1–SNO4 |

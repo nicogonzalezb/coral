@@ -163,7 +163,7 @@ Bloques documentados en **PK** (~1203-1286). Mínimo habitual en ejemplos: `basi
 | `assistances` | `assistanceS`, `assistanceNS` | O | PM:1835 |
 | `legal_strikes` | `start_date`, `final_date`, `amount` | O | PM:1835 |
 | `other_concepts` | `description`, `conceptS`, `conceptNS` | O | PM:1835 |
-| `compensations` | `compensationO`, `compensationE` (objeto en PM) | O | PM:1835 |
+| `compensations` | `compensationO`, `compensationE` (array de objetos en PM/PK) | O | PK:1043-1048, PM:1835 |
 | `bondEPCTVs` | `paymentS`, `paymentNS`, `payment_foodS`, `payment_foodNS` | O | PM:1835 |
 | `commissions` | `commission` | O | PM:1835 |
 | `payments_third_party` | `payment_third_party` | O | PM:1835 |
@@ -175,7 +175,7 @@ Bloques documentados en **PK** (~1203-1286). Mínimo habitual en ejemplos: `basi
 |--------|-----------|-------|-----|--------|
 | `health` | objeto | `percentage`, `deduction`; nodos obligatorios en `0.00` si aplica (**ZB01**, **NIE164**) | O | PK:1290-1301 |
 | `pension_fund` | objeto | Igual (**ZB01**, **NIE166**) | O | PK:1295-1301 |
-| `fundSP` | objeto | Solidaridad + subsistencia | O | PK:1304-1309 |
+| `fundSP` | objeto | Solidaridad + subsistencia. Subcampos (string): `percentage`, `deduction`, `percentageSub`, `deductionSub` | O | PK:1304-1309 |
 | `trade_union`, `sanctions`, `libranzas`, `third_party_payment`, `advances`, `other_deductions` | array de objetos | Ver subcampos | O | PK:1311-1336, PM:1835 |
 | `voluntary_pension`, `retefuente`, `afc`, `cooperative`, `tax_embargo`, `complementary_plan`, `education`, `refund`, `debt` | escalar string | | O | PK:1338-1372 |
 
@@ -376,7 +376,7 @@ Misma estructura que la individual más `replacing_predecessor`. Totales coheren
   "document_number": "3",
   "generation_city_id": "149",
   "deleting_predecessor": {
-    "number": "1",
+    "number": "PREF1",
     "cune": "CUNE_INDIVIDUAL_EJEMPLO",
     "generation_date": "2024-01-25"
   },
