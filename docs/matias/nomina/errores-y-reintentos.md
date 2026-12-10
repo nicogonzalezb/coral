@@ -70,11 +70,11 @@ Emisión POST /ep/payroll | /replace | /delete
 │
 ├─ HTTP 422 → Corregir JSON (catálogos, totales, fechas periodo). Mismo uuid si no transmitió.
 ├─ HTTP 400 ya validado → No reemitir mismo número; consultar estado o usar replace/delete.
-├─ HTTP 200 + IsValid false → Corregir según ErrorMessage; mismo document_number si es rechazo fiscal.
+├─ HTTP 200 + StatusCode "98" → En cola DIAN (IsValid puede ser false): esperar 3–5 min; consultar estado sin reemitir (como [facturas/errores-y-reintentos.md](../facturas/errores-y-reintentos.md)).
+├─ HTTP 200 + IsValid false y StatusCode ≠ "98" → Corregir según ErrorMessage; mismo document_number si es rechazo fiscal.
 ├─ HTTP 409 → Consultar GET /documents/{uuid} o /status; no cambiar consecutivo a ciegas.
 ├─ HTTP 503 DIAN_STATUS_UNAVAILABLE → Reintentar emisión con el mismo document_number (no transmitió; RJ:403).
 ├─ HTTP 500 DOCUMENT_POSSIBLY_SENT → Persistir data.uuid/data.document_number; consultar estado; no cambiar consecutivo.
 ├─ HTTP 200 + IsValid "true" + StatusCode "00" → persistir CUNE (XmlDocumentKey); AttachedDocument/pdf null es normal.
-├─ HTTP 200 + StatusCode "98" → pendiente DIAN; consultar estado sin reemitir.
 └─ warnings ALREADY_* → Reglas [facturas/errores-y-reintentos.md](../facturas/errores-y-reintentos.md) (solo producción RJ:254; sin evidencia en `/ep/*`; duplicado sandbox: MV `ERROR_DUPLICATE`).
 ```

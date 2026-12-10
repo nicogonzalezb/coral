@@ -87,7 +87,7 @@ La eliminación es irreversible ante la DIAN (**O** PY). **N**: efecto de `/dele
 ## Flujo de emisión (manual)
 
 1. **Token** — Ver [facturas](../facturas/README.md).
-2. **Resolución** — `GET /resolutions` con rango para nómina/nota (**C** **CNO2**: **DR** no lista `13`/`14` en la tabla tipada; **PK** sí envía `resolution_number`). `GET /numbering-range` **no** aplica a nómina (**O** DR:145). Completar habilitación DIAN de facturación **no** deja configurado el software ni las resoluciones de nómina (**SNO4**).
+2. **Resolución** — `GET /resolutions` con rango para nómina/nota (**C** **CNO2**: **DR** no lista `13`/`14` en la tabla tipada; **PK** sí envía `resolution_number`). `GET /numbering-range` **no** aplica a nómina (**O** DR:145). Antes de emitir, registrar en Matías el software DIAN de nómina (**type_id = 2**, nómina electrónica; solo uno por empresa y tipo, **O** SW:22, 24) con su habilitación DIAN propia; ver [empresa-configuracion/README.md](../empresa-configuracion/README.md). Completar habilitación DIAN de facturación **no** deja configurado el software ni las resoluciones de nómina (**SNO4**).
 3. **Catálogos** — `GET /ep/payroll-period`, `/ep/worker-type`, `/ep/contract-type`, etc. ([endpoints.md](endpoints.md)); medios de pago vía [facturas/endpoints.md](../facturas/endpoints.md).
 4. **Armar JSON** — [payload.md](payload.md); `uuid` v4 recomendado (**AG/SK** genérico); aceptación en `/ep/*` no confirmada en **PK**/**OA**/**PM** (**C** **CNO1**); probar en sandbox.
 5. **`POST /ep/payroll`** (o `/replace` / `/delete`) — `document_number` **sin** prefijo de resolución; predecesor con prefijo en `replacing_predecessor.number` / `deleting_predecessor.number` (**I** PK:1401, PK:1924).
