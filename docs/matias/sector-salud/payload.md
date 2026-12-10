@@ -61,7 +61,7 @@ Objeto único o arreglo **1..4**; en salud cada ítem lleva `scheme_id` del cat�
 | `instruction_id` | No (15–5000 chars si va) | O | BF:615 |
 | `id` | No (autonumera en arreglo) | O | BF:605 |
 
-Códigos `scheme_id` (`conceptoRecaudo`): `01` Copago, `02` Cuota moderadora, `03` Pagos compartidos PVS, `04` Anticipo en XML; `05` no aplica en XML (solo RIPS JSON, **O** BF:607, PD:61).
+Códigos `scheme_id` (`conceptoRecaudo`): `01` Copago, `02` Cuota moderadora, `03` Pagos compartidos PVS, `04` Anticipo (solo XML, no en RIPS JSON); `05` no aplica en XML (solo RIPS JSON, **O** BF:607, PD:61).
 
 Reglas: `scheme_id` únicos por documento (**FED061**); suma `paid_amount` = `legal_monetary_totals.pre_paid_amount` (**FAU12**); alinear `health.copayment` / cuotas con RIPS y totales (**I**; ejemplo 2 es inferencia, no **BF:597-601**).
 
@@ -78,7 +78,7 @@ Reglas: `scheme_id` únicos por documento (**FED061**); suma `paid_amount` = `le
 
 ## Notas crédito/débito salud
 
-Además de `health`, aplican [notas/payload.md](../notas/payload.md): `billing_reference` (número **con** prefijo, **notas:CN1**), `discrepancy_response`, `operation_type_id` (ej. **12** NC→FE, **O** CNH).
+Además de `health`, aplican [notas/payload.md](../notas/payload.md): `billing_reference` (número **con** prefijo), `discrepancy_response`, `operation_type_id` (ej. **12** NC→FE, **O** CNH).
 
 | Campo | Valor típico NC salud | Tag | Fuente |
 |-------|----------------------|-----|--------|

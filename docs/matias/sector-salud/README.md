@@ -72,9 +72,10 @@ Ver [facturas/README.md — Ambientes](../facturas/README.md#ambientes) y [Auten
 | `SS-POS` | Acreditación documento equivalente POS; activa método de cálculo | O | PMv3, OA:15102 |
 | `SS-SNum` | Acreditación factura talonario; activa método de cálculo | O | PMv3, OA:15102 |
 | `SS-Recaudo` | Comprobante recaudo copagos/cuotas; **no** activa método de cálculo; **sin** `invoice_period` en XML | C | PMv3, BF:904, **CH3** |
-| `SS-Reporte` / `SS-SinAporte` | Reporte sin recaudo o sin aporte; **no** activa método de cálculo; **OA** exige extensión salud | C | PMv3, OA:15099, **CH11** |
+| `SS-Reporte` | Reporte de referencias que comprueban recaudo de copagos, cuotas moderadoras o de recuperación ya contabilizados; **no** activa método de cálculo; **OA** exige extensión salud | C | PMv3, OA:15099, **CH11** |
+| `SS-SinAporte` | Reporte sin aporte ni recaudo en dinero por parte de los afiliados; **no** activa método de cálculo; **OA** exige extensión salud | C | PMv3, OA:15099, **CH11** |
 
-`operation_type_id` de facturación (tabla `GET /operation-type`, ids 1, 12, etc.) es independiente de `health.operation_type` (**O** BF:686).
+`operation_type_id` de facturación (tabla `GET /operation-type`, ids 1, 12, etc.) es un campo distinto de `health.operation_type` en FEV; en NC/ND salud `health.operation_type` es opcional porque rige `operation_type_id` (**O** BF:146-188, BF:894; catálogo PD:44).
 
 ## Flujo FEV sector salud
 

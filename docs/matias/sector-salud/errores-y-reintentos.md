@@ -8,6 +8,8 @@ Igual que FEV y notas: ante timeout, **409**, **500** (`DOCUMENT_POSSIBLY_SENT`)
 
 Rutas de consulta y reintento por `uuid`: mismas que [facturas/errores-y-reintentos.md](../facturas/errores-y-reintentos.md) y [notas/errores-y-reintentos.md](../notas/errores-y-reintentos.md).
 
+> ⚠️ **No uses `POST /documents/{uuid}/resend` con documentos de sector salud.** El documento reconstruido por ese endpoint **no incluye el bloque `health`** ni los datos adicionales (`additional_data`, `customer.extra_data`, `lines[].extra_data`), y cambia la fecha/hora y el CUFE/CUDE si llega a la DIAN (**O** AI:324). Para reintentar, **envía de nuevo el JSON completo con el mismo número**; en numeración automática, corrígelo con `PATCH /auto-increment/*/{uuid}` (**O** AI:324).
+
 ## HTTP y códigos (emisión con `health`)
 
 No hay tabla HTTP exclusiva del sector salud; aplican los de emisión estándar (**O** IP, RJ).
@@ -17,9 +19,15 @@ No hay tabla HTTP exclusiva del sector salud; aplican los de emisión estándar 
 | HTTP 422 validación JSON pre-DIAN | Corregir `errors` (campos `health`, `prepaid_payments`, totales) | O | RJ, BF |
 | HTTP 200 + `IsValid` false (rechazo DIAN) | Revisar reglas RIPS/copagos; mismo `document_number` en manual | O | IP |
 | HTTP 200 + `warnings` `ALREADY_AUTHORIZED_RECOVERED` / `ALREADY_AUTHORIZED_OTHER_CONTENT` / `ALREADY_PROCESSED_NOT_CONFIRMED` | Solo **producción**; no reenviar a ciegas; en sandbox no aparecen (**MV:126**) | O | RJ:250-254, MV:126 |
-| HTTP 409 `DOCUMENT_IN_TRANSMISSION` / `DOCUMENT_IN_VALIDATION` / `ALREADY_AUTHORIZED_OTHER_CONTENT` | Documento en trámite o ya autorizado con otro contenido; consultar `GET /status`, no reenviar; `ALREADY_*` solo producción (**PKH:449-451**) | O | PKH:449-451, AG |
+| HTTP 409 `DOCUMENT_IN_TRANSMISSION` | Otra petición transmite el mismo documento; si se interrumpe, el número queda bloqueado **máximo 5 min**; consultar estado antes de reenviar | O | IP:429 |
+| HTTP 409 `DOCUMENT_IN_VALIDATION` | **Solo producción**: la DIAN aún valida un intento anterior de ese número; consultar estado en unos minutos | O | IP:430 |
+| HTTP 409 `ALREADY_AUTHORIZED_OTHER_CONTENT` | **Solo producción**: ese número ya fue autorizado con otro contenido; la API no sobrescribe ni retransmite. Emitir el nuevo pedido con **otro consecutivo** tras auditar el autorizado | O | IP:431 |
+| HTTP 400 (número ya validado) | El documento con ese número ya está validado ante la DIAN (`data` trae el registro); **no reenviar**, usar el existente | O | IP:427 |
+| HTTP 503 `DIAN_STATUS_UNAVAILABLE` | **Solo producción**: no se pudo confirmar el estado de un intento anterior; reintentar en unos minutos con el mismo número | O | IP:434 |
+| HTTP 200 `warnings` `ALREADY_AUTHORIZED_RECOVERED` | No descuenta documentos del plan | O | IP:419 |
 | HTTP 409 `uuid` duplicado en body | Otro documento de la empresa; consultar o nuevo `uuid` | O | BF:134, AG |
-| PATCH `/auto-increment/invoices/{uuid}` | 200/404/422 (**O** OA:852-861); 400/409/503 (**I** inferidos de emisión **POST**, PKH:447-455, **facturas:C2**) | C | OA, PKH |
+| HTTP 400 `uuid` ya usado en `POST /auto-increment/*` | El `uuid` del body ya se usó: la respuesta trae el estado del envío original; en autoincremento es **400**, no 409 | O | BF:135 |
+| PATCH `/auto-increment/invoices/{uuid}` | 200/404/422 (**O** OA:852-861); 400/409/503/500 (**O** IP:324, 427-435 aplica a `PATCH /auto-increment/...`; OA:852-862 solo declara 200/404/422) | C | OA, PKH |
 
 ## Reglas DIAN / recaudos (sector salud)
 
