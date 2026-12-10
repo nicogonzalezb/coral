@@ -296,6 +296,13 @@ Extraídas de `contradicciones.md` de las áreas (no codificar en coral sin vali
 
 ---
 
-## Fuera de este flujo (documentación pendiente)
+## Otros flujos (fuera de la emisión FEV/NC/ND)
 
-POS con rutas legacy `/pos`, conector RADIAN, webhooks, nómina `/ep/*`, `POST /bulk/documents`, compra MATICERTS (`api.maticerts.com`) y facturación sector salud `/health/*` se listan como **pendiente** en [README.md](README.md). Hasta tener carpeta de área, tratar esas capacidades como no contratadas en coral.
+- POS dedicado: [pos/README.md](pos/README.md)
+- RADIAN (eventos de aceptación y reclamo): [radian/README.md](radian/README.md)
+- Webhooks salientes: [webhooks/README.md](webhooks/README.md)
+- Emisión masiva asíncrona: [bulk/README.md](bulk/README.md)
+- Certificados (Maticerts): [maticerts/README.md](maticerts/README.md)
+- Nómina electrónica: [nomina/README.md](nomina/README.md)
+- Sector salud: [sector-salud/README.md](sector-salud/README.md)
+- Documento soporte: [documento-soporte/README.md](documento-soporte/README.md)

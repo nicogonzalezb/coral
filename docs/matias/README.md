@@ -48,8 +48,14 @@ Las áreas repiten la tabla de siglas ampliada en su README. Referencias cruzada
 | [notas/](notas/README.md) | NC/ND FEV y POS (5/4/94/93), referencias y autoincremento | [contradicciones.md](notas/contradicciones.md) (CN*, SN*) | Completo |
 | [sandbox/](sandbox/README.md) | Cuenta sandbox, magic values, Test Cert, quickstart, límites | [contradicciones.md](sandbox/contradicciones.md) (CB*, SB*) | Completo |
 | [administracion/](administracion/README.md) | Plantillas PDF, reportes, marca de correo, membresías, `402` | [contradicciones.md](administracion/contradicciones.md) (CI*, SI*) | Completo |
-| [documento-soporte/](documento-soporte/README.md) | DS (`11`) y nota de ajuste (`15`) | [contradicciones.md](documento-soporte/contradicciones.md) (CD*, SD*) | Borrador |
-| *(sin carpeta)* | POS dedicado (`/pos`), RADIAN/eventos, webhooks, nómina `/ep/*`, bulk asíncrono, MATICERTS, sector salud `/health/*` | — | Pendiente |
+| [documento-soporte/](documento-soporte/README.md) | DS (`11`) y nota de ajuste (`15`) | [contradicciones.md](documento-soporte/contradicciones.md) (CD*, SD*) | Completo |
+| [pos/](pos/README.md) | POS electrónico dedicado (documento equivalente, notas POS 94/93, autoincremento POS) | [contradicciones.md](pos/contradicciones.md) (CP*, SP*) | Completo |
+| [webhooks/](webhooks/README.md) | Webhooks salientes: registro, eventos, firma, reintentos y entrega | [contradicciones.md](webhooks/contradicciones.md) (CWH*, SWH*) | Completo |
+| [radian/](radian/README.md) | RADIAN: eventos de aceptación, reclamo y endoso, consulta de eventos | [contradicciones.md](radian/contradicciones.md) (CR*, SR*) | Completo |
+| [bulk/](bulk/README.md) | Emisión masiva asíncrona (bulk) y consulta de lotes | [contradicciones.md](bulk/contradicciones.md) (CBK*, SBK*) | Completo |
+| [maticerts/](maticerts/README.md) | Maticerts: certificados digitales y firma | [contradicciones.md](maticerts/contradicciones.md) (CZ*, SZ*) | Completo |
+| [nomina/](nomina/README.md) | Nómina electrónica (/ep/*) y notas de ajuste | [contradicciones.md](nomina/contradicciones.md) (CNO*, SNO*) | Completo |
+| [sector-salud/](sector-salud/README.md) | Sector salud (/health/*) | [contradicciones.md](sector-salud/contradicciones.md) (CH*, SH*) | Completo |
 
 ## Orden de lectura recomendado (construir emisión)
 
