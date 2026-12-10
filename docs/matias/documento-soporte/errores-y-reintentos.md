@@ -4,7 +4,7 @@
 
 ## Regla de oro
 
-Igual que FEV: ante timeout, **409**, **500** (`DOCUMENT_POSSIBLY_SENT`) o **503** en emisión DS/nota, **no** cambiar `document_number` sin consultar estado. **OA** no declara **504** en `/ds/*` (**CD18**); timeout simulado en sandbox → HTTP **500** `DOCUMENT_POSSIBLY_SENT`, no 504 (**O** MV:86). Para **504** genérico ver [facturas/errores-y-reintentos.md](../facturas/errores-y-reintentos.md) (**O** RJ). Ver [facturas/errores-y-reintentos.md — Regla de oro](../facturas/errores-y-reintentos.md#regla-de-oro).
+Igual que FEV: ante timeout, **409**, **500** (`DOCUMENT_POSSIBLY_SENT`) o **503** en emisión DS/nota, **no** cambiar `document_number` sin consultar estado. **OA** no declara **504** en `/ds/*` (**CD18**); timeout simulado en sandbox → HTTP **500** `DOCUMENT_POSSIBLY_SENT`, no 504 (**O** MV:86). HTTP **500** en `/ds/*` documentado en **SP**/**IP**/**MV**; **OA** lo omite (**C** **CD24**). Para **504** genérico ver [facturas/errores-y-reintentos.md](../facturas/errores-y-reintentos.md) (**O** RJ). Ver [facturas/errores-y-reintentos.md — Regla de oro](../facturas/errores-y-reintentos.md#regla-de-oro).
 
 Rutas de consulta: `GET /documents/{uuid}`, `GET /status` (`number` **con prefijo**; `type_document_id` si comparte numeración, **O** QS), `POST /status/document/{trackId}` con CUDS si ya existe.
 
@@ -23,16 +23,17 @@ Casos específicos DS/nota:
 | HTTP **422** | Error de validación JSON (campos, catálogos, aritmética). Corregir body; mismo `uuid` si no transmitió | O | SP:123, BF |
 | HTTP **200**, `IsValid: "false"` | Rechazo **DIAN** (no es 422). Ver `response.ErrorMessage`, `StatusCode` | O | SP:121-145 |
 | 400 documento ya validado | No reemitir (**facturas:C2**) | C | AI, IP |
-| Rechazo DIAN 200 `IsValid` false | Revisar `warnings[]`: `ALREADY_AUTHORIZED_OTHER_CONTENT` → siguiente consecutivo tras consultar; `ALREADY_PROCESSED_NOT_CONFIRMED` → consultar antes de reenviar; rechazo fiscal: mismo `document_number` manual; PATCH en autoincremento | O | IP, SP:147, AI |
+| Rechazo DIAN 200 `IsValid` false | Revisar `warnings[]`: `ALREADY_AUTHORIZED_OTHER_CONTENT` → siguiente consecutivo tras consultar; `ALREADY_PROCESSED_NOT_CONFIRMED` → consultar antes de reenviar; rechazo fiscal: mismo `document_number` manual; PATCH en autoincremento | O | IP, SP:148, AI |
 | `ALREADY_AUTHORIZED_RECOVERED` | HTTP **200** con documento ya autorizado; no reenviar; persistir CUDS | O | OA:1652, IP:398, CE:626 |
 | Avisos `ALREADY_*` | Solo **producción**; sandbox no los simula (**O** MV:126) | O | MV, IP:340 |
 | HTTP **402** | Límite de membresía / plan alcanzado; no es fallo transitorio — no reintentar a ciegas ni asumir que el documento no se emitió | O | OA:1654, SP |
 | Recuperación regla 90 (`ALREADY_AUTHORIZED_RECOVERED`) | Documento ya autorizado devuelto sin descontar consumo del plan | O | IP:417-421 |
+| HTTP **500** `DOCUMENT_POSSIBLY_SENT` en `/ds/*` | Consultar `GET /documents/{uuid}` antes de reemitir; **OA** no declara **500** (**CD24**) | C | SP:148, SP:203, IP:324, MV:85-86, OA |
 | `uuid` en otro documento | 409 en `/ds/*` | O | BF:134 |
 | CUDS referenciado inexistente (nota) | Rechazo; sandbox `ERROR_DS_NOTE_REF` (`DSD04`) | O | MV |
 | ReteICA en DS | `DSAY13` / magic `ERROR_DS_TAX_INVALID` | O | MV, CE:763 |
 | Autoincremento sin resolución/`prefix` | 404 (**facturas:S2**) | O | AI |
-| `PATCH /auto-increment/support-documents/{uuid}` o `adjustment-notes/{uuid}` | `{uuid}` = envío (`shipping_history_uuid`). 404; 400 ya validado; **400** en cola (**O** AI:340); 409 `DOCUMENT_IN_*` o `uuid` duplicado; **409** rango agotado (**O** AI:59); 503; 500 `DOCUMENT_POSSIBLY_SENT` | O | AI, BF |
+| `PATCH /auto-increment/support-documents/{uuid}` o `adjustment-notes/{uuid}` | `{uuid}` = envío (`shipping_history_uuid`). 404; 400 ya validado; 409 `DOCUMENT_IN_*` o `uuid` duplicado; 503; 500 `DOCUMENT_POSSIBLY_SENT` (**O** AI:233-248). Sin **409** rango agotado ni **400** en cola (eso es **POST /documents/{uuid}/resend**, **AI:340**) | O | AI, BF |
 | POST autoincrement `uuid` ya usado | HTTP **400**; mensaje según estado del envío original; corregir con PATCH al `{uuid}` del envío | O | AI:65, BF:135 |
 | País inválido no residente | Rechazo DIAN `DSAJ17b`; usar `country_id` de `GET /countries` | O | CE:764, SP |
 
@@ -106,8 +107,9 @@ Emisión POST /ds/document|adjustment-note o POST /auto-increment/support-docume
 | Mensaje éxito DS | `El Documento Soporte DSE12, ha sido autorizado.` (SP:98) | O | SP |
 | Mensaje éxito nota | `La Nota de Ajuste al Documento Soporte NAS3, ha sido autorizada.` (SP:182) | O | SP |
 | Rechazo DIAN | HTTP 200 + `IsValid: "false"` (SP); OV citaba 422 (**CD2**) | C | SP, OV |
-| Regla 90 / warnings | Misma semántica que FEV (**O** SP:147) | O | SP, IP |
-| Ejemplo JS en SP | Ejemplo nombra `cude` la variable de `XmlDocumentKey` en DS | I | SP:73 |
+| Regla 90 / warnings | Misma semántica que FEV (**O** SP:148) | O | SP, IP |
+| Ejemplo JS en SP | Ejemplo nombra `cude` la variable de `XmlDocumentKey` en DS | O | SP:73 |
+| Habilitación DIAN (software en pruebas) | Respuesta **reducida**: `XmlDocumentKey`, `ZipKey`, `response.ErrorMessageList`, `XmlDocumentName`, `ShippingMethod: SendTestSetAsync`, `XmlBase64Bytes`, `success` — **sin** `uuid`, `warnings`, `pdf`, `response.IsValid` ni `StatusCode`. Mismo flujo que FEV (**O** SP:148, **RJ:158-160**, **IP:182-199**). Resultado vía `POST /status/zip/{ZipKey}` (**O** QS:675-706); en sandbox **403** `NOT_AVAILABLE_IN_SANDBOX` (**O** QK:479, **SD4**) | O | SP, IP, RJ, QS, QK |
 
 Lo demás (`IsValid` string, `warnings`, PDF/XML): [facturas/errores-y-reintentos.md — Contratos](../facturas/errores-y-reintentos.md#contratos-de-respuesta-y-tipos).
 
@@ -117,8 +119,6 @@ Lo demás (`IsValid` string, `warnings`, PDF/XML): [facturas/errores-y-reintento
 
 | Tema | Tag |
 |------|-----|
-| Lista fija de `response_id` en `GET /correction-notes` para `document_id` 15 | N |
 | Plazo máximo entre fecha del DS y fecha de la nota de ajuste | N |
 | Si `payment_exchange_rate` es obligatorio en sandbox para todo `operation_type_id` 10 | N |
-| HTTP **500** en `/ds/*` (OA no lo declara; ver IP/AI `DOCUMENT_POSSIBLY_SENT`) | N |
-| HTTP **402** en `/ds/*` = límite de membresía (**O** OA:1654); recuperación sin consumo: IP:417-421 | O |
+| Si `response_id` en nota 15 corresponde a `id` o a `code` del catálogo | N |

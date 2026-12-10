@@ -2,7 +2,7 @@
 
 > Fuentes descargadas 2026-12-09 de docs.matias-api.com · API v3.12.0 (ver facturas:C9) · Tags y siglas: README.md
 
-Schema **OA**: `InvoiceRequest` en `/ds/document`, `/ds/adjustment-note` y rutas autoincrement (sin propiedades completas de `billing_reference` / `discrepancy_response` en OA). Reglas en **BF**; ejemplos en **PK**.
+Schema **OA**: `InvoiceRequest` en `/ds/document`, `/ds/adjustment-note` y rutas autoincrement — el schema `InvoiceRequest` de **OA** no incluye `billing_reference`, `discrepancy_response`, `currency_id`, `payment_exchange_rate`, `document_number` ni `lines[].invoice_period` (estos últimos solo en otros schemas de **OA**). Reglas en **BF**; ejemplos en **PK**.
 
 Campos compartidos (`payments`, `legal_monetary_totals`, `lines`, …): [facturas/payload.md](../facturas/payload.md). Tipos flexibles **facturas:C5**.
 
@@ -15,7 +15,7 @@ En el DS el **comprador** es la empresa autenticada; `customer` describe al **ve
 | Ámbito | Campos | Tag | Fuente |
 |--------|--------|-----|--------|
 | OA `InvoiceRequest.required` | `resolution_number`, `type_document_id`, `payments`, `customer`, `lines`, `legal_monetary_totals` | O | OA |
-| BF (matriz general) | + `document_number`, `operation_type_id`, `prefix` si la resolución tiene prefijo (**CD4**) | C | BF:59-76, BF:97 |
+| BF (matriz general) | + `document_number`, `operation_type_id`, `prefix` si la resolución tiene prefijo (**CD4**) | C | BF:59-77, BF:97 |
 | BF tipo 11 | + `lines[].invoice_period` en cada línea | O | BF:218, BF:1342 |
 | BF tipo 15 | + `billing_reference`; + `scheme_name` `CUDS-SHA384` | O | BF:219, BF:1140 |
 | BF retenciones DS | Solo `tax_id` 5 y 6 en DS; no `7` (**DSAY13**) | O | BF:1539, OA |
@@ -42,8 +42,8 @@ Leyenda: 🔴 obligatorio · 🟢 opcional · 🟡 condicional. Encabezados BF u
 | `billing_reference.scheme_name` | 🟢 | 🔴 (`CUDS-SHA384`) | O | BF:1140, PK |
 | `tax_totals` | 🟡 | 🟡 | C | BF (**CD5**) |
 | `tax_retentions` | 🟢 | 🟢 | O | BF:1531-1539 |
-| `payment_exchange_rate` | 🟡 (no residente) | 🟡 | C | BF:171, BF:739 (**CD8**, **CD20**) |
-| `currency_id` | 🟡 | 🟡 | C | BF:739, PK (**CD20**) |
+| `payment_exchange_rate` | 🟡 (no residente) | 🟡 | C | BF:171, BF:292-297, 739 (**CD8**, **CD20**, **facturas:C12**) |
+| `currency_id` | 🟡 | 🟡 | C | BF:292-305, PK (**CD8**, **CD20**, **facturas:C12**) |
 | `invoice_period` (raíz) | 🟢 | 🟢 | O | BF:388-393 |
 | `date`, `time` | 🟢 | 🟢 | O | BF |
 
@@ -64,14 +64,14 @@ Leyenda: 🔴 obligatorio · 🟢 opcional · 🟡 condicional. Encabezados BF u
 
 | Campo | Tipo | Oblig. (DS/15) | Descripción | Tag | Fuente |
 |-------|------|----------------|-------------|-----|--------|
-| `start_date` | string | Sí | Inicio prestación / periodo (`YYYY-MM-DD`) | O | BF:1354 |
-| `description_code` | int/string | Sí | Código de periodo (ej. `1` en PK) | C | BF:1356, PK (**CD13**) |
+| `start_date` | string | Sí | Inicio prestación / periodo (`YYYY-MM-DD`) | O | BF:1355 |
+| `description_code` | int/string | Sí | Código de periodo (ej. `1` en PK) | C | BF:1357, PK (**CD13**) |
 
 ---
 
 ## `customer` (vendedor)
 
-Residente: `country_id` `45`, `city_id` DANE, campos BF estándar (**O** BF:1001-1017).
+Residente: `country_id` `45`, `city_id` DANE, campos BF estándar (**O** BF:1001-1017). `identity_document_id`: resolver con `GET /identity-documents` — **BF:1008** usa **3** como NIT; el valor **3** en otras tablas puede ser distinto (**facturas:C13**).
 
 No residente (**DSAJ17b**):
 
@@ -90,13 +90,13 @@ No residente (**DSAJ17b**):
 
 | Campo | Tipo | Oblig. | Descripción | Tag | Fuente |
 |-------|------|--------|-------------|-----|--------|
-| `currency_id` | int | Cond. | Moneda del documento; default COP si se omite. PK no residente usa `272` | C | PK:570, BF:739 (**CD20**) |
-| `payment_exchange_rate` | object | Cond. | **BF:171** (id operación **10**) vs **BF:739** (moneda extranjera). Estructura oficial: | C | BF:171, BF:739 (**CD8**, **CD20**) |
+| `currency_id` | int | Cond. | Moneda del documento; si se omite, **BF** asume COP (`id` **272**, **BF:294-305**). Resolver ids con `GET /currencies` (**facturas:C12**). **PK** usa `272` en todos sus ejemplos DS (incl. no residente) | C | BF:292-297, PK, PMv3 (**CD8**, **CD20**, **facturas:C12**) |
+| `payment_exchange_rate` | object | Cond. | **BF:171** con `operation_type_id` **10**; **BF:739** si moneda ≠ COP. **272** es COP, no extranjera. Estructura oficial: | C | BF:171, BF:739 (**CD8**, **CD20**) |
 | `payment_exchange_rate.exchange_rate` | string | Sí (si va el objeto) | Valor de **1** unidad extranjera en COP | O | BF:752-753 |
 | `payment_exchange_rate.rate_date` | string | Sí (si va el objeto) | `YYYY-MM-DD` | O | BF:754-755 |
 | `payment_exchange_rate.currency_id` | int | Sí (si va el objeto) | Id de la moneda extranjera | O | BF:756-757 |
 
-**PK** no residente (`operation_type_id` **10**) incluye `currency_id` **272** y **no** envía `payment_exchange_rate` (**O** PK:563-613). Enviar el objeto cuando aplique **BF:739**; con id **10** preferir **BF:171** salvo prueba sandbox que omita (**CD8**, **CD20**).
+**PK** no residente (`operation_type_id` **10**) incluye `currency_id` **272** (COP en **BF**/**PMv3**) y **no** envía `payment_exchange_rate` (**O** PK:563-613) — contradice **BF:171**, no **BF:739**. **PMv3** `document-no-resident` sí envía `payment_exchange_rate` con `currency_id` **188** (USD). Con id **10** preferir **BF:171**; si la moneda del documento no es COP, también **BF:739** (**CD8**, **CD20**, **facturas:C12**).
 
 ---
 
@@ -131,10 +131,20 @@ Referencia al DS autorizado que se ajusta (**O** BF).
 | Campo | Tipo | Oblig. | Descripción | Tag | Fuente |
 |-------|------|--------|-------------|-----|--------|
 | `reference_id` | string | Cond. | Mismo número con prefijo que el DS | C | BF (**CD6**) |
-| `response_id` | string | Cond. | Motivo; catálogo `GET /correction-notes` | C | BF, PK (**CD11**) |
+| `response_id` | string | Cond. | Motivo; catálogo `GET /correction-notes` filtrando `document_id` **15** | C | BF, PK, PMv3 (**CD11**) |
 | `description` | string | Opcional | Texto libre en PK | I | PK |
 
-PK usa `response_id` `"11"` (anulación en texto del ejemplo); verificar ids vigentes para `document_id` 15 en sandbox (**N**).
+**PMv3** (`GET /correction-notes`, 200) para `document_id` **15** (**O** **CD11**):
+
+| `id` | `code` | Descripción (resumen) |
+|------|--------|------------------------|
+| 10 | 1 | Devolución parcial / no aceptación parcial del servicio |
+| 11 | 2 | Anulación del documento soporte |
+| 12 | 3 | Rebaja o descuento parcial o total |
+| 13 | 4 | Ajuste de precio |
+| 14 | 5 | Otros |
+
+PK usa `response_id` `"11"` (anulación). Confirmar en sandbox si `response_id` corresponde a `id` o a `code` (**N** parcial, como **notas:CN10**).
 
 ---
 
@@ -266,7 +276,7 @@ Mismas que FEV salvo retenciones informativas: [facturas/payload.md — Reglas d
 
 ## Ejemplo — DS no residente (IVA + ReteIVA informativa)
 
-**I** — Ejemplo construido a partir de la regla **BF:1537-1539**; no es un JSON de **PK** (PK:563-613 sin IVA ni `tax_retentions` y sin `payment_exchange_rate` pese a `currency_id` **272** — ver **CD8**, **CD20**). Verificar en sandbox antes de usarlo.
+**I** — Ejemplo construido a partir de **BF:1537-1539** y alineado con **PMv3** `document-no-resident` (**CD8**): incluye `payment_exchange_rate` con moneda extranjera **188** (USD); `currency_id` **272** = COP (**BF:304-305**, **facturas:C12**). No es el JSON literal de **PK** (sin IVA ni retenciones). Verificar en sandbox antes de usarlo.
 
 Base 100 000 + IVA 19 000; ReteIVA 15 % sobre el **IVA** (informativa, no resta del payable).
 
@@ -286,6 +296,11 @@ Base 100 000 + IVA 19 000; ReteIVA 15 % sobre el **IVA** (informativa, no resta 
   "operation_type_id": 10,
   "type_document_id": 11,
   "currency_id": 272,
+  "payment_exchange_rate": {
+    "exchange_rate": "3950.00",
+    "rate_date": "2025-03-01",
+    "currency_id": 188
+  },
   "graphic_representation": 0,
   "send_email": 0,
   "payments": [

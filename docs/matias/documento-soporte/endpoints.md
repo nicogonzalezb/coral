@@ -13,33 +13,35 @@ Consulta, PDF, XML, estado, `DELETE` no validados: [facturas/endpoints.md](../fa
 | POST | `/ds/document` | DS (`type_document_id` 11) | Body [payload.md](payload.md). Query: `client_uuid` opcional | 200: `uuid`, `XmlDocumentKey` (CUDS), `response`; 402/409/422/503 según OA | O | OA, SP, BF |
 | POST | `/ds/adjustment-note` | Nota de ajuste DS (`15`) | Body con `billing_reference` (+ `discrepancy_response` si aplica, **CD6**) | Igual semántica que DS | O | OA, SP, BF |
 
-- Misma semántica de respuesta, warnings regla 90, `409` por `uuid` y `DOCUMENT_IN_*` que `POST /invoice` (**O** SP:147, IP, RJ).
+- Misma semántica de respuesta, warnings regla 90, `409` por `uuid` y `DOCUMENT_IN_*` que `POST /invoice` (**O** SP:148, SP:203, IP, RJ).
 - Idempotencia por `uuid`: aplica a `/ds/*` (**O** BF:134).
-- OA no lista **500** en `/ds/*`; comportamiento `DOCUMENT_POSSIBLY_SENT` documentado en **IP/AI** para autoincremento (**I** extrapolado a manual vía IP genérico).
+- HTTP **500** `DOCUMENT_POSSIBLY_SENT`: **O** en **SP:148, 203**, **IP:324, 435**, **MV:85-86**; **OA** no declara **500** en `/ds/*` (**C** **CD24**).
 
 ## Autoincremento
 
 | Método | Ruta | Propósito | Requerido | Respuesta esencial | Tag | Fuente |
 |--------|------|-----------|-----------|-------------------|-----|--------|
-| POST | `/auto-increment/support-documents` | DS; Matías asigna consecutivo | Como manual **sin** `document_number`; `client_uuid` opcional; `type_document_id` 11 | 200; **400** `uuid` ya usado → estado del envío original (**O** AI:65, BF:135); **409** rango agotado (**O** AI:59); OA solo declara 200 (**C** **CD9**) | C | OA, AI, BF |
-| POST | `/auto-increment/adjustment-notes` | Nota ajuste DS (`15`) | Igual | Igual | C | OA, AI, BF |
-| PATCH | `/auto-increment/support-documents/{uuid}` | Reenvío DS autoincrement rechazado | `{uuid}` = `uuid` del **envío**; body corregido | 200; 404 sin envío; 400 ya validado (**facturas:C2**); **400** en cola de procesamiento (**O** AI:340); 409 `DOCUMENT_IN_*` o `uuid` duplicado; **409** rango agotado (**O** AI:59); 503 `DIAN_STATUS_UNAVAILABLE`; 500 `DOCUMENT_POSSIBLY_SENT` | C | OA (**CD9**), AI |
+| POST | `/auto-increment/support-documents` | DS; Matías asigna consecutivo | Como manual **sin** `document_number`; `client_uuid` opcional; `type_document_id` 11 | 200; **400** `uuid` ya usado → estado del envío original (**O** AI:65, BF:135); **409** rango agotado (**O** AI:59); OA solo declara **200** en POST (**C** **CD9**) | C | OA, AI, BF |
+| POST | `/auto-increment/adjustment-notes` | Nota ajuste DS (`15`) | Igual | 200; **402** límite membresía; **422** validación; **400**/`409`/`503`/`500` según **AI**; OA declara **200**/**402**/**422** en POST (**C** **CD9**) | C | OA, AI, BF |
+| PATCH | `/auto-increment/support-documents/{uuid}` | Reenvío DS autoincrement rechazado | `{uuid}` = `uuid` del **envío**; body corregido | 200; 404 sin envío; 400 ya validado (**facturas:C2**); 409 `DOCUMENT_IN_*` o `uuid` duplicado; 503 `DIAN_STATUS_UNAVAILABLE`; 500 `DOCUMENT_POSSIBLY_SENT` (**O** AI:233-248) | C | OA (**CD9**), AI |
 | PATCH | `/auto-increment/adjustment-notes/{uuid}` | Reenvío nota ajuste autoincrement | Igual | Igual | C | OA (**CD9**), AI |
 
 - `document_number` en POST autoincrement → 422 (**O** AI, **facturas:C18**).
 - Sin resolución/`prefix` cuando la resolución lo exige: ver **facturas:S2**.
+- **PMv3** etiqueta `PATCH /auto-increment/support-documents/{uuid}` con body de factura (`type_document_id` **7**); no usar ese ejemplo (**O** **CD9**).
 
 ## Catálogos relevantes
 
-Patrón público `dataRecords.data[]` donde aplica; OA no define schema de respuesta (**O** PMv3, como **notas:CN12**).
+Patrón público `dataRecords.data[]` (**O** PD:8-21, PMv3). OA no define schema de respuesta en muchos catálogos. En catálogos públicos no enviar `client_uuid` aunque **OA** lo declare opcional (**notas:CN12**, **PD:5**).
 
 | Método | Ruta | Uso en DS/15 | En OA | Tag | Fuente |
 |--------|------|--------------|-------|-----|--------|
 | GET | `/document-type` | Confirmar ids 11 y 15 (**SD1**); rutas plurales `/document-types`, `/type-documents`, `/typedocuments` → **404** | Sí | C | OA, PMv3 (**CD10**), OV (**SD5**) |
 | GET | `/countries` | `country_id` no residente (`DSAJ17b`) | Sí | O | PD, OA, SP |
 | GET | `/cities` | `customer.city_id` residente | Sí | O | PD, facturas |
-| GET | `/operation-type` | Validar ids 9 y 10 (y otros en catálogo) | Sí | C | OA, BF (**CD10**) |
-| GET | `/correction-notes` | `discrepancy_response.response_id` en nota 15 (**CD6**, **N** filas `document_id` 15) | Sí | C | OA, PMv3 (**CD11**) |
+| GET | `/currencies` | `currency_id` y `payment_exchange_rate.currency_id` (no residente; **facturas:C12**) | Sí | C | OA, BF:297, PD (**CD8**, **CD20**) |
+| GET | `/operation-type` | Validar ids 9 y 10 (y otros en catálogo) | Sí | C | OA, BF, PMv3 (**CD7**, **notas:CN12**) |
+| GET | `/correction-notes` | `discrepancy_response.response_id` en nota 15; filtrar `document_id` **15** (**CD11**) | Sí | C | OA, PMv3, PD (**CD6**, **CD11**) |
 | GET | `/identity-documents` | Tipo doc. del vendedor en `customer` | Sí | O | BF, PD |
 | GET | `/taxes` | `tax_id` IVA y retenciones en líneas/cabecera | Sí | O | OA, facturas |
 
@@ -49,9 +51,9 @@ Demás catálogos de líneas, impuestos, pagos: [facturas/endpoints.md — Catá
 
 | `type_document_id` | code | Algoritmo | Prefijo catálogo | `apply_notes` | Tag | Fuente |
 |--------------------|------|-----------|------------------|---------------|-----|--------|
-| 11 | 05 | CUDS-SHA384 | `ds` | 1 | S | OV (**SD1**) |
-| 15 | 95 | CUDS-SHA384 | `nas` | 0 | S | OV (**SD1**) |
-| 99 | 999 | CUDS-SHA384 | `ad` (no verificable con fuentes actuales) | — | O / S | BF:248; prefijo **OV** (**SD1**) |
+| 11 | 05 | CUDS-SHA384 | `ds` | 1 | O / S | PMv3, BF:218-219, OV (**SD1**) |
+| 15 | 95 | CUDS-SHA384 | `nas` | 0 | O / S | PMv3, BF:218-219, OV (**SD1**) |
+| 99 | 999 | CUDS-SHA384 | `ad` | 0 | O | PMv3, BF:248 |
 
 Contrastar en runtime con **BF:218-219** y **DR**; divergencias en **CD10**.
 

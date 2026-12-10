@@ -85,10 +85,10 @@ Prefijos sugeridos en catálogo (`ds`, `nas`) no sustituyen el `prefix` de la re
 | Variante | `operation_type_id` | Campos distintivos | Tag | Fuente |
 |----------|---------------------|-------------------|-----|--------|
 | Residente | **9** (code DIAN 10) | `customer.city_id`, catálogo DANE | O | BF:170, PK |
-| No residente | **10** (code 11) | Sin `city_id`; `address`, `city_name`, `postal_code`; `country_id`; `currency_id` / `payment_exchange_rate` (**CD8**, **CD20**) | C | BF:171, BF:739, OA, SP |
+| No residente | **10** (code 11) | Sin `city_id`; `address`, `city_name`, `postal_code`; `country_id`; `currency_id` / `payment_exchange_rate` (**CD8**, **CD20**, **facturas:C12**) | C | BF:171, BF:292-297, OA, SP |
 | IVA en líneas | — | `lines[].tax_totals`, `tax_totals` cabecera si hay impuestos | C | BF (**CD5**) |
 | ReteIVA / ReteRenta informativas | — | `tax_retentions` o `tax_id` 5/6 en `tax_totals`; **no** restan `payable_amount`; **no** ReteICA (`7`, regla `DSAY13`) | O | OA, BF:1539, SP |
-| Decimales en cantidades/precios | — | Aceptados en ejemplos PK (no residente) | I | PK |
+| Decimales en cantidades/precios | — | Casos especiales documentados | O | SP:51, PK |
 
 ## Flujo de emisión (manual)
 
@@ -97,13 +97,13 @@ Prefijos sugeridos en catálogo (`ds`, `nas`) no sustituyen el `prefix` de la re
 3. **Catálogos** — País/ciudad/impuestos/medios de pago: [endpoints.md](endpoints.md) y [facturas/endpoints.md](../facturas/endpoints.md).
 4. **Armar JSON** — [payload.md](payload.md); `uuid` recomendado (**O** BF:127); UUID v4 (**O** AG:55, SK:60).
 5. **`POST /ds/document`** (DS) o **`POST /ds/adjustment-note`** (nota) — `document_number` sin prefijo; en nota, `billing_reference.number` **con** prefijo del DS original.
-6. **Interpretar respuesta** — Igual patrón FEV: [facturas/README.md](../facturas/README.md#interpretación-de-la-respuesta-de-emisión); clave en `XmlDocumentKey` = **CUDS** (**O** BF, RJ). Rechazo DIAN suele ser HTTP **200** con `IsValid: "false"` (**O** SP); no confundir con HTTP **422** de validación JSON (**C** **CD2**).
+6. **Interpretar respuesta** — Igual patrón FEV: [facturas/README.md](../facturas/README.md#interpretación-de-la-respuesta-de-emisión); clave en `XmlDocumentKey` = **CUDS** (**O** BF, RJ). En **habilitación DIAN** (software en pruebas) la respuesta es reducida (`ZipKey`, `SendTestSetAsync`, sin `uuid` ni `IsValid`); ver [errores-y-reintentos.md — Contratos](errores-y-reintentos.md#contratos-de-respuesta-solo-diferencias-frente-a-facturas) y **SD4**. Rechazo DIAN suele ser HTTP **200** con `IsValid: "false"` (**O** SP); no confundir con HTTP **422** de validación JSON (**C** **CD2**).
 7. **Post-aceptación** — PDF/XML/correo: mismas rutas que facturas con `trackId` = CUDS del DS o de la nota ([endpoints.md](endpoints.md)).
 
 ### Variante autoincremento
 
 1. Mismo JSON **sin** `document_number`.
-2. **`uuid` obligatorio en la práctica** (**O** AI:65, AG:55, SK:60): ante timeout o **5xx**, consultar `GET /documents/{uuid}` y reintentar el `POST` con el **mismo** `uuid`. **Nunca** reintentar el `POST` sin `uuid` (cada llamada sin `uuid` reserva otro consecutivo).
+2. **`uuid` obligatorio en la práctica** (**O** AI:65, AG:55, SK:60): ante timeout o **5xx**, consultar `GET /documents/{uuid}` con el `uuid` del body. Si `dataRecord` es `null` (HTTP **200**, **O** QS:332-340; **facturas:C3** en otros ambientes) y la emisión falló **antes** de transmitir (**O** BF:136), reintentar el `POST` con el **mismo** `uuid`. Si el envío existe: `is_valid: 1` → persistir y no reenviar; pendiente/`98` → esperar y consultar; no validado → `PATCH /auto-increment/{tipo}/{shipping_history_uuid}` (**O** AI:65-72). Reintentar `POST` con `uuid` ya registrado → HTTP **400** (**O** AI:65). **Nunca** reintentar el `POST` sin `uuid` (cada llamada sin `uuid` reserva otro consecutivo).
 3. `POST /auto-increment/support-documents` o `POST /auto-increment/adjustment-notes`.
 4. Rechazo DIAN no validado: `PATCH /auto-increment/support-documents/{uuid}` o `adjustment-notes/{uuid}` (**O** AI, OA). El `{uuid}` del path es el del **envío** (`data.shipping_history_uuid` / `uuid` de respuesta), no necesariamente el `uuid` del body si difieren (**O** AI, **facturas:C2** contexto PATCH).
 
@@ -127,4 +127,4 @@ Reglas de huecos, `prefix` y **facturas:S2**: [facturas/errores-y-reintentos.md]
 | [endpoints.md](endpoints.md) | Rutas DS, autoincremento y catálogos |
 | [payload.md](payload.md) | Campos, matriz 11/15, retenciones, ejemplos |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | Magic values DS, reintento, respuesta |
-| [contradicciones.md](contradicciones.md) | CD1–CD23, SD1–SD5 |
+| [contradicciones.md](contradicciones.md) | CD1–CD24, SD1–SD5 |
