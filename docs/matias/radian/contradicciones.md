@@ -1,0 +1,28 @@
+# Contradicciones y hechos verificados — RADIAN / recepción
+
+> Fuentes descargadas 2026-12-09 de docs.matias-api.com · API v3.12.0 (ver facturas:C9) · Tags y siglas: README.md
+
+Ids **CR** = contradicciones y vacíos críticos; **SR** = hechos de referencia para integración (observaciones **OV** en sandbox o documentación oficial MV/IA cuando no hay prueba en este repo). Referencias externas con prefijo (ej. **facturas:C2**, **autenticacion:SA10**).
+
+| Id | Qué dice cada fuente | Decisión coral |
+|----|----------------------|----------------|
+| **CR1** Listado recepciones | **OA:8368-8373** schema 200 con propiedad `data` (array). **ER:396-423** ejemplo `dataRecords` paginado (`current_page`, `per_page`, `total`). | Parser tolerante: aceptar `dataRecords` (ER/PMv3) y contrastar con OA en tests; no asumir solo una forma. |
+| **CR2** Body `import-excel` | **OA:8528-8533** solo `document_base64`. **ER:118-123** añade `expected_receiver_nit`, `reception_person*`, límites 500 filas/5MB. | Enviar campos **ER**; OA incompleto. |
+| **CR3** Path `send/mail/{trackId}` | **OA:7805** nombra el path param `trackId` pero la descripción coincide con **ER:1240**: id numérico del evento (`events[].id` o `event_id` de send-bulk), no CUFE/CUDE. | Usar **id de evento** en path. El nombre `trackId` en OA es confuso frente a otras rutas `/events/*/{trackId}` (CUFE). Ruta incorrecta RBW/ES (`/events/sendmail/`) → **404** (**CR13**). |
+| **CR4** Detalle recepción inexistente | **ER:456** `200` con `data` vacío si id ajeno. **DELETE** y `/files` usan **404** con mensaje (**ER:570**, OA). | GET detalle: tratar lista vacía como no encontrado; DELETE/files: 404. |
+| **CR5** Prerrequisito reclamo `031` | **ER:828-829** texto «solo después del **030**». **ER:723-725** y **OA:EventRequest** exigen **030+032** aceptados y plazo 3 días hábiles. | Implementar reglas **OA/ER§envío** (030+032); tratar **ER:828** como texto local desactualizado (**I**, sin fuente que lo declare). |
+| **CR6** `POST /events/{trackId}/import` | **OA:8604-8638** sin `requestBody`. **ER:258-260** exige `trackId` en body; sin él `422`. | Enviar body con `trackId` aunque vaya en path; preferir `import-track-id`. |
+| **CR7** Rutas sin OA | **ER:329**, **641**, **659** definen `import-bulk-keys`, `export-zip`, `export-zip/{exportId}`. **openapi.json** no las incluye. | Implementar según **ER**; marcar ausencia OA; validar en sandbox antes de producción. |
+| **CR8** Respuesta listado OA vs ER | Relacionado **CR1**: **OA** no documenta `import_status`, `status_reason`, `people` en schema. | Mapear campos desde **ER**; no confiar en schema OA vacío. |
+| **CR9** Numeración eventos | **OA:8101** `type_document_id=12` para eventos. **ER:97-98** «numeración activa para eventos de recepción». **QK:335** id `12` en sandbox. **OV** (**SR4**): catálogo sandbox confirma tipo `96` / `CUDE-SHA384`. | Registrar numeración tipo **12** vía resoluciones empresa (**O** QK, OA, ER). |
+| **CR10** `GET /document-receptions/{documentId}` | **OA:8421** descripción genérica. **ER:448** enumera `document_status` en `events[]`. | Usar **ER** para estados; OA no enumera. |
+| **CR11** `GET /claim-concepts` | **OA** sin bloque `security` (como catálogos). **PD** no lista el endpoint. **ER:853-855** ejemplo `GET` **sin** cabecera `Authorization` (otros ejemplos ER sí la llevan). | Llamar con token hasta confirmar acceso público (**N**); valores `01`–`04` en OA bastan como mínimo. |
+| **CR12** Rate limit general en eventos | **RBW:6785** documenta `X-RateLimit-*` en respuestas 200 de la **API bulk** de emisión. **ER** solo cita `reception-heavy` explícito en recepción. | No atribuir a `/events/send` límites no citados en **ER/OA**; respetar `429`+`Retry-After` documentados. |
+| **CR13** Ruta reenvío correo evento | **RBW:1550**, **RBW:1782**, **ES:23**, **ES:255** `POST /events/sendmail/{trackId}`. **OA:7794**, **ER:1232** `POST /events/send/mail/{trackId}`. | Usar **`/send/mail/`** (OA/ER); `/sendmail/` → **404**. |
+| **CR14** Enum `type_document` en `/files` | **OA:8791-8795** `INBOUND_EMAIL_RAW`, `XML`, `ZIP`. **ER:567**, **RBW:3143** añaden `ATTACHED_DOC`. | Aceptar los cuatro valores (**ER**); no descartar `ATTACHED_DOC` por schema OA. |
+| **CR15** «Rechazo» en AG/SK | **AG:79**, **SK:84** listan «Rechazo» junto a acuse/recibo/aceptación. **ER:83-89** y **OA:15569** solo `030`–`033`; reclamo = **`031`** (**ER:86**). | Usar código **`031`** (Reclamo); no buscar evento «Rechazo» en la API. |
+| **SR1** Simulación sandbox | **MV:282** SOAP de eventos simulado → `ACCEPTED` sin `X-Sandbox-Force-Status`. | Tests RADIAN sin cabecera magic en `/events/*` (documentación **MV**, no prueba en este repo). |
+| **SR2** Magic values por código | **MV** no define `ERROR_*` específicos RADIAN. | Confiar en mensajes `400` y `data` DIAN (documentación **MV**). |
+| **SR3** Scope reception-connector | **IA:596-598** tres rutas permitidas; resto `TOKEN_SCOPE_FORBIDDEN` (**CE:759**). | Conector: no asumir `POST /send` con ese scope (documentación **IA**). |
+| **SR4** Catálogo `type_document_id` 12 | **OV** (**2026-09-16**): `GET /document-type` en sandbox (sin auth) devolvió `id: 12`, `code: "96"`, `voucher_name: "Eventos (ApplicationResponse)"`, `cufe_algorithm: "CUDE-SHA384"`, `prefix: "ar"`, `electronic: 1`, `apply_notes: 0`, `invoice: 1`, `active: 1`. Coherente con **QK:335**. | Confirmar en runtime; usar `12` al crear numeración de eventos. |
+| **SR5** CUDE en eventos | **OV** (**2026-09-16**): tipo `96` con `CUDE-SHA384`; `prefix` catálogo `ar` es sugerido, distinto al prefijo DIAN de la resolución. **GL:121** CUDE = SHA-384. **ER:1062**, **ER:1094** usan `cude` en eventos. | Persistir algoritmo del identificador del evento; no asumir CUFE de factura. |
