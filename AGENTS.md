@@ -91,7 +91,7 @@ Revisar el diff final, no solo el resumen.
 
 ## Estructura
 
-- `frontend/` — interfaz (pendiente de portar; se conserva el diseño actual, incluido el pajarito).
+- `frontend/` — interfaz portada con el diseño original, incluido el pajarito.
   - `public/`, `src/`, `tests/`.
 - `backend/` — API en Rust (workspace de Cargo).
   - `crates/domain` (`coral-domain`): reglas de negocio puras.
