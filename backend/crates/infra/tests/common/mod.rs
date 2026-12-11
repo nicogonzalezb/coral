@@ -88,7 +88,15 @@ async fn asegurar_rol_app_y_permisos(admin_pool: &PgPool) {
     )
     .execute(&mut *tx)
     .await
-    .expect("grant tablas a coral_app");
+    .expect("grant tablas base a coral_app");
+    sqlx::query("GRANT SELECT, INSERT, UPDATE ON TABLE facturas TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant facturas a coral_app");
+    sqlx::query("GRANT SELECT, INSERT ON TABLE facturas_eventos TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant facturas_eventos a coral_app");
     tx.commit().await.expect("commit rol coral_app");
 }
 

@@ -1,0 +1,16 @@
+mod borrador;
+mod estado;
+mod totales;
+mod validacion;
+
+#[cfg(test)]
+mod tests;
+
+pub use borrador::{
+    Borrador, ClienteBorrador, FormaPago, ItemBorrador, MetodoPago, TipoOrganizacion,
+};
+pub use estado::EstadoFactura;
+pub use totales::{
+    calcular_totales_documento, redondear_a_centavos, totales_a_front, Totales, TotalesFront,
+};
+pub use validacion::{validar_borrador, BorradorValidado, ErrorCampo, ItemValidado};

@@ -12,7 +12,13 @@ pub enum DomainError {
     TipoSecretoInvalido(String),
     #[error("rol invalido: {0}")]
     RolInvalido(String),
+    #[error("estado de factura invalido: {0}")]
+    EstadoFacturaInvalido(String),
+    #[error("paginacion invalida")]
+    PaginacionInvalida,
 }
+
+pub mod facturas;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +33,10 @@ impl RolEmpresa {
             Self::Admin => "admin",
             Self::Facturador => "facturador",
         }
+    }
+
+    pub fn puede_escribir_facturas(&self) -> bool {
+        matches!(self, Self::Admin | Self::Facturador)
     }
 }
 
@@ -302,6 +312,8 @@ mod tests {
         );
         assert_eq!(RolEmpresa::Admin.as_str(), "admin");
         assert_eq!(RolEmpresa::Facturador.as_str(), "facturador");
+        assert!("solo_lectura".parse::<RolEmpresa>().is_err());
+        assert!(RolEmpresa::Admin.puede_escribir_facturas());
     }
 
     #[test]
