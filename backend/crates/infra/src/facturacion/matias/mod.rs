@@ -1,0 +1,22 @@
+mod cache_catalogo;
+mod catalogos;
+mod cliente;
+mod documentos;
+mod fabrica;
+mod historial;
+mod limite;
+mod payload;
+mod respuestas;
+mod token;
+mod transporte;
+
+pub use fabrica::FabricaProveedorMatias;
+
+#[cfg(any(test, feature = "pruebas"))]
+pub use cache_catalogo::CacheCatalogosMatias;
+#[cfg(any(test, feature = "pruebas"))]
+pub use cliente::ClienteMatias;
+#[cfg(any(test, feature = "pruebas"))]
+pub use limite::LimitadorMatias;
+#[cfg(any(test, feature = "pruebas"))]
+pub use token::TokenMatias;

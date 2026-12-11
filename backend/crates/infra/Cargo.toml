@@ -28,5 +28,5 @@ zeroize = "1"
 axum = "0.8"
 coral-infra = { path = ".", features = ["pruebas"] }
 futures-util = "0.3"
-tokio = { version = "1", features = ["net", "macros", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["net", "macros", "rt-multi-thread", "time", "test-util"] }
 tracing-subscriber = "0.3"
