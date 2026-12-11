@@ -1,48 +1,13 @@
-use std::str::FromStr;
+mod common;
 
-use coral_domain::{Ambiente, ContextoTenant, TipoSecreto};
-use coral_infra::db::{crear_pool, ejecutar_migraciones, iniciar_tx_tenant};
+use coral_domain::{Ambiente, ContextoTenant, RolEmpresa, TipoSecreto};
+use coral_infra::db::{crear_pool, iniciar_tx_tenant};
 use coral_infra::membresias::{PostgresRepositorioMembresias, RepositorioMembresias};
 use coral_infra::secretos::{AlmacenSecretosPostgres, CifradorSecretos};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Acquire, PgPool, Row};
 use uuid::Uuid;
 
 const ROL_APP: &str = "coral_app";
-const CLAVE_APP: &str = "coral_test_pass";
-
-async fn asegurar_rol_app_y_permisos(admin_pool: &PgPool) {
-    sqlx::query(
-        "DO $$
-        BEGIN
-            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'coral_app') THEN
-                CREATE ROLE coral_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD 'coral_test_pass';
-            ELSE
-                ALTER ROLE coral_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD 'coral_test_pass';
-            END IF;
-        END
-        $$;",
-    )
-    .execute(admin_pool)
-    .await
-    .expect("asegurar rol coral_app");
-
-    ejecutar_migraciones(admin_pool)
-        .await
-        .expect("ejecutar migraciones");
-
-    sqlx::query("GRANT USAGE ON SCHEMA public TO coral_app")
-        .execute(admin_pool)
-        .await
-        .expect("grant usage schema");
-
-    sqlx::query(
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE empresas, usuarios_empresa, secretos_empresa TO coral_app",
-    )
-    .execute(admin_pool)
-    .await
-    .expect("grant tablas a coral_app");
-}
 
 async fn verificar_privilegios_rol_app(admin_pool: &PgPool) {
     let fila_rol = sqlx::query("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1")
@@ -135,6 +100,57 @@ async fn insertar_empresa_y_membresia(
     tx.commit()
         .await
         .expect("commit insert empresa y membresia");
+}
+
+fn nit_aleatorio() -> String {
+    format!("{:09}", Uuid::new_v4().as_u128() % 1_000_000_000)
+}
+
+fn codigo_error_db(err: &sqlx::Error) -> Option<String> {
+    err.as_database_error()
+        .and_then(|db_err| db_err.code())
+        .map(|codigo| codigo.into_owned())
+}
+
+async fn verificar_rol_invalido_rechazado(app_pool: &PgPool, empresa_id: Uuid) {
+    let mut tx = iniciar_tx_tenant(app_pool, ContextoTenant::solo_empresa(empresa_id))
+        .await
+        .expect("iniciar tx para probar rol invalido");
+
+    let err = sqlx::query(
+        "INSERT INTO usuarios_empresa (empresa_id, usuario_id, rol)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(empresa_id)
+    .bind(Uuid::new_v4())
+    .bind("operador")
+    .execute(&mut *tx)
+    .await
+    .expect_err("rol operador debe ser rechazado");
+    assert_eq!(codigo_error_db(&err).as_deref(), Some("23514"));
+    tx.rollback().await.expect("rollback tras rol invalido");
+}
+
+async fn verificar_nit_duplicado_rechazado(app_pool: &PgPool, nit_existente: &str) {
+    let empresa_duplicada = Uuid::new_v4();
+    let mut tx = iniciar_tx_tenant(app_pool, ContextoTenant::solo_empresa(empresa_duplicada))
+        .await
+        .expect("iniciar tx para probar nit duplicado");
+
+    let err = sqlx::query(
+        "INSERT INTO empresas (id, nit, dv, razon_social, ambiente)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(empresa_duplicada)
+    .bind(nit_existente)
+    .bind("7")
+    .bind("Empresa Duplicada SAS")
+    .bind(Ambiente::Habilitacion.como_db())
+    .execute(&mut *tx)
+    .await
+    .expect_err("nit duplicado debe ser rechazado");
+    assert_eq!(codigo_error_db(&err).as_deref(), Some("23505"));
+    tx.rollback().await.expect("rollback tras nit duplicado");
 }
 
 async fn verificar_visibilidad_solo_empresa(
@@ -250,44 +266,27 @@ async fn verificar_cero_filas_sin_contexto(app_pool: &PgPool, empresa_a: Uuid) {
 
 #[tokio::test]
 async fn rls_postgres_aisla_tenants_y_falla_cerrado() {
-    let Ok(database_url) = std::env::var("CORAL_TEST_DATABASE_URL") else {
-        eprintln!(
-            "SKIP: CORAL_TEST_DATABASE_URL no esta definida; omitiendo prueba de RLS en PostgreSQL"
-        );
+    let Some(database_url) = common::url_base_de_pruebas() else {
         return;
     };
-    if database_url.trim().is_empty() {
-        eprintln!(
-            "SKIP: CORAL_TEST_DATABASE_URL no esta definida; omitiendo prueba de RLS en PostgreSQL"
-        );
-        return;
-    }
 
     let admin_pool = crear_pool(&database_url)
         .await
         .expect("conectar pool admin");
-    asegurar_rol_app_y_permisos(&admin_pool).await;
+    let app_pool = common::preparar_pool_app(&admin_pool, &database_url).await;
     verificar_privilegios_rol_app(&admin_pool).await;
-
-    let app_options = PgConnectOptions::from_str(&database_url)
-        .expect("parsear CORAL_TEST_DATABASE_URL")
-        .username(ROL_APP)
-        .password(CLAVE_APP);
-    let app_pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect_with(app_options)
-        .await
-        .expect("conectar app_pool como coral_app");
 
     let empresa_a = Uuid::new_v4();
     let empresa_b = Uuid::new_v4();
     let usuario_a = Uuid::new_v4();
     let usuario_b = Uuid::new_v4();
+    let nit_a = nit_aleatorio();
+    let nit_b = nit_aleatorio();
 
     insertar_empresa_y_membresia(
         &app_pool,
         empresa_a,
-        "900111222",
+        &nit_a,
         "Empresa Alfa SAS",
         Ambiente::Habilitacion,
         usuario_a,
@@ -298,13 +297,16 @@ async fn rls_postgres_aisla_tenants_y_falla_cerrado() {
     insertar_empresa_y_membresia(
         &app_pool,
         empresa_b,
-        "900333444",
+        &nit_b,
         "Empresa Beta SAS",
         Ambiente::Produccion,
         usuario_b,
-        "operador",
+        "facturador",
     )
     .await;
+
+    verificar_rol_invalido_rechazado(&app_pool, empresa_a).await;
+    verificar_nit_duplicado_rechazado(&app_pool, &nit_a).await;
 
     {
         let mut tx = iniciar_tx_tenant(&app_pool, ContextoTenant::solo_empresa(empresa_a))
@@ -436,7 +438,7 @@ async fn rls_postgres_aisla_tenants_y_falla_cerrado() {
     assert_eq!(mem_a.len(), 1);
     assert_eq!(mem_a[0].empresa.id, empresa_a);
     assert_eq!(mem_a[0].empresa.ambiente, Ambiente::Habilitacion);
-    assert_eq!(mem_a[0].rol, "admin");
+    assert_eq!(mem_a[0].rol, RolEmpresa::Admin);
 
     let mem_b = repo_membresias
         .listar_por_usuario(usuario_b)
@@ -445,7 +447,7 @@ async fn rls_postgres_aisla_tenants_y_falla_cerrado() {
     assert_eq!(mem_b.len(), 1);
     assert_eq!(mem_b[0].empresa.id, empresa_b);
     assert_eq!(mem_b[0].empresa.ambiente, Ambiente::Produccion);
-    assert_eq!(mem_b[0].rol, "operador");
+    assert_eq!(mem_b[0].rol, RolEmpresa::Facturador);
 
     let mem_desconocido = repo_membresias
         .listar_por_usuario(Uuid::new_v4())

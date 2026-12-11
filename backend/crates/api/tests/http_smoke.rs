@@ -8,7 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use coral_api::app::{construir_router, AppState};
 use coral_api::auth::{AuthError, ProveedorJwks, VerificadorJwt};
-use coral_domain::{Ambiente, Empresa, MembresiaEmpresa};
+use coral_domain::{Ambiente, Empresa, MembresiaEmpresa, RolEmpresa};
 use coral_infra::error::InfraError;
 use coral_infra::membresias::RepositorioMembresias;
 use jsonwebtoken::jwk::JwkSet;
@@ -125,7 +125,7 @@ async fn smoke_http_real_verifica_health_me_jwt_y_cors() {
             razon_social: "Coral Smoke SAS".to_owned(),
             ambiente: Ambiente::Habilitacion,
         },
-        rol: "admin".to_owned(),
+        rol: RolEmpresa::Admin,
     };
 
     let datos = HashMap::from([(usuario_id, vec![membresia])]);

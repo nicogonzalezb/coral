@@ -58,6 +58,7 @@ impl RepositorioMembresias for PostgresRepositorioMembresias {
         let mut membresias = Vec::with_capacity(filas.len());
         for fila in filas {
             let ambiente_db: String = fila.try_get("ambiente")?;
+            let rol_db: String = fila.try_get("rol")?;
             let empresa = Empresa {
                 id: fila.try_get("id")?,
                 nit: fila.try_get("nit")?,
@@ -65,7 +66,7 @@ impl RepositorioMembresias for PostgresRepositorioMembresias {
                 razon_social: fila.try_get("razon_social")?,
                 ambiente: Ambiente::desde_db(&ambiente_db)?,
             };
-            let rol: String = fila.try_get("rol")?;
+            let rol = rol_db.parse()?;
             membresias.push(MembresiaEmpresa { empresa, rol });
         }
 

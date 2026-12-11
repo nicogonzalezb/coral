@@ -1,3 +1,5 @@
+use std::str::FromStr;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -8,6 +10,36 @@ pub enum DomainError {
     AmbienteInvalido(String),
     #[error("tipo de secreto invalido: {0}")]
     TipoSecretoInvalido(String),
+    #[error("rol invalido: {0}")]
+    RolInvalido(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RolEmpresa {
+    Admin,
+    Facturador,
+}
+
+impl RolEmpresa {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Facturador => "facturador",
+        }
+    }
+}
+
+impl FromStr for RolEmpresa {
+    type Err = DomainError;
+
+    fn from_str(valor: &str) -> Result<Self, Self::Err> {
+        match valor {
+            "admin" => Ok(Self::Admin),
+            "facturador" => Ok(Self::Facturador),
+            _ => Err(DomainError::RolInvalido(valor.to_owned())),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +81,10 @@ pub enum TipoSecreto {
     CertificadoP12,
     #[serde(rename = "clave_p12")]
     ClaveP12,
+    #[serde(rename = "clave_tecnica")]
+    ClaveTecnica,
+    #[serde(rename = "maticerts_token")]
+    MaticertsToken,
 }
 
 impl TipoSecreto {
@@ -57,6 +93,8 @@ impl TipoSecreto {
             "matias_token" => Ok(Self::MatiasToken),
             "certificado_p12" => Ok(Self::CertificadoP12),
             "clave_p12" => Ok(Self::ClaveP12),
+            "clave_tecnica" => Ok(Self::ClaveTecnica),
+            "maticerts_token" => Ok(Self::MaticertsToken),
             _ => Err(DomainError::TipoSecretoInvalido(valor.to_owned())),
         }
     }
@@ -66,6 +104,8 @@ impl TipoSecreto {
             Self::MatiasToken => "matias_token",
             Self::CertificadoP12 => "certificado_p12",
             Self::ClaveP12 => "clave_p12",
+            Self::ClaveTecnica => "clave_tecnica",
+            Self::MaticertsToken => "maticerts_token",
         }
     }
 }
@@ -82,7 +122,7 @@ pub struct Empresa {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MembresiaEmpresa {
     pub empresa: Empresa,
-    pub rol: String,
+    pub rol: RolEmpresa,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,10 +222,10 @@ mod tests {
         }
     }
 
-    fn membresia_de_prueba(id: Uuid, rol: &str) -> MembresiaEmpresa {
+    fn membresia_de_prueba(id: Uuid, rol: RolEmpresa) -> MembresiaEmpresa {
         MembresiaEmpresa {
             empresa: empresa_de_prueba(id),
-            rol: rol.to_owned(),
+            rol,
         }
     }
 
@@ -232,6 +272,39 @@ mod tests {
     }
 
     #[test]
+    fn tipo_secreto_nuevos_valores_convierten_desde_y_hacia_str() {
+        assert_eq!(
+            TipoSecreto::desde_str("clave_tecnica"),
+            Ok(TipoSecreto::ClaveTecnica)
+        );
+        assert_eq!(
+            TipoSecreto::desde_str("maticerts_token"),
+            Ok(TipoSecreto::MaticertsToken)
+        );
+        assert_eq!(TipoSecreto::ClaveTecnica.como_str(), "clave_tecnica");
+        assert_eq!(TipoSecreto::MaticertsToken.como_str(), "maticerts_token");
+
+        for tipo in [TipoSecreto::ClaveTecnica, TipoSecreto::MaticertsToken] {
+            assert_eq!(TipoSecreto::desde_str(tipo.como_str()), Ok(tipo));
+        }
+    }
+
+    #[test]
+    fn rol_empresa_convierte_desde_y_hacia_str() {
+        assert_eq!("admin".parse::<RolEmpresa>(), Ok(RolEmpresa::Admin));
+        assert_eq!(
+            "facturador".parse::<RolEmpresa>(),
+            Ok(RolEmpresa::Facturador)
+        );
+        assert_eq!(
+            "operador".parse::<RolEmpresa>(),
+            Err(DomainError::RolInvalido("operador".to_owned()))
+        );
+        assert_eq!(RolEmpresa::Admin.as_str(), "admin");
+        assert_eq!(RolEmpresa::Facturador.as_str(), "facturador");
+    }
+
+    #[test]
     fn contexto_tenant_construye_y_expone_ids() {
         let empresa_id = Uuid::new_v4();
         let usuario_id = Uuid::new_v4();
@@ -271,12 +344,12 @@ mod tests {
             Err(ErrorEmpresaActiva::SinEmpresas)
         );
 
-        let una = [membresia_de_prueba(id_uno, "admin")];
+        let una = [membresia_de_prueba(id_uno, RolEmpresa::Admin)];
         assert_eq!(resolver_empresa_unica(&una), Ok(id_uno));
 
         let varias = [
-            membresia_de_prueba(id_uno, "admin"),
-            membresia_de_prueba(id_dos, "operador"),
+            membresia_de_prueba(id_uno, RolEmpresa::Admin),
+            membresia_de_prueba(id_dos, RolEmpresa::Facturador),
         ];
         assert_eq!(
             resolver_empresa_unica(&varias),

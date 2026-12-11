@@ -62,7 +62,7 @@ impl From<MembresiaEmpresa> for EmpresaRespuesta {
             dv: membresia.empresa.dv,
             legal_name: membresia.empresa.razon_social,
             environment: membresia.empresa.ambiente.como_api(),
-            role: membresia.rol,
+            role: membresia.rol.as_str().to_owned(),
             can_issue: estado_emision.puede_emitir,
             issue_block_reason: estado_emision.motivo_bloqueo,
             can_view_provider_history: estado_emision.puede_ver_historial_proveedor,
@@ -223,7 +223,7 @@ mod tests {
     use axum::body::to_bytes;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
-    use coral_domain::{Ambiente, Empresa, MembresiaEmpresa};
+    use coral_domain::{Ambiente, Empresa, MembresiaEmpresa, RolEmpresa};
     use coral_infra::error::{InfraError, SecretoError};
     use jsonwebtoken::jwk::JwkSet;
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
@@ -367,7 +367,7 @@ mod tests {
                 razon_social: razon_social.to_owned(),
                 ambiente,
             },
-            rol: "admin".to_owned(),
+            rol: RolEmpresa::Admin,
         }
     }
 
