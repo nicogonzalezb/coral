@@ -24,4 +24,6 @@ pub enum InfraError {
     Dominio(#[from] coral_domain::DomainError),
     #[error("error de secretos: {0}")]
     Secreto(#[from] SecretoError),
+    #[error("payload de factura invalido")]
+    PayloadInvalido,
 }

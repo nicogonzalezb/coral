@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use coral_domain::{Ambiente, ContextoTenant, Empresa, MembresiaEmpresa};
+use coral_domain::{Ambiente, ContextoTenant, Empresa, MembresiaEmpresa, RolEmpresa};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -12,6 +12,12 @@ pub trait RepositorioMembresias: Send + Sync {
         &self,
         usuario_id: Uuid,
     ) -> Result<Vec<MembresiaEmpresa>, InfraError>;
+
+    async fn rol_en_empresa(
+        &self,
+        usuario_id: Uuid,
+        empresa_id: Uuid,
+    ) -> Result<Option<RolEmpresa>, InfraError>;
 }
 
 #[derive(Clone)]
@@ -77,5 +83,44 @@ impl RepositorioMembresias for PostgresRepositorioMembresias {
         );
 
         Ok(membresias)
+    }
+
+    async fn rol_en_empresa(
+        &self,
+        usuario_id: Uuid,
+        empresa_id: Uuid,
+    ) -> Result<Option<RolEmpresa>, InfraError> {
+        let contexto = ContextoTenant::empresa_y_usuario(empresa_id, usuario_id);
+        let mut tx = iniciar_tx_tenant(&self.pool, contexto).await?;
+        let fila = sqlx::query(
+            "SELECT rol FROM usuarios_empresa WHERE empresa_id = $1 AND usuario_id = $2",
+        )
+        .bind(empresa_id)
+        .bind(usuario_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            tracing::error!(
+                operacion = "rol_en_empresa",
+                usuario_id = %usuario_id,
+                empresa_id = %empresa_id,
+                error = %err,
+                "error al consultar rol en empresa"
+            );
+            InfraError::from(err)
+        })?;
+        tx.commit().await?;
+        let rol = match fila {
+            None => None,
+            Some(fila) => Some(fila.try_get::<String, _>("rol")?.parse()?),
+        };
+        tracing::info!(
+            operacion = "rol_en_empresa",
+            usuario_id = %usuario_id,
+            empresa_id = %empresa_id,
+            tiene_rol = rol.is_some(),
+            "rol en empresa consultado"
+        );
+        Ok(rol)
     }
 }

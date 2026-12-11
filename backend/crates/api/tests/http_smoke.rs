@@ -48,6 +48,20 @@ impl RepositorioMembresias for RepositorioMembresiasFalso {
     ) -> Result<Vec<MembresiaEmpresa>, InfraError> {
         Ok(self.datos.get(&usuario_id).cloned().unwrap_or_default())
     }
+
+    async fn rol_en_empresa(
+        &self,
+        usuario_id: Uuid,
+        empresa_id: Uuid,
+    ) -> Result<Option<coral_domain::RolEmpresa>, InfraError> {
+        let rol = self.datos.get(&usuario_id).and_then(|membresias| {
+            membresias
+                .iter()
+                .find(|m| m.empresa.id == empresa_id)
+                .map(|m| m.rol)
+        });
+        Ok(rol)
+    }
 }
 
 #[derive(Serialize)]

@@ -283,6 +283,23 @@ mod tests {
             }
             Ok(self.datos.get(&usuario_id).cloned().unwrap_or_default())
         }
+
+        async fn rol_en_empresa(
+            &self,
+            usuario_id: Uuid,
+            empresa_id: Uuid,
+        ) -> Result<Option<coral_domain::RolEmpresa>, InfraError> {
+            if self.fallar {
+                return Err(InfraError::Secreto(SecretoError::ClaveFaltante));
+            }
+            let rol = self.datos.get(&usuario_id).and_then(|membresias| {
+                membresias
+                    .iter()
+                    .find(|m| m.empresa.id == empresa_id)
+                    .map(|m| m.rol)
+            });
+            Ok(rol)
+        }
     }
 
     #[derive(Serialize)]
