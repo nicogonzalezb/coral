@@ -318,7 +318,11 @@ async fn rls_postgres_aisla_tenants_y_falla_cerrado() {
                 .execute(&mut *tx)
                 .await
                 .expect_err("reasignar el usuario de una membresia debe fallar");
-        assert!(err_reasignacion.as_database_error().is_some());
+        let codigo = err_reasignacion
+            .as_database_error()
+            .and_then(|err| err.code())
+            .map(|codigo| codigo.into_owned());
+        assert_eq!(codigo.as_deref(), Some("23514"));
         tx.rollback().await.expect("rollback tras reasignacion");
     }
 
