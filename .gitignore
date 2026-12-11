@@ -4,11 +4,13 @@ target/
 # Node / frontend
 node_modules/
 dist/
+*.tsbuildinfo
 
 # Secretos y entorno local
 .env
 .env.*
 !.env.example
+!.env.production.example
 *.pem
 *.key
 secrets/

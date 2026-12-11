@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 444 128" role="img" aria-labelledby="title desc">
+  <title id="title">CORAL</title>
+  <desc id="desc">Logo de Coral: silueta negra de un pájaro con una franja amarilla en el ala y nombre en letras condensadas.</desc>
+  <path fill="#171C20" fill-rule="evenodd" d="M9 103c14-9 25-23 33-42 11-24 28-36 46-35 13 0 22 10 24 25l14 9-14 9c-4 19-16 33-35 38-18 5-35-2-48-16-7 6-13 10-20 12ZM86 47a4 4 0 1 0 8 0 4 4 0 1 0-8 0ZM44 65h33l-8 7H40l4-7Zm-6 13h29l-8 7H34l4-7Zm-7 13h27l-8 7H26l5-7Z"/>
+  <path fill="#F4C430" d="M44 65h33l-8 7H40l4-7Z"/>
+  <text x="146" y="94" fill="#171C20" font-family="Avenir Next Condensed, Arial Narrow, sans-serif" font-size="69" font-weight="800" letter-spacing="2.5">CORAL</text>
+</svg>
