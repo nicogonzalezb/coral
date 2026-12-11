@@ -70,6 +70,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+El feature `pruebas` de `coral-infra` (no activo por defecto) expone constructores de MATICERTS apuntados a un mock local y timeout configurable; solo lo usan las pruebas y no debe activarse en producción.
+
 Para ejecutar también la prueba de integración de RLS contra una base de datos PostgreSQL real:
 
 ```bash
@@ -77,3 +79,30 @@ CORAL_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55432/coral_test cargo tes
 ```
 
 Sin `CORAL_TEST_DATABASE_URL`, la prueba de RLS imprime `SKIP` y no verifica nada: antes de integrar cambios de datos o aislamiento, correrla contra PostgreSQL real.
+
+Para que CI no pase en verde omitiendo las pruebas de base de datos, definir `CORAL_REQUIRE_DB_TESTS=1`: si además falta `CORAL_TEST_DATABASE_URL`, las pruebas de PostgreSQL fallan con pánico en lugar de omitirse.
+
+```bash
+CORAL_REQUIRE_DB_TESTS=1 CORAL_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55432/coral_test cargo test
+```
+
+Si la base local `coral_test` es anterior a `0002_decisiones_dueno.sql`, puede tener filas que violan sus restricciones (rol `operador` o NIT duplicado) y la migración fallará con `23514` o `23505`. Recrear la base de pruebas antes de volver a correr las pruebas (ajustar host y puerto si el entorno local es distinto):
+
+```bash
+psql -h /tmp -p 55432 -U postgres -c "drop database coral_test" -c "create database coral_test"
+```
+
+## Integración continua
+
+Dos workflows en `.github/workflows/` corren en cada `push` y `pull_request` sobre `ubuntu-latest`:
+
+- `backend.yml` — levanta PostgreSQL 17 como servicio (`coral_test`, autenticación `trust`), instala Rust 1.85.1 con `rustfmt` y `clippy`, y ejecuta `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test` desde `backend/` con `CORAL_REQUIRE_DB_TESTS=1` y `CORAL_TEST_DATABASE_URL` apuntando al servicio.
+- `frontend.yml` — usa Node 20 con caché de npm (`frontend/package-lock.json`), y ejecuta `npm ci`, `npm run build`, la instalación de Chromium de Playwright y `npm test` desde `frontend/`.
+
+## Datos de empresa y secretos
+
+`empresa.example.toml` documenta los datos declarativos de la empresa (resolución, régimen, contacto, logo y cuenta del proveedor). Solo lleva valores ficticios y no lo lee el servidor: la carga inicial es responsabilidad de quien instala coral.
+
+La clave técnica de la DIAN y el token del proveedor de facturación son secretos: se guardan cifrados en `secretos_empresa` con los tipos `clave_tecnica` y `maticerts_token`, nunca en el TOML ni en columnas de `empresas`.
+
+La migración `0002_decisiones_dueno.sql` restringe los roles a `admin` y `facturador`, hace único el NIT por instalación y añade las columnas de resolución, contacto y cuenta del proveedor (todas nulables).
