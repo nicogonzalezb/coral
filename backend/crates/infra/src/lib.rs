@@ -1,3 +1,4 @@
-//! Persistencia (PostgreSQL) e integraciones externas vía adaptadores.
-//!
-//! Depende de `coral-domain`; el dominio no conoce este crate.
+pub mod db;
+pub mod error;
+pub mod membresias;
+pub mod secretos;
