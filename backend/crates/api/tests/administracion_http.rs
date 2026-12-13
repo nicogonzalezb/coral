@@ -3,6 +3,7 @@
 mod support;
 
 use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
 use coral_api::administracion::Administracion;
 use coral_domain::{ContextoTenant, TipoSecreto};
 use coral_infra::administracion::RepositorioAdministracion;
@@ -14,6 +15,7 @@ use jsonwebtoken::EncodingKey;
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use support::{
     ahora_unix, borrador_ejemplo, crear_verificador_y_clave, firmar_token, servir,
     url_base_de_pruebas, FabricaProveedorFalsa,
@@ -753,5 +755,242 @@ async fn cambiar_de_ambiente_invalida_una_emision_que_ya_leyo_el_borrador() {
         .expect("reserva");
     assert!(matches!(reserva, ResultadoReserva::Desactualizada));
     drop(facturas);
+    instalacion.bases.eliminar().await;
+}
+
+impl Instalacion {
+    async fn con_token_y_borrador(&self) -> (String, Uuid, Uuid) {
+        let empresa_ruta = self.crear_empresa().await;
+        let (estado, cuerpo) = self
+            .pedir(
+                self.inicial,
+                Method::PUT,
+                &format!("{empresa_ruta}/matias-token"),
+                Some(json!({ "token": "ficticio-uno", "environment": "sandbox" })),
+            )
+            .await;
+        assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+        let empresa_id = empresa_ruta
+            .rsplit('/')
+            .next()
+            .expect("id")
+            .parse()
+            .expect("uuid");
+        let factura_id = self.crear_borrador(&empresa_ruta).await;
+        (empresa_ruta, empresa_id, factura_id)
+    }
+
+    async fn crear_borrador(&self, empresa_ruta: &str) -> Uuid {
+        let (estado, factura) = self
+            .pedir(
+                self.inicial,
+                Method::POST,
+                &format!("{empresa_ruta}/invoices"),
+                Some(borrador_ejemplo("1", "100", "19")),
+            )
+            .await;
+        assert_eq!(estado, StatusCode::CREATED);
+        factura["id"].as_str().expect("id").parse().expect("uuid")
+    }
+
+    async fn borrar_token(&self, empresa_ruta: &str) -> (StatusCode, Value) {
+        let ruta = format!("{empresa_ruta}/matias-token");
+        self.pedir(self.inicial, Method::DELETE, &ruta, None).await
+    }
+
+    async fn marcar_estado(&self, factura_id: Uuid, estado: &str) {
+        sqlx::query("UPDATE facturas SET estado = $2 WHERE id = $1")
+            .bind(factura_id)
+            .bind(estado)
+            .execute(&self.bases.admin)
+            .await
+            .expect("cambiar estado");
+    }
+
+    async fn reservar(
+        &self,
+        empresa_id: Uuid,
+        factura_id: Uuid,
+        leida_en: DateTime<Utc>,
+    ) -> ResultadoReserva {
+        RepositorioFacturasPostgres::nuevo(self.bases.app.clone())
+            .reservar_emision(
+                empresa_id,
+                self.inicial,
+                factura_id,
+                &factura_id.to_string(),
+                leida_en,
+            )
+            .await
+            .expect("reserva")
+    }
+
+    async fn leida_en(&self, factura_id: Uuid) -> DateTime<Utc> {
+        sqlx::query_scalar("SELECT updated_at FROM facturas WHERE id = $1")
+            .bind(factura_id)
+            .fetch_one(&self.bases.admin)
+            .await
+            .expect("updated_at")
+    }
+
+    async fn tokens_guardados(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM secretos_empresa")
+            .fetch_one(&self.bases.admin)
+            .await
+            .expect("secretos")
+    }
+}
+
+#[tokio::test]
+async fn no_se_borra_el_token_con_facturas_en_envio_o_por_confirmar() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let registros = capturar_logs();
+    let (empresa_ruta, _, factura_id) = instalacion.con_token_y_borrador().await;
+
+    for estado_factura in ["submitting", "unknown"] {
+        instalacion.marcar_estado(factura_id, estado_factura).await;
+        let (estado, cuerpo) = instalacion.borrar_token(&empresa_ruta).await;
+        assert_eq!(estado, StatusCode::CONFLICT, "{estado_factura}");
+        assert_eq!(cuerpo["code"], "invoices_in_flight");
+        assert!(cuerpo["detail"]
+            .as_str()
+            .expect("detalle")
+            .contains("Concíli"));
+        assert_eq!(instalacion.tokens_guardados().await, 1);
+    }
+
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::PUT,
+            &format!("{empresa_ruta}/matias-token"),
+            Some(json!({ "token": "ficticio-dos", "environment": "sandbox" })),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+
+    instalacion.marcar_estado(factura_id, "rejected").await;
+    let (estado, cuerpo) = instalacion.borrar_token(&empresa_ruta).await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(instalacion.tokens_guardados().await, 0);
+
+    let acciones = instalacion.acciones_auditadas().await;
+    let bloqueadas = acciones
+        .iter()
+        .filter(|a| *a == "token.eliminacion_bloqueada")
+        .count();
+    assert_eq!(bloqueadas, 2);
+    let en_curso: String = sqlx::query_scalar(
+        "SELECT detalle->>'invoices_in_flight' FROM auditoria
+         WHERE accion = 'token.eliminacion_bloqueada' LIMIT 1",
+    )
+    .fetch_one(&instalacion.bases.admin)
+    .await
+    .expect("detalle");
+    assert_eq!(en_curso, "1");
+    assert!(!registros.texto().contains("ficticio"));
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn borrar_o_reemplazar_el_token_invalida_una_emision_en_preparacion() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let (empresa_ruta, empresa_id, factura_id) = instalacion.con_token_y_borrador().await;
+
+    let leida_en = instalacion.leida_en(factura_id).await;
+    let (estado, _) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::PUT,
+            &format!("{empresa_ruta}/matias-token"),
+            Some(json!({ "token": "ficticio-dos", "environment": "sandbox" })),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+    let reserva = instalacion.reservar(empresa_id, factura_id, leida_en).await;
+    assert!(matches!(reserva, ResultadoReserva::Desactualizada));
+
+    let leida_en = instalacion.leida_en(factura_id).await;
+    let (estado, _) = instalacion.borrar_token(&empresa_ruta).await;
+    assert_eq!(estado, StatusCode::OK);
+    let reserva = instalacion.reservar(empresa_id, factura_id, leida_en).await;
+    assert!(matches!(reserva, ResultadoReserva::Desactualizada));
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn el_borrado_espera_a_la_reserva_en_curso_y_la_respeta() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let (empresa_ruta, empresa_id, factura_id) = instalacion.con_token_y_borrador().await;
+    let leida_en = instalacion.leida_en(factura_id).await;
+
+    let mut candado = instalacion.bases.admin.begin().await.expect("tx");
+    sqlx::query("SELECT id FROM facturas WHERE id = $1 FOR UPDATE")
+        .bind(factura_id)
+        .execute(&mut *candado)
+        .await
+        .expect("bloquear fila");
+
+    let reserva = instalacion.reservar(empresa_id, factura_id, leida_en);
+    let borrado = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        instalacion.borrar_token(&empresa_ruta).await
+    };
+    let liberar = async {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        candado.commit().await.expect("liberar fila");
+    };
+    let (reserva, (estado, cuerpo), ()) = tokio::join!(reserva, borrado, liberar);
+
+    assert!(matches!(reserva, ResultadoReserva::Reservada(_)));
+    assert_eq!(estado, StatusCode::CONFLICT, "{cuerpo}");
+    assert_eq!(cuerpo["code"], "invoices_in_flight");
+    assert_eq!(instalacion.tokens_guardados().await, 1);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn reservar_y_borrar_a_la_vez_nunca_deja_una_factura_en_envio_sin_token() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let (empresa_ruta, empresa_id, _) = instalacion.con_token_y_borrador().await;
+    for intento in 0..12 {
+        let (estado, cuerpo) = instalacion
+            .pedir(
+                instalacion.inicial,
+                Method::PUT,
+                &format!("{empresa_ruta}/matias-token"),
+                Some(json!({ "token": "ficticio-uno", "environment": "sandbox" })),
+            )
+            .await;
+        assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+        let factura_id = instalacion.crear_borrador(&empresa_ruta).await;
+        let leida_en = instalacion.leida_en(factura_id).await;
+        let reserva = instalacion.reservar(empresa_id, factura_id, leida_en);
+        let borrado = async {
+            tokio::time::sleep(Duration::from_micros(intento * 700)).await;
+            instalacion.borrar_token(&empresa_ruta).await
+        };
+        let (reserva, (estado, cuerpo)) = tokio::join!(reserva, borrado);
+        match reserva {
+            ResultadoReserva::Reservada(_) => {
+                assert_eq!(estado, StatusCode::CONFLICT, "{cuerpo}");
+                assert_eq!(instalacion.tokens_guardados().await, 1);
+                instalacion.marcar_estado(factura_id, "rejected").await;
+            }
+            ResultadoReserva::Desactualizada => {
+                assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+                assert_eq!(instalacion.tokens_guardados().await, 0);
+            }
+            otro => panic!("reserva inesperada: {otro:?}"),
+        }
+    }
     instalacion.bases.eliminar().await;
 }

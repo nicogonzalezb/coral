@@ -6,7 +6,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::db::iniciar_tx_tenant;
+use crate::db::{compartir_bloqueo_de_emision, iniciar_tx_tenant};
 use crate::error::InfraError;
 
 const COLS_FACTURA: &str =
@@ -559,6 +559,9 @@ async fn reemplazar_borrador_tx(
     payload: Value,
     totales: &Totales,
 ) -> Result<ResultadoEdicion, InfraError> {
+    compartir_bloqueo_de_emision(tx, empresa_id)
+        .await
+        .map_err(log_db("bloqueo_emision", empresa_id, Some(factura_id)))?;
     let actual = match bloquear_factura(tx, empresa_id, factura_id).await? {
         None => return Ok(ResultadoEdicion::NoEncontrada),
         Some(f) => f,
@@ -639,6 +642,9 @@ async fn reservar_emision_tx(
     clave: &str,
     updated_at_esperado: DateTime<Utc>,
 ) -> Result<ResultadoReserva, InfraError> {
+    compartir_bloqueo_de_emision(tx, empresa_id)
+        .await
+        .map_err(log_db("bloqueo_emision", empresa_id, Some(factura_id)))?;
     let actual = match bloquear_factura(tx, empresa_id, factura_id).await? {
         None => return Ok(ResultadoReserva::NoEncontrada),
         Some(f) => f,

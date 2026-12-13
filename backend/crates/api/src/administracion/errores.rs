@@ -21,6 +21,7 @@ pub enum CodigoError {
     EnvironmentLocked,
     UserAlreadyMember,
     LastActiveAdmin,
+    InvoicesInFlight,
     TokenMustBeRemoved,
     TokenEnvironmentMismatch,
     InternalError,
@@ -55,6 +56,7 @@ impl From<ErrorAdministracion> for ErrorAdmin {
             ErrorAdministracion::AmbienteBloqueado => CodigoError::EnvironmentLocked,
             ErrorAdministracion::UsuarioYaExiste => CodigoError::UserAlreadyMember,
             ErrorAdministracion::UltimoAdmin => CodigoError::LastActiveAdmin,
+            ErrorAdministracion::FacturasEnCurso => CodigoError::InvoicesInFlight,
             ErrorAdministracion::TokenPresente => CodigoError::TokenMustBeRemoved,
             ErrorAdministracion::AmbienteTokenDistinto => CodigoError::TokenEnvironmentMismatch,
             ErrorAdministracion::Infra(error) => {
@@ -101,6 +103,10 @@ impl CodigoError {
             Self::LastActiveAdmin => (
                 StatusCode::CONFLICT,
                 "La empresa necesita al menos un administrador activo.",
+            ),
+            Self::InvoicesInFlight => (
+                StatusCode::CONFLICT,
+                "Hay facturas en envío o con resultado por confirmar. Concílialas antes de eliminar el token.",
             ),
             Self::TokenMustBeRemoved => (
                 StatusCode::CONFLICT,

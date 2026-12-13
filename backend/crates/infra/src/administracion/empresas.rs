@@ -11,6 +11,7 @@ use crate::db::iniciar_tx_tenant;
 use crate::error::InfraError;
 
 use super::auditoria::{registrar, AccionAuditada, Registro, TipoActor};
+use super::emisiones::invalidar_emisiones_en_preparacion;
 use super::token::leer_estado_token;
 use super::{ErrorAdministracion, RepositorioAdministracion};
 
@@ -139,19 +140,6 @@ async fn exigir_identidad_editable(
         (true, true) => Err(ErrorAdministracion::NitBloqueado),
         (true, false) => Err(ErrorAdministracion::AmbienteBloqueado),
     }
-}
-
-async fn invalidar_emisiones_en_preparacion(
-    tx: &mut Transaction<'_, Postgres>,
-    empresa_id: Uuid,
-) -> Result<(), ErrorAdministracion> {
-    sqlx::query(
-        "UPDATE facturas SET updated_at = now() WHERE empresa_id = $1 AND estado = 'draft'",
-    )
-    .bind(empresa_id)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
 }
 
 async fn insertar_empresa(

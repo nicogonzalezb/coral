@@ -1,4 +1,5 @@
 mod auditoria;
+mod emisiones;
 mod empresas;
 mod plataforma;
 mod token;
@@ -9,7 +10,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::db::iniciar_tx_tenant;
+use crate::db::{bloquear_emisiones_de_empresa, iniciar_tx_tenant};
 use crate::error::InfraError;
 use crate::secretos::AlmacenSecretosPostgres;
 
@@ -33,6 +34,8 @@ pub enum ErrorAdministracion {
     UsuarioYaExiste,
     #[error("la empresa necesita al menos un administrador activo")]
     UltimoAdmin,
+    #[error("hay facturas en envio o por confirmar")]
+    FacturasEnCurso,
     #[error("hay que eliminar el token antes de cambiar el ambiente")]
     TokenPresente,
     #[error("el ambiente del token no coincide con el de la empresa")]
@@ -87,6 +90,7 @@ impl RepositorioAdministracion {
         actor_id: Uuid,
     ) -> Result<Transaction<'_, Postgres>, ErrorAdministracion> {
         let mut tx = self.iniciar_como_admin(empresa_id, actor_id).await?;
+        bloquear_emisiones_de_empresa(&mut tx, empresa_id).await?;
         sqlx::query("SELECT id FROM empresas WHERE id = $1 FOR UPDATE")
             .bind(empresa_id)
             .execute(&mut *tx)

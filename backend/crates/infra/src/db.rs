@@ -3,6 +3,7 @@ use std::time::Duration;
 use coral_domain::ContextoTenant;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
 
 use crate::error::InfraError;
 
@@ -77,4 +78,26 @@ pub async fn iniciar_tx_tenant(
     );
 
     Ok(tx)
+}
+
+pub(crate) async fn bloquear_emisiones_de_empresa(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+        .bind(empresa_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn compartir_bloqueo_de_emision(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1::text, 0))")
+        .bind(empresa_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
