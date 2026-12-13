@@ -252,6 +252,41 @@ test("production tenant shows its own records and fails closed when issue config
   expect(issueCount).toBe(0);
 });
 
+test("translates issue block codes from the server into readable messages", async ({ page }) => {
+  const company = {
+    id: "blocked-company", nit: "900123456", dv: "7", legal_name: "Empresa Bloqueada",
+    environment: "sandbox", role: "facturador", can_issue: false, issue_block_reason: "falta_resolucion", can_view_provider_history: true,
+  };
+  const draft: Invoice = {
+    id: "blocked-draft", status: "draft", created_at: "2026-10-27",
+    payload: {
+      issue_date: "2026-10-27", due_date: null, currency: "COP", payment_form: "cash", payment_method: "bank_transfer",
+      customer: { document_type: "CC", document_number: "1234567890", name: "Cliente bloqueado", email: "cliente@example.com", address: "Calle 1", city: "149", phone: "3001234567", dv: "", type_organization: "person" },
+      items: [{ description: "Servicio", quantity: "1", unit_price: "10000", discount_percent: "0", tax_percent: "19" }], notes: "",
+    },
+    totals: { subtotal: "10000.00", discount: "0.00", tax: "1900.00", total: "11900.00" },
+  };
+  await page.addInitScript(() => localStorage.setItem("sb-coral-ui-test-auth-token", JSON.stringify({
+    access_token: "test-token", refresh_token: "test-refresh", expires_at: Math.floor(Date.now() / 1000) + 3600,
+    expires_in: 3600, token_type: "bearer", user: { id: "user-test", aud: "authenticated", email: "test@example.com", app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" },
+  })));
+  await page.route("https://coral-ui-test.supabase.co/**", (route) => route.fulfill({ json: {} }));
+  await page.route("http://127.0.0.1:8000/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/me") return route.fulfill({ json: { user_id: "user-test", email: "test@example.com", companies: [company] } });
+    if (path === "/companies/blocked-company/invoices") return route.fulfill({ json: { items: [draft] } });
+    if (path === "/companies/blocked-company/invoices/blocked-draft") return route.fulfill({ json: draft });
+    if (path.endsWith("/calculate")) return route.fulfill({ json: draft.totals });
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Abrir factura blocked-draft" }).click();
+  await page.getByRole("button", { name: "Guardar y revisar factura" }).click();
+  await expect(page.getByText("Emisión no disponible")).toBeVisible();
+  await expect(page.getByText("Falta configurar la resolución de facturación de esta empresa.")).toBeVisible();
+  await expect(page.getByText("falta_resolucion")).toHaveCount(0);
+});
+
 test("formats COP decimal strings exactly, including large totals and cent rounding", () => {
   expect(formatCop("9007199254740993.01")).toBe("$\u00a09.007.199.254.740.993,01");
   expect(formatCop("11900.50")).toBe("$\u00a011.900,5");

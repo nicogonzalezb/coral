@@ -57,7 +57,7 @@ cargo run -p coral-api
 Endpoints disponibles:
 
 - `GET /health` — verificación de estado (`status` y `version`).
-- `GET /me` — requiere `Authorization: Bearer <token>` y devuelve `user_id`, `email` y las empresas asociadas (`companies`). La emisión todavía no existe: cada empresa sale con `can_issue: false`, `issue_block_reason: "emision_no_disponible"` y `can_view_provider_history: false`, y el frontend bloquea la emisión.
+- `GET /me` — requiere `Authorization: Bearer <token>` y devuelve `user_id`, `email` y las empresas asociadas (`companies`); `can_issue` y campos relacionados se calculan por empresa con el rol, la existencia del token del proveedor y la resolución fiscal completa (sin descifrar secretos).
 - Facturas bajo `/companies/{company_id}/invoices`: listar, crear, detalle, `PATCH`, `POST …/calculate`, `POST …/{invoice_id}/issue` (cabecera obligatoria `Idempotency-Key`, 1–128 caracteres ASCII visibles), `POST …/{invoice_id}/reconcile`, `GET …/{invoice_id}/documents/{pdf|xml}`, `GET …/provider-history` (paginación y filtros por query).
 
 Un fallo al descargar el JWKS responde `503`; un token inválido o expirado responde `401` con `WWW-Authenticate: Bearer`.

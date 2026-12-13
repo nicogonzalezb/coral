@@ -15,10 +15,6 @@ Aplicación React, TypeScript y Vite para la interfaz de facturación de Coral. 
 - Copia `.env.example` a `.env.local` para desarrollo local (o `.env.production.example` a `.env.production.local` para modo producción con `npm run dev:production`).
 - Los archivos `.env*` de ejemplo solo usan valores ficticios. Nunca subas archivos `.env` ni claves privadas, `service_role`, tokens o credenciales de servidor.
 
-## Estado actual del backend Coral
-
-El backend Rust de Coral implementa actualmente solo `GET /health` y `GET /me`. Los endpoints de facturas (`/companies/{company_id}/invoices` y rutas derivadas) aún no están implementados, por lo que el servidor responde `can_issue=false` y la interfaz muestra la emisión como bloqueada hasta que se completen en el backend.
-
 ## Comandos
 
 - `npm install` — instala dependencias.
@@ -30,5 +26,5 @@ El backend Rust de Coral implementa actualmente solo `GET /health` y `GET /me`. 
 
 Todas las llamadas autenticadas al backend Coral envían `Authorization: Bearer <access_token>`:
 
-- `GET /me`: `{user_id, email, companies: [{id, nit, dv, legal_name, environment, role, can_issue, issue_block_reason, can_view_provider_history}]}`.
-- `/companies/{company_id}/invoices`: listado, creación/edición de borradores, cálculo (`/calculate`), emisión con `Idempotency-Key` (`/issue`), conciliación (`/reconcile`), descarga de documentos (`/documents/{pdf|xml}`) e histórico remoto (`/provider-history`).
+- `GET /me`: `{user_id, email, companies: [{id, nit, dv, legal_name, environment, role, can_issue, issue_block_reason, can_view_provider_history}]}`. `can_issue` es verdadero solo si el rol puede emitir, existe token del proveedor y la resolución está completa. `issue_block_reason` es `null` cuando `can_issue` es verdadero; si no, uno de: `rol_sin_permiso`, `falta_token_proveedor`, `falta_resolucion`. `can_view_provider_history` indica si hay token del proveedor (solo existencia).
+- `/companies/{company_id}/invoices`: listado, creación/edición de borradores, cálculo (`/calculate`), emisión con `Idempotency-Key` (`/issue`), conciliación (`/reconcile`), descarga de documentos (`/documents/{pdf|xml}`) e histórico remoto (`/provider-history`); implementados en el backend Rust.

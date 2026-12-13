@@ -100,7 +100,7 @@ async fn smoke_http_real_verifica_health_me_jwt_y_cors() {
                 "environment": "sandbox",
                 "role": "admin",
                 "can_issue": false,
-                "issue_block_reason": "emision_no_disponible",
+                "issue_block_reason": "falta_token_proveedor",
                 "can_view_provider_history": false
             }]
         })

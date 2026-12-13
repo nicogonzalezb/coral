@@ -193,11 +193,45 @@ pub struct EstadoEmision {
 }
 
 impl EstadoEmision {
-    pub const fn no_disponible() -> Self {
+    pub fn evaluar(rol: RolEmpresa, tiene_token_proveedor: bool, tiene_resolucion: bool) -> Self {
+        Self::evaluar_condiciones(
+            rol.puede_escribir_facturas(),
+            tiene_token_proveedor,
+            tiene_resolucion,
+        )
+    }
+
+    pub(crate) const fn evaluar_condiciones(
+        puede_escribir_facturas: bool,
+        tiene_token_proveedor: bool,
+        tiene_resolucion: bool,
+    ) -> Self {
+        let puede_ver_historial_proveedor = tiene_token_proveedor;
+        if !puede_escribir_facturas {
+            return Self {
+                puede_emitir: false,
+                motivo_bloqueo: Some("rol_sin_permiso"),
+                puede_ver_historial_proveedor,
+            };
+        }
+        if !tiene_token_proveedor {
+            return Self {
+                puede_emitir: false,
+                motivo_bloqueo: Some("falta_token_proveedor"),
+                puede_ver_historial_proveedor: false,
+            };
+        }
+        if !tiene_resolucion {
+            return Self {
+                puede_emitir: false,
+                motivo_bloqueo: Some("falta_resolucion"),
+                puede_ver_historial_proveedor: true,
+            };
+        }
         Self {
-            puede_emitir: false,
-            motivo_bloqueo: Some("emision_no_disponible"),
-            puede_ver_historial_proveedor: false,
+            puede_emitir: true,
+            motivo_bloqueo: None,
+            puede_ver_historial_proveedor: true,
         }
     }
 }
@@ -339,11 +373,52 @@ mod tests {
     }
 
     #[test]
-    fn estado_emision_no_disponible_bloquea_emision_e_historial() {
-        let estado = EstadoEmision::no_disponible();
-        assert!(!estado.puede_emitir);
-        assert_eq!(estado.motivo_bloqueo, Some("emision_no_disponible"));
-        assert!(!estado.puede_ver_historial_proveedor);
+    fn estado_emision_evaluar_cubre_todas_las_banderas() {
+        let casos = [
+            (false, false, false, false, Some("rol_sin_permiso"), false),
+            (false, false, true, false, Some("rol_sin_permiso"), false),
+            (false, true, false, false, Some("rol_sin_permiso"), true),
+            (false, true, true, false, Some("rol_sin_permiso"), true),
+            (
+                true,
+                false,
+                false,
+                false,
+                Some("falta_token_proveedor"),
+                false,
+            ),
+            (
+                true,
+                false,
+                true,
+                false,
+                Some("falta_token_proveedor"),
+                false,
+            ),
+            (true, true, false, false, Some("falta_resolucion"), true),
+            (true, true, true, true, None, true),
+        ];
+        for (escribe, token, res, emite, motivo, historial) in casos {
+            let estado = EstadoEmision::evaluar_condiciones(escribe, token, res);
+            assert_eq!(
+                estado.puede_emitir, emite,
+                "emite escribe={escribe} token={token} res={res}"
+            );
+            assert_eq!(estado.motivo_bloqueo, motivo);
+            assert_eq!(estado.puede_ver_historial_proveedor, historial);
+        }
+    }
+
+    #[test]
+    fn estado_emision_evaluar_admin_y_facturador_emiten_con_token_y_resolucion() {
+        for rol in [RolEmpresa::Admin, RolEmpresa::Facturador] {
+            let listo = EstadoEmision::evaluar(rol, true, true);
+            assert!(listo.puede_emitir);
+            assert_eq!(listo.motivo_bloqueo, None);
+            assert!(listo.puede_ver_historial_proveedor);
+            let sin_token = EstadoEmision::evaluar(rol, false, true);
+            assert_eq!(sin_token.motivo_bloqueo, Some("falta_token_proveedor"));
+        }
     }
 
     #[test]

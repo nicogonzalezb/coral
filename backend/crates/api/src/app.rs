@@ -10,6 +10,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use coral_domain::{EstadoEmision, MembresiaEmpresa};
 use coral_infra::configuracion_emision::RepositorioConfiguracionEmision;
+use coral_infra::error::InfraError;
 use coral_infra::facturacion::FabricaProveedor;
 use coral_infra::facturas::RepositorioFacturas;
 use coral_infra::membresias::RepositorioMembresias;
@@ -59,21 +60,47 @@ struct EmpresaRespuesta {
     can_view_provider_history: bool,
 }
 
-impl From<MembresiaEmpresa> for EmpresaRespuesta {
-    fn from(membresia: MembresiaEmpresa) -> Self {
-        let estado_emision = EstadoEmision::no_disponible();
-        Self {
-            id: membresia.empresa.id,
-            nit: membresia.empresa.nit,
-            dv: membresia.empresa.dv,
-            legal_name: membresia.empresa.razon_social,
-            environment: membresia.empresa.ambiente.como_api(),
-            role: membresia.rol.as_str().to_owned(),
-            can_issue: estado_emision.puede_emitir,
-            issue_block_reason: estado_emision.motivo_bloqueo,
-            can_view_provider_history: estado_emision.puede_ver_historial_proveedor,
-        }
+fn empresa_respuesta_desde(
+    membresia: MembresiaEmpresa,
+    estado_emision: EstadoEmision,
+) -> EmpresaRespuesta {
+    EmpresaRespuesta {
+        id: membresia.empresa.id,
+        nit: membresia.empresa.nit,
+        dv: membresia.empresa.dv,
+        legal_name: membresia.empresa.razon_social,
+        environment: membresia.empresa.ambiente.como_api(),
+        role: membresia.rol.as_str().to_owned(),
+        can_issue: estado_emision.puede_emitir,
+        issue_block_reason: estado_emision.motivo_bloqueo,
+        can_view_provider_history: estado_emision.puede_ver_historial_proveedor,
     }
+}
+
+async fn banderas_configuracion_emision(
+    estado: &AppState,
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+) -> Result<(bool, bool), InfraError> {
+    match estado
+        .configuracion_emision
+        .cargar(empresa_id, usuario_id)
+        .await?
+    {
+        Some(config) => Ok((config.tiene_token_matias, config.resolucion.is_some())),
+        None => Ok((false, false)),
+    }
+}
+
+async fn construir_empresa_respuesta(
+    estado: &AppState,
+    usuario_id: Uuid,
+    membresia: MembresiaEmpresa,
+) -> Result<EmpresaRespuesta, InfraError> {
+    let (tiene_token, tiene_resolucion) =
+        banderas_configuracion_emision(estado, membresia.empresa.id, usuario_id).await?;
+    let estado_emision = EstadoEmision::evaluar(membresia.rol, tiene_token, tiene_resolucion);
+    Ok(empresa_respuesta_desde(membresia, estado_emision))
 }
 
 pub fn construir_router(estado: AppState, cors_origins: Vec<HeaderValue>) -> Router {
@@ -107,6 +134,26 @@ async fn health() -> (StatusCode, Json<RespuestaSalud>) {
     )
 }
 
+fn respuesta_error_interno() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "detail": "Error interno del servidor." })),
+    )
+        .into_response()
+}
+
+async fn cargar_empresas_me(
+    estado: &AppState,
+    usuario_id: Uuid,
+    membresias: Vec<MembresiaEmpresa>,
+) -> Result<Vec<EmpresaRespuesta>, InfraError> {
+    let mut companies = Vec::with_capacity(membresias.len());
+    for membresia in membresias {
+        companies.push(construir_empresa_respuesta(estado, usuario_id, membresia).await?);
+    }
+    Ok(companies)
+}
+
 async fn me(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
@@ -117,16 +164,34 @@ async fn me(
         .await
     {
         Ok(membresias) => {
-            let companies = membresias.into_iter().map(EmpresaRespuesta::from).collect();
-            (
-                StatusCode::OK,
-                Json(RespuestaMe {
-                    user_id: usuario.usuario_id,
-                    email: usuario.email,
-                    companies,
-                }),
-            )
-                .into_response()
+            let cantidad = membresias.len();
+            match cargar_empresas_me(&estado, usuario.usuario_id, membresias).await {
+                Ok(companies) => {
+                    tracing::info!(
+                        operacion = "me",
+                        usuario_id = %usuario.usuario_id,
+                        empresas = cantidad,
+                        "perfil de usuario consultado"
+                    );
+                    (
+                        StatusCode::OK,
+                        Json(RespuestaMe {
+                            user_id: usuario.usuario_id,
+                            email: usuario.email,
+                            companies,
+                        }),
+                    )
+                        .into_response()
+                }
+                Err(err) => {
+                    tracing::error!(
+                        usuario_id = %usuario.usuario_id,
+                        error = %err,
+                        "error al cargar configuracion de emision para /me"
+                    );
+                    respuesta_error_interno()
+                }
+            }
         }
         Err(err) => {
             tracing::error!(
@@ -134,11 +199,7 @@ async fn me(
                 error = %err,
                 "error al consultar membresias para /me"
             );
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "detail": "Error interno del servidor." })),
-            )
-                .into_response()
+            respuesta_error_interno()
         }
     }
 }
@@ -240,10 +301,11 @@ mod tests {
     use axum::body::to_bytes;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
+    use chrono::NaiveDate;
     use coral_domain::facturas::{Borrador, Totales};
     use coral_domain::{Ambiente, Empresa, MembresiaEmpresa, RolEmpresa};
     use coral_infra::configuracion_emision::{
-        ConfiguracionEmision, RepositorioConfiguracionEmision,
+        ConfiguracionEmision, RepositorioConfiguracionEmision, ResolucionEmpresa,
     };
     use coral_infra::error::{InfraError, SecretoError};
     use coral_infra::facturacion::{ErrorProveedor, FabricaProveedor, ProveedorFacturacion};
@@ -367,16 +429,82 @@ mod tests {
         }
     }
 
-    struct ConfiguracionEmisionFalsa;
+    struct ConfiguracionEmisionFalsa {
+        configs: HashMap<Uuid, Option<ConfiguracionEmision>>,
+        fallar: bool,
+        fallar_empresa: Option<Uuid>,
+    }
+
+    impl ConfiguracionEmisionFalsa {
+        fn sin_configuracion() -> Arc<Self> {
+            Arc::new(Self {
+                configs: HashMap::new(),
+                fallar: false,
+                fallar_empresa: None,
+            })
+        }
+
+        fn con_mapa(configs: HashMap<Uuid, Option<ConfiguracionEmision>>) -> Arc<Self> {
+            Arc::new(Self {
+                configs,
+                fallar: false,
+                fallar_empresa: None,
+            })
+        }
+
+        fn con_fallo_en(empresa_id: Uuid) -> Arc<Self> {
+            Arc::new(Self {
+                configs: HashMap::new(),
+                fallar: true,
+                fallar_empresa: Some(empresa_id),
+            })
+        }
+    }
 
     #[async_trait]
     impl RepositorioConfiguracionEmision for ConfiguracionEmisionFalsa {
         async fn cargar(
             &self,
-            _: Uuid,
+            empresa_id: Uuid,
             _: Uuid,
         ) -> Result<Option<ConfiguracionEmision>, InfraError> {
-            Ok(None)
+            if self.fallar && self.fallar_empresa == Some(empresa_id) {
+                return Err(InfraError::Secreto(SecretoError::ClaveFaltante));
+            }
+            Ok(self.configs.get(&empresa_id).cloned().flatten())
+        }
+    }
+
+    fn config_emision_completa(empresa_id: Uuid) -> ConfiguracionEmision {
+        ConfiguracionEmision {
+            empresa_id,
+            nit: "900123456".to_owned(),
+            dv: "7".to_owned(),
+            razon_social: "Empresa Demo SAS".to_owned(),
+            ambiente: Ambiente::Habilitacion,
+            matias_client_uuid: None,
+            resolucion: Some(ResolucionEmpresa {
+                numero: "18760000001".to_owned(),
+                prefijo: "SETT".to_owned(),
+                rango_desde: 1,
+                rango_hasta: 5000,
+                fecha_desde: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+                fecha_hasta: NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
+            }),
+            tiene_token_matias: true,
+        }
+    }
+
+    fn config_emision_token_sin_resolucion(empresa_id: Uuid) -> ConfiguracionEmision {
+        ConfiguracionEmision {
+            empresa_id,
+            nit: "900123456".to_owned(),
+            dv: "7".to_owned(),
+            razon_social: "Empresa Demo SAS".to_owned(),
+            ambiente: Ambiente::Habilitacion,
+            matias_client_uuid: None,
+            resolucion: None,
+            tiene_token_matias: true,
         }
     }
 
@@ -538,7 +666,7 @@ mod tests {
             estado_prueba(
                 verificador,
                 RepositorioMembresiasFalso::con_datos(HashMap::new()),
-                Arc::new(ConfiguracionEmisionFalsa),
+                ConfiguracionEmisionFalsa::sin_configuracion(),
             ),
             Vec::new(),
         );
@@ -586,7 +714,7 @@ mod tests {
             estado_prueba(
                 verificador,
                 RepositorioMembresiasFalso::con_datos(HashMap::new()),
-                Arc::new(ConfiguracionEmisionFalsa),
+                ConfiguracionEmisionFalsa::sin_configuracion(),
             ),
             Vec::new(),
         );
@@ -673,7 +801,7 @@ mod tests {
             estado_prueba(
                 verificador,
                 RepositorioMembresiasFalso::con_datos(datos),
-                Arc::new(ConfiguracionEmisionFalsa),
+                ConfiguracionEmisionFalsa::sin_configuracion(),
             ),
             Vec::new(),
         );
@@ -704,7 +832,7 @@ mod tests {
                     "environment": "sandbox",
                     "role": "admin",
                     "can_issue": false,
-                    "issue_block_reason": "emision_no_disponible",
+                    "issue_block_reason": "falta_token_proveedor",
                     "can_view_provider_history": false
                 }]
             })
@@ -762,7 +890,7 @@ mod tests {
             estado_prueba(
                 verificador,
                 RepositorioMembresiasFalso::con_error(),
-                Arc::new(ConfiguracionEmisionFalsa),
+                ConfiguracionEmisionFalsa::sin_configuracion(),
             ),
             Vec::new(),
         );
@@ -785,5 +913,168 @@ mod tests {
         let texto = cuerpo.to_string();
         assert!(!texto.contains("clave"));
         assert!(!texto.contains("secreto"));
+    }
+
+    fn membresia_prueba(
+        id: Uuid,
+        razon_social: &str,
+        ambiente: Ambiente,
+        rol: RolEmpresa,
+    ) -> MembresiaEmpresa {
+        MembresiaEmpresa {
+            empresa: Empresa {
+                id,
+                nit: "900123456".to_owned(),
+                dv: "7".to_owned(),
+                razon_social: razon_social.to_owned(),
+                ambiente,
+            },
+            rol,
+        }
+    }
+
+    #[tokio::test]
+    async fn me_refleja_estado_emision_segun_configuracion_por_empresa() {
+        let (verificador, clave) = crear_verificador_y_clave();
+        let usuario = Uuid::new_v4();
+        let empresa_admin = Uuid::new_v4();
+        let empresa_facturador = Uuid::new_v4();
+        let empresa_sin_res = Uuid::new_v4();
+
+        let datos = HashMap::from([(
+            usuario,
+            vec![
+                membresia_prueba(
+                    empresa_admin,
+                    "Admin Lista",
+                    Ambiente::Habilitacion,
+                    RolEmpresa::Admin,
+                ),
+                membresia_prueba(
+                    empresa_facturador,
+                    "Facturador Sin Token",
+                    Ambiente::Habilitacion,
+                    RolEmpresa::Facturador,
+                ),
+                membresia_prueba(
+                    empresa_sin_res,
+                    "Token Sin Resolucion",
+                    Ambiente::Habilitacion,
+                    RolEmpresa::Admin,
+                ),
+            ],
+        )]);
+
+        let configs = HashMap::from([
+            (empresa_admin, Some(config_emision_completa(empresa_admin))),
+            (
+                empresa_facturador,
+                Some(config_emision_completa(empresa_facturador).sin_token_proveedor()),
+            ),
+            (
+                empresa_sin_res,
+                Some(config_emision_token_sin_resolucion(empresa_sin_res)),
+            ),
+        ]);
+
+        let app = construir_router(
+            estado_prueba(
+                verificador,
+                RepositorioMembresiasFalso::con_datos(datos),
+                ConfiguracionEmisionFalsa::con_mapa(configs),
+            ),
+            Vec::new(),
+        );
+
+        let token = firmar_token(&clave, usuario, Some("emi@coral.test"), ahora_unix() + 300);
+        let respuesta = app
+            .oneshot(
+                Request::builder()
+                    .uri("/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(respuesta.status(), StatusCode::OK);
+        let cuerpo = leer_json(respuesta).await;
+        let empresas = cuerpo["companies"].as_array().unwrap();
+        assert_eq!(empresas.len(), 3);
+
+        let admin = empresas
+            .iter()
+            .find(|e| e["id"] == empresa_admin.to_string())
+            .unwrap();
+        assert_eq!(admin["can_issue"], true);
+        assert!(admin["issue_block_reason"].is_null());
+        assert_eq!(admin["can_view_provider_history"], true);
+
+        let fact = empresas
+            .iter()
+            .find(|e| e["id"] == empresa_facturador.to_string())
+            .unwrap();
+        assert_eq!(fact["can_issue"], false);
+        assert_eq!(fact["issue_block_reason"], "falta_token_proveedor");
+        assert_eq!(fact["can_view_provider_history"], false);
+
+        let sin_res = empresas
+            .iter()
+            .find(|e| e["id"] == empresa_sin_res.to_string())
+            .unwrap();
+        assert_eq!(sin_res["can_issue"], false);
+        assert_eq!(sin_res["issue_block_reason"], "falta_resolucion");
+        assert_eq!(sin_res["can_view_provider_history"], true);
+    }
+
+    #[tokio::test]
+    async fn me_responde_500_si_falla_la_configuracion_de_emision() {
+        let (verificador, clave) = crear_verificador_y_clave();
+        let usuario = Uuid::new_v4();
+        let empresa_id = Uuid::new_v4();
+        let datos = HashMap::from([(
+            usuario,
+            vec![membresia_prueba(
+                empresa_id,
+                "Empresa",
+                Ambiente::Habilitacion,
+                RolEmpresa::Admin,
+            )],
+        )]);
+        let app = construir_router(
+            estado_prueba(
+                verificador,
+                RepositorioMembresiasFalso::con_datos(datos),
+                ConfiguracionEmisionFalsa::con_fallo_en(empresa_id),
+            ),
+            Vec::new(),
+        );
+        let token = firmar_token(&clave, usuario, None, ahora_unix() + 300);
+        let respuesta = app
+            .oneshot(
+                Request::builder()
+                    .uri("/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(respuesta.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let cuerpo = leer_json(respuesta).await;
+        assert_eq!(cuerpo, json!({ "detail": "Error interno del servidor." }));
+        let texto = cuerpo.to_string();
+        assert!(!texto.contains("secreto"));
+    }
+
+    trait ConfigEmisionPruebaExt {
+        fn sin_token_proveedor(self) -> ConfiguracionEmision;
+    }
+
+    impl ConfigEmisionPruebaExt for ConfiguracionEmision {
+        fn sin_token_proveedor(mut self) -> ConfiguracionEmision {
+            self.tiene_token_matias = false;
+            self
+        }
     }
 }

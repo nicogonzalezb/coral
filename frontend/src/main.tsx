@@ -42,6 +42,15 @@ const canWriteInvoices = (company: Company) =>
   ["admin", "administrador", "facturador"].includes(
     company.role.trim().toLowerCase(),
   );
+const issueBlockMessages: Record<string, string> = {
+  rol_sin_permiso: "Tu rol no permite emitir facturas en esta empresa.",
+  falta_token_proveedor: "Falta conectar el proveedor de facturación de esta empresa.",
+  falta_resolucion: "Falta configurar la resolución de facturación de esta empresa.",
+};
+const issueBlockMessage = (reason?: string | null) =>
+  (reason && issueBlockMessages[reason]) ||
+  reason ||
+  "El servidor no confirma que la conexión y la resolución estén listas para emitir en este ambiente.";
 const statusName = (status: Status, environment: Company["environment"]) =>
   status === "authorized" && environment === "sandbox"
     ? "Aceptada en sandbox"
@@ -1582,7 +1591,7 @@ function InvoiceDetail({
                   <ArrowRight size={17} />
                 </button> : <div className="notice" role="status">
                   <strong>Emisión no disponible</strong>
-                  <p>{company.issue_block_reason || "El servidor no confirma que la conexión y la resolución estén listas para emitir en este ambiente."}</p>
+                  <p>{issueBlockMessage(company.issue_block_reason)}</p>
                 </div>}
                 </>
               )}
