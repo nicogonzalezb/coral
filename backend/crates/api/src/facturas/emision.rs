@@ -1,0 +1,376 @@
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use coral_domain::facturas::EstadoFactura;
+use coral_infra::configuracion_emision::ResolucionEmpresa;
+use coral_infra::facturacion::{EmisionPreparada, ProveedorFacturacion, SolicitudEmision};
+use coral_infra::facturas::{FacturaRegistro, ResultadoActualizacion, ResultadoReserva};
+use std::sync::Arc;
+use uuid::Uuid;
+
+use crate::app::AppState;
+use crate::auth::ExtractorUsuario;
+
+use super::acceso::{contexto_factura, membresia_escritura, parsear_uuid_segmento};
+use super::config_emision::exigir_config_emision;
+use super::errores::ErrorApi;
+use super::evento_pendiente::registrar_evento_pendiente;
+use super::idempotencia::leer_clave_idempotencia;
+use super::proveedor_api::error_proveedor_emision;
+use super::respuesta_factura::respuesta_factura;
+use super::resultado_emision::mapear_resultado_emision;
+use super::solicitud::responder_resultado_ctx;
+
+const DETALLE_ESTADO_EMISION: &str = "La factura no se puede emitir en su estado actual.";
+const DETALLE_CLAVE_DISTINTA: &str = "La factura ya tiene una emisión con otra clave.";
+const DETALLE_CLAVE_OTRA_FACTURA: &str =
+    "La clave de idempotencia ya se usó en otra factura de la empresa.";
+const DETALLE_ESTADO_CAMBIADO: &str =
+    "La factura cambió de estado; concilie antes de volver a intentar.";
+const DETALLE_FACTURA_DESACTUALIZADA: &str =
+    "La factura cambió desde la última lectura; actualice y reintente.";
+
+pub async fn emitir_factura(
+    State(estado): State<AppState>,
+    ExtractorUsuario(usuario): ExtractorUsuario,
+    Path((company_id, invoice_id)): Path<(String, String)>,
+    cabeceras: HeaderMap,
+) -> impl IntoResponse {
+    let Some(ctx) = contexto_factura(
+        "emitir_factura",
+        &company_id,
+        &invoice_id,
+        usuario.usuario_id,
+    ) else {
+        return super::consulta::responder_error(
+            "emitir_factura",
+            Uuid::nil(),
+            None,
+            usuario.usuario_id,
+            ErrorApi::no_encontrado(),
+        )
+        .into_response();
+    };
+    responder_resultado_ctx(
+        &ctx,
+        emitir_factura_interno(
+            estado,
+            usuario.usuario_id,
+            &company_id,
+            &invoice_id,
+            &cabeceras,
+        )
+        .await,
+    )
+}
+
+async fn emitir_factura_interno(
+    estado: AppState,
+    usuario_id: Uuid,
+    company_id: &str,
+    invoice_id: &str,
+    cabeceras: &HeaderMap,
+) -> Result<(StatusCode, Response), ErrorApi> {
+    let clave = leer_clave_idempotencia(cabeceras)?;
+    let (empresa_id, factura_id) = parsear_ids(company_id, invoice_id)?;
+    ejecutar_emision(estado, empresa_id, usuario_id, factura_id, clave).await
+}
+
+fn parsear_ids(company_id: &str, invoice_id: &str) -> Result<(Uuid, Uuid), ErrorApi> {
+    let empresa_id = parsear_uuid_segmento(company_id)?;
+    let factura_id = parsear_uuid_segmento(invoice_id)?;
+    Ok((empresa_id, factura_id))
+}
+
+async fn ejecutar_emision(
+    estado: AppState,
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+    factura_id: Uuid,
+    clave: String,
+) -> Result<(StatusCode, Response), ErrorApi> {
+    membresia_escritura(&estado, usuario_id, empresa_id).await?;
+    let factura = cargar_factura(&estado, empresa_id, usuario_id, factura_id).await?;
+    if let Some(resp) = respuesta_idempotente(&factura, &clave) {
+        return Ok(resp);
+    }
+    continuar_emision(estado, empresa_id, usuario_id, factura_id, &clave, &factura).await
+}
+
+async fn continuar_emision(
+    estado: AppState,
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+    factura_id: Uuid,
+    clave: &str,
+    factura: &FacturaRegistro,
+) -> Result<(StatusCode, Response), ErrorApi> {
+    validar_borrador_emitible(factura)?;
+    let config = cargar_config(&estado, empresa_id, usuario_id).await?;
+    let resolucion = exigir_config_emision(&config)?;
+    let proveedor = proveedor_para(&estado, empresa_id, usuario_id).await?;
+    let preparada = preparar_emision_proveedor(&proveedor, factura, empresa_id, resolucion).await?;
+    let reserva = reservar(
+        &estado,
+        empresa_id,
+        usuario_id,
+        factura_id,
+        clave,
+        factura.updated_at,
+    )
+    .await?;
+    interpretar_reserva(
+        paso_emision(estado, empresa_id, usuario_id, factura_id),
+        proveedor,
+        preparada,
+        factura.totales.clone(),
+        reserva,
+    )
+    .await
+}
+
+fn paso_emision(
+    estado: AppState,
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+    factura_id: Uuid,
+) -> PasoEmision {
+    PasoEmision {
+        estado,
+        empresa_id,
+        usuario_id,
+        factura_id,
+    }
+}
+
+fn respuesta_idempotente(factura: &FacturaRegistro, clave: &str) -> Option<(StatusCode, Response)> {
+    if factura.clave_idempotencia.as_deref() != Some(clave) {
+        return None;
+    }
+    advertir_replay_emision(factura);
+    Some((
+        StatusCode::ACCEPTED,
+        respuesta_factura(StatusCode::ACCEPTED, factura),
+    ))
+}
+
+fn advertir_replay_emision(factura: &FacturaRegistro) {
+    if !matches!(
+        factura.estado,
+        EstadoFactura::Submitting | EstadoFactura::Unknown
+    ) {
+        return;
+    }
+    tracing::warn!(
+        operacion = "replay_emision",
+        empresa_id = %factura.empresa_id,
+        factura_id = %factura.id,
+        estado = factura.estado.as_str(),
+        "reintento con misma clave sin nueva emision al proveedor"
+    );
+}
+
+async fn reservar(
+    estado: &AppState,
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+    factura_id: Uuid,
+    clave: &str,
+    updated_at: DateTime<Utc>,
+) -> Result<ResultadoReserva, ErrorApi> {
+    estado
+        .facturas
+        .reservar_emision(empresa_id, usuario_id, factura_id, clave, updated_at)
+        .await
+        .map_err(|_| ErrorApi::Interno)
+}
+
+struct PasoEmision {
+    estado: AppState,
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+    factura_id: Uuid,
+}
+
+fn validar_borrador_emitible(factura: &FacturaRegistro) -> Result<(), ErrorApi> {
+    if factura.estado == EstadoFactura::Draft {
+        return Ok(());
+    }
+    Err(ErrorApi::Detalle(
+        StatusCode::CONFLICT,
+        DETALLE_ESTADO_EMISION,
+    ))
+}
+
+async fn cargar_factura(
+    estado: &AppState,
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+    factura_id: Uuid,
+) -> Result<FacturaRegistro, ErrorApi> {
+    match estado
+        .facturas
+        .obtener(empresa_id, usuario_id, factura_id)
+        .await
+    {
+        Ok(Some(f)) => Ok(f),
+        Ok(None) => Err(ErrorApi::no_encontrado()),
+        Err(_) => Err(ErrorApi::Interno),
+    }
+}
+
+async fn cargar_config(
+    estado: &AppState,
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+) -> Result<coral_infra::configuracion_emision::ConfiguracionEmision, ErrorApi> {
+    let config = estado
+        .configuracion_emision
+        .cargar(empresa_id, usuario_id)
+        .await
+        .map_err(|_| ErrorApi::Interno)?;
+    config.ok_or_else(ErrorApi::no_encontrado)
+}
+
+async fn proveedor_para(
+    estado: &AppState,
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+) -> Result<Arc<dyn ProveedorFacturacion>, ErrorApi> {
+    estado
+        .fabrica_proveedor
+        .para_empresa(empresa_id, usuario_id)
+        .await
+        .map_err(error_proveedor_emision)
+}
+
+async fn preparar_emision_proveedor(
+    proveedor: &Arc<dyn ProveedorFacturacion>,
+    factura: &FacturaRegistro,
+    empresa_id: Uuid,
+    resolucion: ResolucionEmpresa,
+) -> Result<EmisionPreparada, ErrorApi> {
+    let solicitud = SolicitudEmision {
+        factura_id: factura.id,
+        empresa_id,
+        borrador: factura.payload.clone(),
+        totales: factura.totales.clone(),
+        resolucion,
+    };
+    proveedor
+        .preparar_emision(&solicitud)
+        .await
+        .map_err(error_proveedor_emision)
+}
+
+async fn interpretar_reserva(
+    paso: PasoEmision,
+    proveedor: Arc<dyn ProveedorFacturacion>,
+    preparada: EmisionPreparada,
+    totales: coral_domain::facturas::Totales,
+    reserva: ResultadoReserva,
+) -> Result<(StatusCode, Response), ErrorApi> {
+    match reserva {
+        ResultadoReserva::YaSolicitada(registro) => {
+            advertir_replay_emision(&registro);
+            Ok((
+                StatusCode::ACCEPTED,
+                respuesta_factura(StatusCode::ACCEPTED, &registro),
+            ))
+        }
+        ResultadoReserva::Conflicto => Err(ErrorApi::Detalle(
+            StatusCode::CONFLICT,
+            DETALLE_CLAVE_DISTINTA,
+        )),
+        ResultadoReserva::ClaveEnOtraFactura => Err(ErrorApi::Detalle(
+            StatusCode::CONFLICT,
+            DETALLE_CLAVE_OTRA_FACTURA,
+        )),
+        ResultadoReserva::Desactualizada => Err(ErrorApi::Detalle(
+            StatusCode::CONFLICT,
+            DETALLE_FACTURA_DESACTUALIZADA,
+        )),
+        ResultadoReserva::NoEncontrada => Err(ErrorApi::no_encontrado()),
+        ResultadoReserva::Reservada(_) => {
+            emitir_y_registrar(paso, proveedor, preparada, totales).await
+        }
+    }
+}
+
+async fn emitir_y_registrar(
+    paso: PasoEmision,
+    proveedor: Arc<dyn ProveedorFacturacion>,
+    preparada: EmisionPreparada,
+    totales: coral_domain::facturas::Totales,
+) -> Result<(StatusCode, Response), ErrorApi> {
+    tracing::info!(
+        operacion = "emitir_proveedor",
+        empresa_id = %paso.empresa_id,
+        factura_id = %paso.factura_id,
+        "llamando emitir al proveedor"
+    );
+    let resultado = proveedor.emitir(&preparada).await;
+    let actualizacion =
+        mapear_resultado_emision(paso.empresa_id, paso.factura_id, &resultado, &totales);
+    persistir_resultado_emision(paso, actualizacion).await
+}
+
+async fn persistir_resultado_emision(
+    paso: PasoEmision,
+    actualizacion: coral_infra::facturas::ActualizacionEmision,
+) -> Result<(StatusCode, Response), ErrorApi> {
+    let resultado = paso
+        .estado
+        .facturas
+        .registrar_resultado_emision(
+            paso.empresa_id,
+            paso.usuario_id,
+            paso.factura_id,
+            &actualizacion,
+        )
+        .await;
+    interpretar_registro_emision(paso, actualizacion, resultado).await
+}
+
+async fn interpretar_registro_emision(
+    paso: PasoEmision,
+    actualizacion: coral_infra::facturas::ActualizacionEmision,
+    resultado: Result<ResultadoActualizacion, coral_infra::error::InfraError>,
+) -> Result<(StatusCode, Response), ErrorApi> {
+    match resultado {
+        Ok(ResultadoActualizacion::Actualizada(registro)) => Ok((
+            StatusCode::ACCEPTED,
+            respuesta_factura(StatusCode::ACCEPTED, &registro),
+        )),
+        Ok(ResultadoActualizacion::NoEncontrada) => Err(ErrorApi::no_encontrado()),
+        Ok(ResultadoActualizacion::EstadoNoAdmitido) => {
+            registrar_evento_pendiente(
+                &paso.estado,
+                paso.empresa_id,
+                paso.usuario_id,
+                paso.factura_id,
+                &actualizacion,
+            )
+            .await?;
+            Err(ErrorApi::Detalle(
+                StatusCode::CONFLICT,
+                DETALLE_ESTADO_CAMBIADO,
+            ))
+        }
+        Err(err) => {
+            log_fallo_registro(paso.empresa_id, paso.factura_id, &err);
+            Err(ErrorApi::Interno)
+        }
+    }
+}
+
+fn log_fallo_registro(empresa_id: Uuid, factura_id: Uuid, err: &coral_infra::error::InfraError) {
+    tracing::error!(
+        operacion = "registrar_resultado_emision",
+        empresa_id = %empresa_id,
+        factura_id = %factura_id,
+        error = %err,
+        "fallo al registrar resultado de emision"
+    );
+}

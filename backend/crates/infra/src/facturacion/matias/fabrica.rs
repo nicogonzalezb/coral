@@ -45,33 +45,65 @@ impl FabricaProveedor for FabricaProveedorMatias {
         empresa_id: Uuid,
         usuario_id: Uuid,
     ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor> {
-        let config = cargar_configuracion_emision(&self.pool, empresa_id, usuario_id)
-            .await
-            .map_err(|_| ErrorProveedor::NoDisponible)?
-            .ok_or(ErrorProveedor::ConfiguracionIncompleta(
-                "empresa no encontrada",
-            ))?;
-        if !config.tiene_token_matias {
-            return Err(ErrorProveedor::TokenFaltante);
-        }
+        let config = config_empresa(&self.pool, empresa_id, usuario_id).await?;
+        exigir_token_matias(&config)?;
         let token = leer_token(&self.almacen, empresa_id).await?;
-        let cliente = ClienteMatias::nuevo(
-            config.ambiente,
-            empresa_id,
-            token,
-            config.matias_client_uuid,
-            self.limitador.clone(),
-            Arc::clone(&self.catalogos),
-            self.url_produccion.as_deref(),
-        )?;
-        tracing::info!(
-            operacion = "fabrica_proveedor_matias",
-            empresa_id = %empresa_id,
-            ambiente = config.ambiente.como_db(),
-            "proveedor de facturación listo para empresa"
-        );
+        let cliente = armar_cliente(self, empresa_id, &config, token)?;
+        log_proveedor_listo(empresa_id, &config);
         Ok(Arc::new(cliente))
     }
+}
+
+async fn config_empresa(
+    pool: &PgPool,
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+) -> Result<crate::configuracion_emision::ConfiguracionEmision, ErrorProveedor> {
+    cargar_configuracion_emision(pool, empresa_id, usuario_id)
+        .await
+        .map_err(|_| ErrorProveedor::NoDisponible)?
+        .ok_or(ErrorProveedor::ConfiguracionIncompleta(
+            "empresa no encontrada",
+        ))
+}
+
+fn exigir_token_matias(
+    config: &crate::configuracion_emision::ConfiguracionEmision,
+) -> Result<(), ErrorProveedor> {
+    if config.tiene_token_matias {
+        Ok(())
+    } else {
+        Err(ErrorProveedor::TokenFaltante)
+    }
+}
+
+fn armar_cliente(
+    fabrica: &FabricaProveedorMatias,
+    empresa_id: Uuid,
+    config: &crate::configuracion_emision::ConfiguracionEmision,
+    token: TokenMatias,
+) -> Result<ClienteMatias, ErrorProveedor> {
+    ClienteMatias::nuevo(
+        config.ambiente,
+        empresa_id,
+        token,
+        config.matias_client_uuid.clone(),
+        fabrica.limitador.clone(),
+        Arc::clone(&fabrica.catalogos),
+        fabrica.url_produccion.as_deref(),
+    )
+}
+
+fn log_proveedor_listo(
+    empresa_id: Uuid,
+    config: &crate::configuracion_emision::ConfiguracionEmision,
+) {
+    tracing::info!(
+        operacion = "fabrica_proveedor_matias",
+        empresa_id = %empresa_id,
+        ambiente = config.ambiente.como_db(),
+        "proveedor de facturación listo para empresa"
+    );
 }
 
 async fn leer_token(

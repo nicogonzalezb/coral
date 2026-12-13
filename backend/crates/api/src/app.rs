@@ -9,6 +9,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use coral_domain::{EstadoEmision, MembresiaEmpresa};
+use coral_infra::configuracion_emision::RepositorioConfiguracionEmision;
+use coral_infra::facturacion::FabricaProveedor;
+use coral_infra::facturas::RepositorioFacturas;
 use coral_infra::membresias::RepositorioMembresias;
 use serde::Serialize;
 use serde_json::json;
@@ -25,6 +28,9 @@ const MAX_REQUEST_ID_LEN: usize = 128;
 pub struct AppState {
     pub verificador_jwt: VerificadorJwt,
     pub membresias: Arc<dyn RepositorioMembresias>,
+    pub facturas: Arc<dyn RepositorioFacturas>,
+    pub fabrica_proveedor: Arc<dyn FabricaProveedor>,
+    pub configuracion_emision: Arc<dyn RepositorioConfiguracionEmision>,
 }
 
 #[derive(Serialize)]
@@ -74,22 +80,17 @@ pub fn construir_router(estado: AppState, cors_origins: Vec<HeaderValue>) -> Rou
     let router = Router::new()
         .route("/health", get(health))
         .route("/me", get(me))
+        .merge(crate::facturas::rutas_facturas())
         .with_state(estado);
 
     let router = if cors_origins.is_empty() {
         router
     } else {
+        let idempotency = HeaderName::from_static("idempotency-key");
         let cors = CorsLayer::new()
             .allow_origin(AllowOrigin::list(cors_origins))
-            .allow_methods([
-                Method::GET,
-                Method::POST,
-                Method::PUT,
-                Method::PATCH,
-                Method::DELETE,
-                Method::OPTIONS,
-            ])
-            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
+            .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::OPTIONS])
+            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, idempotency]);
         router.layer(cors)
     };
 
@@ -142,59 +143,75 @@ async fn me(
     }
 }
 
-async fn registrar_solicitud(request: Request<Body>, next: Next) -> Response {
-    let inicio = Instant::now();
-    let metodo = request.method().clone();
-    let ruta = request.uri().path().to_owned();
+struct ContextoSolicitudHttp {
+    metodo: Method,
+    ruta: String,
+    request_id_header: HeaderValue,
+    request_id_log: String,
+    inicio: Instant,
+}
+
+fn preparar_contexto_solicitud(request: &Request<Body>) -> ContextoSolicitudHttp {
     let request_id_header = resolver_request_id(request.headers().get(&HEADER_REQUEST_ID));
     let request_id_log = request_id_header
         .to_str()
         .unwrap_or("request-id-invalido")
         .to_owned();
+    ContextoSolicitudHttp {
+        metodo: request.method().clone(),
+        ruta: request.uri().path().to_owned(),
+        request_id_header,
+        request_id_log,
+        inicio: Instant::now(),
+    }
+}
 
-    let span = tracing::info_span!(
-        "http_request",
-        request_id = %request_id_log,
-        method = %metodo,
-        path = %ruta
-    );
-    let mut respuesta = next.run(request).instrument(span).await;
-    let status = respuesta.status();
-    let latency_ms = inicio.elapsed().as_millis() as u64;
-
-    respuesta
-        .headers_mut()
-        .insert(HEADER_REQUEST_ID, request_id_header);
-
+fn registrar_latencia_solicitud(ctx: &ContextoSolicitudHttp, status: StatusCode, latency_ms: u64) {
     if status.is_server_error() {
         tracing::error!(
-            method = %metodo,
-            path = %ruta,
+            method = %ctx.metodo,
+            path = %ctx.ruta,
             status = status.as_u16(),
             latency_ms,
-            request_id = %request_id_log,
+            request_id = %ctx.request_id_log,
             "solicitud HTTP completada con error de servidor"
         );
     } else if status.is_client_error() {
         tracing::warn!(
-            method = %metodo,
-            path = %ruta,
+            method = %ctx.metodo,
+            path = %ctx.ruta,
             status = status.as_u16(),
             latency_ms,
-            request_id = %request_id_log,
+            request_id = %ctx.request_id_log,
             "solicitud HTTP completada con error de cliente"
         );
     } else {
         tracing::info!(
-            method = %metodo,
-            path = %ruta,
+            method = %ctx.metodo,
+            path = %ctx.ruta,
             status = status.as_u16(),
             latency_ms,
-            request_id = %request_id_log,
+            request_id = %ctx.request_id_log,
             "solicitud HTTP completada"
         );
     }
+}
 
+async fn registrar_solicitud(request: Request<Body>, next: Next) -> Response {
+    let ctx = preparar_contexto_solicitud(&request);
+    let span = tracing::info_span!(
+        "http_request",
+        request_id = %ctx.request_id_log,
+        method = %ctx.metodo,
+        path = %ctx.ruta
+    );
+    let mut respuesta = next.run(request).instrument(span).await;
+    let status = respuesta.status();
+    let latency_ms = ctx.inicio.elapsed().as_millis() as u64;
+    respuesta
+        .headers_mut()
+        .insert(HEADER_REQUEST_ID, ctx.request_id_header.clone());
+    registrar_latencia_solicitud(&ctx, status, latency_ms);
     respuesta
 }
 
@@ -223,8 +240,17 @@ mod tests {
     use axum::body::to_bytes;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
+    use coral_domain::facturas::{Borrador, Totales};
     use coral_domain::{Ambiente, Empresa, MembresiaEmpresa, RolEmpresa};
+    use coral_infra::configuracion_emision::{
+        ConfiguracionEmision, RepositorioConfiguracionEmision,
+    };
     use coral_infra::error::{InfraError, SecretoError};
+    use coral_infra::facturacion::{ErrorProveedor, FabricaProveedor, ProveedorFacturacion};
+    use coral_infra::facturas::{
+        ActualizacionEmision, FacturaRegistro, RepositorioFacturas, ResultadoActualizacion,
+        ResultadoEdicion, ResultadoReserva,
+    };
     use jsonwebtoken::jwk::JwkSet;
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     use ring::rand::SystemRandom;
@@ -248,6 +274,123 @@ mod tests {
     impl ProveedorJwks for ProveedorJwksFijo {
         async fn descargar_jwks(&self) -> Result<JwkSet, AuthError> {
             Ok(self.jwks.clone())
+        }
+    }
+
+    struct RepositorioFacturasFalso;
+
+    #[async_trait]
+    impl RepositorioFacturas for RepositorioFacturasFalso {
+        async fn crear_borrador(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &Borrador,
+            _: &Totales,
+        ) -> Result<FacturaRegistro, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+
+        async fn listar(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: i64,
+            _: i64,
+        ) -> Result<Vec<FacturaRegistro>, InfraError> {
+            Ok(Vec::new())
+        }
+
+        async fn obtener(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<FacturaRegistro>, InfraError> {
+            Ok(None)
+        }
+
+        async fn reemplazar_borrador(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &Borrador,
+            _: &Totales,
+        ) -> Result<ResultadoEdicion, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+
+        async fn reservar_emision(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: chrono::DateTime<chrono::Utc>,
+        ) -> Result<ResultadoReserva, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+
+        async fn registrar_resultado_emision(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &ActualizacionEmision,
+        ) -> Result<ResultadoActualizacion, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+
+        async fn registrar_evento(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+        ) -> Result<(), InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+    }
+
+    struct FabricaProveedorFalsa;
+
+    #[async_trait]
+    impl FabricaProveedor for FabricaProveedorFalsa {
+        async fn para_empresa(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor> {
+            Err(ErrorProveedor::NoDisponible)
+        }
+    }
+
+    struct ConfiguracionEmisionFalsa;
+
+    #[async_trait]
+    impl RepositorioConfiguracionEmision for ConfiguracionEmisionFalsa {
+        async fn cargar(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<ConfiguracionEmision>, InfraError> {
+            Ok(None)
+        }
+    }
+
+    fn estado_prueba(
+        verificador: VerificadorJwt,
+        membresias: Arc<dyn RepositorioMembresias>,
+        configuracion_emision: Arc<dyn RepositorioConfiguracionEmision>,
+    ) -> AppState {
+        AppState {
+            verificador_jwt: verificador,
+            membresias,
+            facturas: Arc::new(RepositorioFacturasFalso),
+            fabrica_proveedor: Arc::new(FabricaProveedorFalsa),
+            configuracion_emision,
         }
     }
 
@@ -392,10 +535,11 @@ mod tests {
     async fn health_responde_ok_con_version_y_request_id() {
         let (verificador, _) = crear_verificador_y_clave();
         let app = construir_router(
-            AppState {
-                verificador_jwt: verificador,
-                membresias: RepositorioMembresiasFalso::con_datos(HashMap::new()),
-            },
+            estado_prueba(
+                verificador,
+                RepositorioMembresiasFalso::con_datos(HashMap::new()),
+                Arc::new(ConfiguracionEmisionFalsa),
+            ),
             Vec::new(),
         );
 
@@ -439,10 +583,11 @@ mod tests {
     async fn me_rechaza_sin_autorizacion_o_con_token_invalido_y_expirado() {
         let (verificador, clave) = crear_verificador_y_clave();
         let app = construir_router(
-            AppState {
-                verificador_jwt: verificador,
-                membresias: RepositorioMembresiasFalso::con_datos(HashMap::new()),
-            },
+            estado_prueba(
+                verificador,
+                RepositorioMembresiasFalso::con_datos(HashMap::new()),
+                Arc::new(ConfiguracionEmisionFalsa),
+            ),
             Vec::new(),
         );
 
@@ -525,10 +670,11 @@ mod tests {
         ]);
 
         let app = construir_router(
-            AppState {
-                verificador_jwt: verificador,
-                membresias: RepositorioMembresiasFalso::con_datos(datos),
-            },
+            estado_prueba(
+                verificador,
+                RepositorioMembresiasFalso::con_datos(datos),
+                Arc::new(ConfiguracionEmisionFalsa),
+            ),
             Vec::new(),
         );
 
@@ -613,10 +759,11 @@ mod tests {
     async fn me_oculta_detalle_interno_cuando_repositorio_falla() {
         let (verificador, clave) = crear_verificador_y_clave();
         let app = construir_router(
-            AppState {
-                verificador_jwt: verificador,
-                membresias: RepositorioMembresiasFalso::con_error(),
-            },
+            estado_prueba(
+                verificador,
+                RepositorioMembresiasFalso::con_error(),
+                Arc::new(ConfiguracionEmisionFalsa),
+            ),
             Vec::new(),
         );
 

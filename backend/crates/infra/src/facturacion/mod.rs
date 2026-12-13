@@ -55,6 +55,19 @@ impl EmisionPreparada {
     pub fn cuerpo_json_prueba(&self) -> &[u8] {
         &self.cuerpo_json
     }
+
+    pub fn para_pruebas(
+        factura_id: Uuid,
+        empresa_id: Uuid,
+        impuesto_calculado: rust_decimal::Decimal,
+    ) -> Self {
+        Self {
+            factura_id,
+            empresa_id,
+            impuesto_calculado,
+            cuerpo_json: br#"{"prueba":true}"#.to_vec(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

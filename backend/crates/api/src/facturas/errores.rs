@@ -1,0 +1,130 @@
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use coral_domain::facturas::ErrorCampo;
+use serde_json::{json, Value};
+
+#[derive(Debug)]
+pub enum ErrorApi {
+    NoEncontrado,
+    Prohibido,
+    ConflictoEditable,
+    Validacion(Vec<ErrorCampo>),
+    Detalle(StatusCode, &'static str),
+    Interno,
+    Proveedor,
+}
+
+impl ErrorApi {
+    pub fn no_encontrado() -> Self {
+        Self::NoEncontrado
+    }
+
+    fn estado_y_detalle(self) -> (StatusCode, Value) {
+        match self {
+            Self::NoEncontrado => detalle_fijo(StatusCode::NOT_FOUND, "No encontrado."),
+            Self::Prohibido => {
+                detalle_fijo(StatusCode::FORBIDDEN, "Tu rol no permite esta acción.")
+            }
+            Self::ConflictoEditable => {
+                detalle_fijo(StatusCode::CONFLICT, "La factura ya no es editable.")
+            }
+            Self::Validacion(errores) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({ "detail": errores }),
+            ),
+            Self::Detalle(status, texto) => (status, json!({ "detail": texto })),
+            Self::Interno => detalle_fijo(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Error interno del servidor.",
+            ),
+            Self::Proveedor => detalle_fijo(
+                StatusCode::BAD_GATEWAY,
+                "El proveedor de facturación no está disponible.",
+            ),
+        }
+    }
+}
+
+fn detalle_fijo(status: StatusCode, texto: &'static str) -> (StatusCode, Value) {
+    (status, json!({ "detail": texto }))
+}
+
+impl IntoResponse for ErrorApi {
+    fn into_response(self) -> Response {
+        let (status, cuerpo) = self.estado_y_detalle();
+        (status, Json(cuerpo)).into_response()
+    }
+}
+
+pub fn registrar_resultado(
+    operacion: &'static str,
+    empresa_id: uuid::Uuid,
+    factura_id: Option<uuid::Uuid>,
+    usuario_id: uuid::Uuid,
+    status: StatusCode,
+    error_kind: Option<&'static str>,
+) {
+    if status.is_server_error() {
+        log_resultado_error(
+            operacion, empresa_id, factura_id, usuario_id, status, error_kind,
+        );
+    } else if matches!(status.as_u16(), 403 | 404 | 409 | 422) {
+        log_resultado_warn(operacion, empresa_id, factura_id, usuario_id, status);
+    } else {
+        log_resultado_info(operacion, empresa_id, factura_id, usuario_id, status);
+    }
+}
+
+fn log_resultado_error(
+    operacion: &'static str,
+    empresa_id: uuid::Uuid,
+    factura_id: Option<uuid::Uuid>,
+    usuario_id: uuid::Uuid,
+    status: StatusCode,
+    error_kind: Option<&'static str>,
+) {
+    tracing::error!(
+        operacion,
+        empresa_id = %empresa_id,
+        factura_id = ?factura_id,
+        usuario_id = %usuario_id,
+        status = status.as_u16(),
+        error_kind = ?error_kind,
+        "resultado solicitud facturas"
+    );
+}
+
+fn log_resultado_warn(
+    operacion: &'static str,
+    empresa_id: uuid::Uuid,
+    factura_id: Option<uuid::Uuid>,
+    usuario_id: uuid::Uuid,
+    status: StatusCode,
+) {
+    tracing::warn!(
+        operacion,
+        empresa_id = %empresa_id,
+        factura_id = ?factura_id,
+        usuario_id = %usuario_id,
+        status = status.as_u16(),
+        "resultado solicitud facturas"
+    );
+}
+
+fn log_resultado_info(
+    operacion: &'static str,
+    empresa_id: uuid::Uuid,
+    factura_id: Option<uuid::Uuid>,
+    usuario_id: uuid::Uuid,
+    status: StatusCode,
+) {
+    tracing::info!(
+        operacion,
+        empresa_id = %empresa_id,
+        factura_id = ?factura_id,
+        usuario_id = %usuario_id,
+        status = status.as_u16(),
+        "resultado solicitud facturas"
+    );
+}

@@ -4,8 +4,12 @@ use std::sync::Arc;
 use coral_api::app::{construir_router, AppState};
 use coral_api::auth::{ProveedorJwksHttp, VerificadorJwt};
 use coral_api::config::Configuracion;
+use coral_infra::configuracion_emision::PostgresRepositorioConfiguracionEmision;
 use coral_infra::db::crear_pool;
+use coral_infra::facturacion::FabricaProveedorMatias;
+use coral_infra::facturas::RepositorioFacturasPostgres;
 use coral_infra::membresias::PostgresRepositorioMembresias;
+use coral_infra::secretos::{AlmacenSecretosPostgres, CifradorSecretos};
 use tokio::net::TcpListener;
 use tokio::signal;
 use tracing_subscriber::EnvFilter;
@@ -34,17 +38,27 @@ fn inicializar_logs() {
 async fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
     let config = Configuracion::desde_entorno()?;
     let pool = crear_pool(&config.database_url).await?;
+    let cifrador = CifradorSecretos::desde_entorno().map_err(|_| {
+        "CORAL_SECRETS_KEY es obligatoria para el servidor API (cifrado de secretos)"
+    })?;
+    let almacen = AlmacenSecretosPostgres::nuevo(pool.clone(), cifrador);
     let proveedor_jwks = Arc::new(ProveedorJwksHttp::nuevo(config.jwks_url.clone())?);
     let verificador_jwt = VerificadorJwt::nuevo(
         proveedor_jwks,
         config.jwt_issuer.clone(),
         config.jwt_audience.clone(),
     );
-    let membresias = Arc::new(PostgresRepositorioMembresias::nuevo(pool));
+    let membresias = Arc::new(PostgresRepositorioMembresias::nuevo(pool.clone()));
+    let facturas = Arc::new(RepositorioFacturasPostgres::nuevo(pool.clone()));
+    let fabrica_proveedor = Arc::new(FabricaProveedorMatias::nuevo(pool.clone(), almacen));
+    let configuracion_emision = Arc::new(PostgresRepositorioConfiguracionEmision::nuevo(pool));
 
     let estado = AppState {
         verificador_jwt,
         membresias,
+        facturas,
+        fabrica_proveedor,
+        configuracion_emision,
     };
     let router = construir_router(estado, config.cors_origins.clone());
     let listener = TcpListener::bind(config.bind_addr).await?;

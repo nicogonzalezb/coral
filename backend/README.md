@@ -24,6 +24,7 @@ Opcionales y cifrado de secretos:
 - `CORAL_BIND_ADDR` — dirección y puerto de escucha (por defecto `127.0.0.1:8000`).
 - `CORAL_CORS_ORIGIN` — orígenes CORS permitidos, separados por coma.
 - `CORAL_SECRETS_KEY` — clave en base64 de 32 bytes para cifrado AES-256-GCM en `infra`; nunca se guarda en la base de datos.
+- `CORAL_MATIAS_URL_PRODUCCION` — URL base del proveedor Matías en producción (opcional; en habilitación se usa el endpoint de sandbox).
 
 ## Rol de PostgreSQL (`coral_app`) y RLS
 
@@ -57,6 +58,7 @@ Endpoints disponibles:
 
 - `GET /health` — verificación de estado (`status` y `version`).
 - `GET /me` — requiere `Authorization: Bearer <token>` y devuelve `user_id`, `email` y las empresas asociadas (`companies`). La emisión todavía no existe: cada empresa sale con `can_issue: false`, `issue_block_reason: "emision_no_disponible"` y `can_view_provider_history: false`, y el frontend bloquea la emisión.
+- Facturas bajo `/companies/{company_id}/invoices`: listar, crear, detalle, `PATCH`, `POST …/calculate`, `POST …/{invoice_id}/issue` (cabecera obligatoria `Idempotency-Key`, 1–128 caracteres ASCII visibles), `POST …/{invoice_id}/reconcile`, `GET …/{invoice_id}/documents/{pdf|xml}`, `GET …/provider-history` (paginación y filtros por query).
 
 Un fallo al descargar el JWKS responde `503`; un token inválido o expirado responde `401` con `WWW-Authenticate: Bearer`.
 

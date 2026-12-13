@@ -1,0 +1,138 @@
+use std::str::FromStr;
+
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::PgPool;
+
+use crate::db::ejecutar_migraciones;
+
+const ROL_APP: &str = "coral_app";
+const CLAVE_APP: &str = "coral_test_pass";
+const CERROJO_ROL_APP: i64 = 7_311_042;
+
+const VARIABLE_URL: &str = "CORAL_TEST_DATABASE_URL";
+const VARIABLE_REQUERIR: &str = "CORAL_REQUIRE_DB_TESTS";
+
+pub fn decidir_url_pruebas(
+    url: Option<String>,
+    requerir: Option<String>,
+) -> Result<Option<String>, String> {
+    if let Some(url) = url.filter(|valor| !valor.trim().is_empty()) {
+        return Ok(Some(url));
+    }
+    if requerir.as_deref() == Some("1") {
+        return Err(format!(
+            "{VARIABLE_URL} no esta definida y {VARIABLE_REQUERIR}=1: las pruebas de PostgreSQL son obligatorias"
+        ));
+    }
+    Ok(None)
+}
+
+pub fn url_base_de_pruebas() -> Option<String> {
+    let decision = decidir_url_pruebas(
+        std::env::var(VARIABLE_URL).ok(),
+        std::env::var(VARIABLE_REQUERIR).ok(),
+    );
+    match decision {
+        Ok(Some(url)) => Some(url),
+        Ok(None) => {
+            eprintln!("SKIP: {VARIABLE_URL} no esta definida; omitiendo prueba de PostgreSQL");
+            None
+        }
+        Err(mensaje) => panic!("{mensaje}"),
+    }
+}
+
+pub async fn preparar_pool_app(admin_pool: &PgPool, database_url: &str) -> PgPool {
+    ejecutar_migraciones(admin_pool)
+        .await
+        .expect("ejecutar migraciones");
+    asegurar_rol_app_y_permisos(admin_pool).await;
+
+    let app_options = PgConnectOptions::from_str(database_url)
+        .expect("parsear CORAL_TEST_DATABASE_URL")
+        .username(ROL_APP)
+        .password(CLAVE_APP);
+    PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with(app_options)
+        .await
+        .expect("conectar app_pool como coral_app")
+}
+
+async fn asegurar_rol_app_y_permisos(admin_pool: &PgPool) {
+    let mut tx = admin_pool.begin().await.expect("iniciar tx de rol app");
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(CERROJO_ROL_APP)
+        .execute(&mut *tx)
+        .await
+        .expect("bloquear creacion de rol app");
+    sqlx::query(
+        "DO $$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'coral_app') THEN
+                CREATE ROLE coral_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD 'coral_test_pass';
+            ELSE
+                ALTER ROLE coral_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD 'coral_test_pass';
+            END IF;
+        END
+        $$;",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("asegurar rol coral_app");
+    sqlx::query("GRANT USAGE ON SCHEMA public TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant usage schema");
+    sqlx::query(
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE empresas, usuarios_empresa, secretos_empresa TO coral_app",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("grant tablas base a coral_app");
+    sqlx::query("GRANT SELECT, INSERT, UPDATE ON TABLE facturas TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant facturas a coral_app");
+    sqlx::query("GRANT SELECT, INSERT ON TABLE facturas_eventos TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant facturas_eventos a coral_app");
+    tx.commit().await.expect("commit rol coral_app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn con_url_usa_la_url_aunque_no_se_requiera() {
+        let url = Some("postgres://postgres@127.0.0.1:55432/coral_test".to_owned());
+        assert_eq!(decidir_url_pruebas(url.clone(), None), Ok(url.clone()));
+        assert_eq!(
+            decidir_url_pruebas(url.clone(), Some("0".to_owned())),
+            Ok(url.clone())
+        );
+        assert_eq!(
+            decidir_url_pruebas(url.clone(), Some("1".to_owned())),
+            Ok(url)
+        );
+    }
+
+    #[test]
+    fn sin_url_y_sin_requerir_omite_la_prueba() {
+        assert_eq!(decidir_url_pruebas(None, None), Ok(None));
+        assert_eq!(decidir_url_pruebas(None, Some("0".to_owned())), Ok(None));
+        assert_eq!(decidir_url_pruebas(Some("   ".to_owned()), None), Ok(None));
+    }
+
+    #[test]
+    fn sin_url_y_con_requerir_falla_con_mensaje_claro() {
+        let resultado = decidir_url_pruebas(None, Some("1".to_owned()));
+        let mensaje = resultado.expect_err("debe fallar");
+        assert!(mensaje.contains("CORAL_TEST_DATABASE_URL"));
+        assert!(mensaje.contains("CORAL_REQUIRE_DB_TESTS=1"));
+
+        assert!(decidir_url_pruebas(Some("  ".to_owned()), Some("1".to_owned())).is_err());
+    }
+}

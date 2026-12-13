@@ -205,7 +205,7 @@ async fn repositorio_aislamiento_entre_empresas() {
         ResultadoEdicion::NoEncontrada
     ));
     assert!(matches!(
-        r.reservar_emision(e.empresa_b, e.usuario_b, fa.id, "clave-x")
+        r.reservar_emision(e.empresa_b, e.usuario_b, fa.id, "clave-x", fa.updated_at)
             .await
             .expect("issue b"),
         ResultadoReserva::NoEncontrada
@@ -232,7 +232,7 @@ async fn repositorio_reemplazar_no_editable() {
         .crear_borrador(e.empresa_a, e.usuario_a, &b, &t)
         .await
         .expect("crear");
-    r.reservar_emision(e.empresa_a, e.usuario_a, f.id, "k-reserva")
+    r.reservar_emision(e.empresa_a, e.usuario_a, f.id, "k-reserva", f.updated_at)
         .await
         .expect("reservar");
     assert!(matches!(
@@ -265,7 +265,7 @@ async fn repositorio_reserva_idempotente_y_conflicto_clave() {
         .expect("crear");
     let clave = "idempotency-1";
     assert!(matches!(
-        r.reservar_emision(e.empresa_a, e.usuario_a, f.id, clave)
+        r.reservar_emision(e.empresa_a, e.usuario_a, f.id, clave, f.updated_at)
             .await
             .expect("r1"),
         ResultadoReserva::Reservada(_)
@@ -275,7 +275,7 @@ async fn repositorio_reserva_idempotente_y_conflicto_clave() {
         1
     );
     assert!(matches!(
-        r.reservar_emision(e.empresa_a, e.usuario_a, f.id, clave)
+        r.reservar_emision(e.empresa_a, e.usuario_a, f.id, clave, f.updated_at)
             .await
             .expect("r2"),
         ResultadoReserva::YaSolicitada(_)
@@ -285,7 +285,7 @@ async fn repositorio_reserva_idempotente_y_conflicto_clave() {
         1
     );
     assert!(matches!(
-        r.reservar_emision(e.empresa_a, e.usuario_a, f.id, "otra-clave")
+        r.reservar_emision(e.empresa_a, e.usuario_a, f.id, "otra-clave", f.updated_at)
             .await
             .expect("r3"),
         ResultadoReserva::Conflicto
@@ -295,10 +295,39 @@ async fn repositorio_reserva_idempotente_y_conflicto_clave() {
         .await
         .expect("crear2");
     assert!(matches!(
-        r.reservar_emision(e.empresa_a, e.usuario_a, f2.id, clave)
+        r.reservar_emision(e.empresa_a, e.usuario_a, f2.id, clave, f2.updated_at)
             .await
             .expect("r4"),
-        ResultadoReserva::Conflicto
+        ResultadoReserva::ClaveEnOtraFactura
+    ));
+}
+
+#[tokio::test]
+async fn repositorio_reserva_rechaza_updated_at_desactualizado() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    insertar_empresa(
+        &e.app_pool,
+        e.empresa_a,
+        &nit_aleatorio(),
+        e.usuario_a,
+        "admin",
+    )
+    .await;
+    let r = repo(&e.app_pool);
+    let b = borrador_minimo();
+    let t = totales_de(&b);
+    let f = r
+        .crear_borrador(e.empresa_a, e.usuario_a, &b, &t)
+        .await
+        .expect("crear");
+    let viejo = f.updated_at - chrono::Duration::seconds(30);
+    assert!(matches!(
+        r.reservar_emision(e.empresa_a, e.usuario_a, f.id, "clave-ts", viejo)
+            .await
+            .expect("reservar"),
+        ResultadoReserva::Desactualizada
     ));
 }
 
@@ -326,12 +355,13 @@ async fn repositorio_reserva_concurrente_misma_clave() {
     let empresa = e.empresa_a;
     let usuario = e.usuario_a;
     let factura_id = f.id;
+    let updated_at = f.updated_at;
     let tareas: Vec<_> = (0..10)
         .map(|_| {
             let pool = pool.clone();
             tokio::spawn(async move {
                 let r = RepositorioFacturasPostgres::nuevo((*pool).clone());
-                r.reservar_emision(empresa, usuario, factura_id, clave)
+                r.reservar_emision(empresa, usuario, factura_id, clave, updated_at)
                     .await
                     .expect("reservar")
             })
@@ -374,13 +404,14 @@ async fn repositorio_reserva_concurrente_claves_distintas() {
     let empresa = e.empresa_a;
     let usuario = e.usuario_a;
     let factura_id = f.id;
+    let updated_at = f.updated_at;
     let tareas: Vec<_> = (0..10)
         .map(|i| {
             let pool = pool.clone();
             let clave = format!("clave-distinta-{i}");
             tokio::spawn(async move {
                 let r = RepositorioFacturasPostgres::nuevo((*pool).clone());
-                r.reservar_emision(empresa, usuario, factura_id, &clave)
+                r.reservar_emision(empresa, usuario, factura_id, &clave, updated_at)
                     .await
                     .expect("reservar")
             })
@@ -419,9 +450,15 @@ async fn repositorio_resultado_emision_estado_destino_no_admitido() {
         .crear_borrador(e.empresa_a, e.usuario_a, &b, &t)
         .await
         .expect("crear");
-    r.reservar_emision(e.empresa_a, e.usuario_a, f.id, "k-estado-dest")
-        .await
-        .expect("reservar");
+    r.reservar_emision(
+        e.empresa_a,
+        e.usuario_a,
+        f.id,
+        "k-estado-dest",
+        f.updated_at,
+    )
+    .await
+    .expect("reservar");
     let antes = r
         .obtener(e.empresa_a, e.usuario_a, f.id)
         .await
@@ -476,7 +513,7 @@ async fn repositorio_autorizada_bloquea_cambios() {
         .crear_borrador(e.empresa_a, e.usuario_a, &b, &t)
         .await
         .expect("crear");
-    r.reservar_emision(e.empresa_a, e.usuario_a, f.id, "k-auth")
+    r.reservar_emision(e.empresa_a, e.usuario_a, f.id, "k-auth", f.updated_at)
         .await
         .expect("reservar");
     let act = ActualizacionEmision {
@@ -509,9 +546,15 @@ async fn repositorio_autorizada_bloquea_cambios() {
         ResultadoActualizacion::EstadoNoAdmitido
     ));
     assert!(matches!(
-        r.reservar_emision(e.empresa_a, e.usuario_a, f.id, "clave-distinta-post-auth")
-            .await
-            .expect("reservar2"),
+        r.reservar_emision(
+            e.empresa_a,
+            e.usuario_a,
+            f.id,
+            "clave-distinta-post-auth",
+            f.updated_at,
+        )
+        .await
+        .expect("reservar2"),
         ResultadoReserva::Conflicto
     ));
 }
@@ -651,4 +694,67 @@ async fn repositorio_listar_rechaza_paginacion_invalida() {
         err,
         InfraError::Dominio(DomainError::PaginacionInvalida)
     ));
+}
+
+#[tokio::test]
+async fn repositorio_numero_duplicado_no_autoriza() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    insertar_empresa(
+        &e.app_pool,
+        e.empresa_a,
+        &nit_aleatorio(),
+        e.usuario_a,
+        "admin",
+    )
+    .await;
+    let r = repo(&e.app_pool);
+    let b = borrador_minimo();
+    let t = totales_de(&b);
+    let f1 = r
+        .crear_borrador(e.empresa_a, e.usuario_a, &b, &t)
+        .await
+        .expect("crear1");
+    let f2 = r
+        .crear_borrador(e.empresa_a, e.usuario_a, &b, &t)
+        .await
+        .expect("crear2");
+    r.reservar_emision(e.empresa_a, e.usuario_a, f1.id, "k-dup-1", f1.updated_at)
+        .await
+        .expect("reservar1");
+    r.reservar_emision(e.empresa_a, e.usuario_a, f2.id, "k-dup-2", f2.updated_at)
+        .await
+        .expect("reservar2");
+    let numero = "FAC-NUM-DUP".to_owned();
+    let act = ActualizacionEmision {
+        estado: EstadoFactura::Authorized,
+        numero: Some(numero.clone()),
+        cufe: Some("cufe-a".to_owned()),
+        referencia_proveedor: Some(Uuid::new_v4().to_string()),
+        mensaje_proveedor: None,
+        tiene_pdf: Some(true),
+        tiene_xml: Some(true),
+        evento: "emision_autorizada".to_owned(),
+        detalle: "primera".to_owned(),
+    };
+    r.registrar_resultado_emision(e.empresa_a, e.usuario_a, f1.id, &act)
+        .await
+        .expect("autoriza1");
+    let act2 = ActualizacionEmision {
+        numero: Some(numero),
+        cufe: Some("cufe-b".to_owned()),
+        ..act.clone()
+    };
+    let err = r
+        .registrar_resultado_emision(e.empresa_a, e.usuario_a, f2.id, &act2)
+        .await
+        .expect_err("numero duplicado");
+    assert!(matches!(err, InfraError::BaseDeDatos(_)));
+    let f2desp = r
+        .obtener(e.empresa_a, e.usuario_a, f2.id)
+        .await
+        .expect("get2")
+        .expect("existe2");
+    assert_eq!(f2desp.estado, EstadoFactura::Submitting);
 }

@@ -125,61 +125,100 @@ impl ClienteMatias {
         con_token: bool,
     ) -> Result<RespuestaHttp, ErrorProveedor> {
         let inicio = Instant::now();
-        let url = format!("{}{}", self.base_url, peticion.ruta);
-        let mut solicitud = self.http.request(peticion.metodo.clone(), &url);
-        if con_token {
-            solicitud = solicitud.bearer_auth(self.token.valor());
-        }
-        solicitud = solicitud.header(reqwest::header::ACCEPT, "application/json");
-        if let Some(cuerpo) = peticion.cuerpo.take() {
-            solicitud = solicitud
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(cuerpo);
-        }
-        let respuesta = solicitud.send().await.map_err(|err| {
-            if err.is_timeout() || err.is_connect() {
-                tracing::warn!(
-                    operacion = peticion.operacion,
-                    ruta = peticion.plantilla,
-                    tiempo_agotado = err.is_timeout(),
-                    "error de red hacia proveedor de facturación"
-                );
-            } else {
-                tracing::warn!(
-                    operacion = peticion.operacion,
-                    ruta = peticion.plantilla,
-                    "error de envío hacia proveedor de facturación"
-                );
-            }
-            ErrorProveedor::NoDisponible
-        })?;
-        let estado = respuesta.status().as_u16();
-        if estado == 429 {
-            tracing::warn!(
-                operacion = peticion.operacion,
-                ruta = peticion.plantilla,
-                empresa_id = %self.empresa_id,
-                "límite de solicitudes al proveedor de facturación"
-            );
-            return Err(ErrorProveedor::Limite);
-        }
-        let latencia_ms = u64::try_from(inicio.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let cuerpo = respuesta
-            .bytes()
-            .await
-            .map_err(|_| ErrorProveedor::NoDisponible)?;
-        tracing::info!(
-            operacion = peticion.operacion,
-            metodo = %peticion.metodo,
-            ruta = peticion.plantilla,
-            estado,
-            latencia_ms,
-            empresa_id = %self.empresa_id,
-            "llamada al proveedor de facturación completada"
+        let solicitud = construir_solicitud(
+            &self.http,
+            &self.base_url,
+            peticion,
+            con_token,
+            self.token.valor(),
         );
-        Ok(RespuestaHttp {
-            estado,
-            cuerpo: cuerpo.to_vec(),
-        })
+        let respuesta = solicitud
+            .send()
+            .await
+            .map_err(|err| clasificar_error_envio(peticion, err))?;
+        if respuesta.status().as_u16() == 429 {
+            return Err(limite_proveedor(peticion, self.empresa_id));
+        }
+        leer_respuesta(self, peticion, inicio, respuesta).await
     }
+}
+
+fn limite_proveedor(peticion: &Peticion, empresa_id: uuid::Uuid) -> ErrorProveedor {
+    tracing::warn!(
+        operacion = peticion.operacion,
+        ruta = peticion.plantilla,
+        empresa_id = %empresa_id,
+        "límite de solicitudes al proveedor de facturación"
+    );
+    ErrorProveedor::Limite
+}
+
+fn construir_solicitud(
+    http: &reqwest::Client,
+    base_url: &str,
+    peticion: &mut Peticion,
+    con_token: bool,
+    token: &str,
+) -> reqwest::RequestBuilder {
+    let url = format!("{base_url}{}", peticion.ruta);
+    let mut solicitud = http.request(peticion.metodo.clone(), &url);
+    if con_token {
+        solicitud = solicitud.bearer_auth(token);
+    }
+    solicitud = solicitud.header(reqwest::header::ACCEPT, "application/json");
+    if let Some(cuerpo) = peticion.cuerpo.take() {
+        solicitud = solicitud
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(cuerpo);
+    }
+    solicitud
+}
+
+fn clasificar_error_envio(peticion: &Peticion, err: reqwest::Error) -> ErrorProveedor {
+    if err.is_timeout() || err.is_connect() {
+        tracing::warn!(
+            operacion = peticion.operacion,
+            ruta = peticion.plantilla,
+            tiempo_agotado = err.is_timeout(),
+            "error de red hacia proveedor de facturación"
+        );
+    } else {
+        tracing::warn!(
+            operacion = peticion.operacion,
+            ruta = peticion.plantilla,
+            "error de envío hacia proveedor de facturación"
+        );
+    }
+    ErrorProveedor::NoDisponible
+}
+
+async fn leer_respuesta(
+    cliente: &ClienteMatias,
+    peticion: &Peticion,
+    inicio: Instant,
+    respuesta: reqwest::Response,
+) -> Result<RespuestaHttp, ErrorProveedor> {
+    let estado = respuesta.status().as_u16();
+    let latencia_ms = u64::try_from(inicio.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let cuerpo = respuesta
+        .bytes()
+        .await
+        .map_err(|_| ErrorProveedor::NoDisponible)?;
+    registrar_llamada(cliente, peticion, estado, latencia_ms);
+    Ok(RespuestaHttp {
+        estado,
+        cuerpo: cuerpo.to_vec(),
+    })
+}
+
+fn registrar_llamada(cliente: &ClienteMatias, peticion: &Peticion, estado: u16, latencia_ms: u64) {
+    tracing::info!(
+        operacion = peticion.operacion,
+        metodo = %peticion.metodo,
+        ruta = peticion.plantilla,
+        estado,
+        latencia_ms,
+        empresa_id = %cliente.empresa_id,
+        "llamada al proveedor de facturación completada"
+    );
 }

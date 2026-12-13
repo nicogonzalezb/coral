@@ -1,129 +1,15 @@
+mod support;
+
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
 use axum::http::{header, HeaderValue, StatusCode};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
-use coral_api::app::{construir_router, AppState};
-use coral_api::auth::{AuthError, ProveedorJwks, VerificadorJwt};
 use coral_domain::{Ambiente, Empresa, MembresiaEmpresa, RolEmpresa};
-use coral_infra::error::InfraError;
-use coral_infra::membresias::RepositorioMembresias;
-use jsonwebtoken::jwk::JwkSet;
-use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
-use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::net::TcpListener;
+use support::{
+    ahora_unix, crear_verificador_y_clave, estado_falso_membresias, firmar_token, servir,
+    ORIGEN_PERMITIDO,
+};
 use uuid::Uuid;
-
-const ISSUER_PRUEBA: &str = "https://auth.coral.test/auth/v1";
-const AUDIENCE_PRUEBA: &str = "authenticated";
-const KID_PRUEBA: &str = "smoke-ec-1";
-const ORIGEN_PERMITIDO: &str = "https://app.coral.test";
-
-struct ProveedorJwksFijo {
-    jwks: JwkSet,
-}
-
-#[async_trait]
-impl ProveedorJwks for ProveedorJwksFijo {
-    async fn descargar_jwks(&self) -> Result<JwkSet, AuthError> {
-        Ok(self.jwks.clone())
-    }
-}
-
-struct RepositorioMembresiasFalso {
-    datos: HashMap<Uuid, Vec<MembresiaEmpresa>>,
-}
-
-#[async_trait]
-impl RepositorioMembresias for RepositorioMembresiasFalso {
-    async fn listar_por_usuario(
-        &self,
-        usuario_id: Uuid,
-    ) -> Result<Vec<MembresiaEmpresa>, InfraError> {
-        Ok(self.datos.get(&usuario_id).cloned().unwrap_or_default())
-    }
-
-    async fn rol_en_empresa(
-        &self,
-        usuario_id: Uuid,
-        empresa_id: Uuid,
-    ) -> Result<Option<coral_domain::RolEmpresa>, InfraError> {
-        let rol = self.datos.get(&usuario_id).and_then(|membresias| {
-            membresias
-                .iter()
-                .find(|m| m.empresa.id == empresa_id)
-                .map(|m| m.rol)
-        });
-        Ok(rol)
-    }
-}
-
-#[derive(Serialize)]
-struct ClaimsPrueba<'a> {
-    sub: &'a str,
-    email: Option<&'a str>,
-    iss: &'a str,
-    aud: &'a str,
-    exp: u64,
-}
-
-fn ahora_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("reloj valido")
-        .as_secs()
-}
-
-fn crear_verificador_y_clave() -> (VerificadorJwt, EncodingKey) {
-    let rng = SystemRandom::new();
-    let pkcs8 =
-        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).expect("pkcs8");
-    let par = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-        .expect("par");
-    let pub_bytes = par.public_key().as_ref();
-    let x = URL_SAFE_NO_PAD.encode(&pub_bytes[1..33]);
-    let y = URL_SAFE_NO_PAD.encode(&pub_bytes[33..65]);
-
-    let jwks: JwkSet = serde_json::from_value(json!({
-        "keys": [{
-            "kty": "EC",
-            "crv": "P-256",
-            "x": x,
-            "y": y,
-            "alg": "ES256",
-            "use": "sig",
-            "kid": KID_PRUEBA
-        }]
-    }))
-    .expect("jwks");
-
-    let verificador = VerificadorJwt::nuevo(
-        Arc::new(ProveedorJwksFijo { jwks }),
-        ISSUER_PRUEBA.to_owned(),
-        AUDIENCE_PRUEBA.to_owned(),
-    );
-    (verificador, EncodingKey::from_ec_der(pkcs8.as_ref()))
-}
-
-fn firmar_token(clave: &EncodingKey, usuario_id: Uuid, email: Option<&str>, exp: u64) -> String {
-    let mut header = Header::new(Algorithm::ES256);
-    header.kid = Some(KID_PRUEBA.to_owned());
-    let sub = usuario_id.to_string();
-    let claims = ClaimsPrueba {
-        sub: &sub,
-        email,
-        iss: ISSUER_PRUEBA,
-        aud: AUDIENCE_PRUEBA,
-        exp,
-    };
-    encode(&header, &claims, clave).expect("firmar")
-}
 
 #[tokio::test]
 async fn smoke_http_real_verifica_health_me_jwt_y_cors() {
@@ -143,24 +29,13 @@ async fn smoke_http_real_verifica_health_me_jwt_y_cors() {
     };
 
     let datos = HashMap::from([(usuario_id, vec![membresia])]);
-    let app = construir_router(
-        AppState {
-            verificador_jwt: verificador,
-            membresias: Arc::new(RepositorioMembresiasFalso { datos }),
-        },
+    let (base_url, servidor) = servir(
+        estado_falso_membresias(verificador, datos),
         vec![HeaderValue::from_static(ORIGEN_PERMITIDO)],
-    );
-
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("enlazar socket efimero");
-    let direccion = listener.local_addr().expect("direccion local");
-    let servidor = tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("servir router");
-    });
+    )
+    .await;
 
     let cliente = reqwest::Client::new();
-    let base_url = format!("http://{direccion}");
 
     let resp_health = cliente
         .get(format!("{base_url}/health"))

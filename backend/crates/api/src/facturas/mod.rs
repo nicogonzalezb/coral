@@ -1,0 +1,61 @@
+mod acceso;
+mod borradores;
+mod calculo;
+mod conciliacion;
+mod config_emision;
+mod consulta;
+mod cuerpo;
+mod documentos;
+mod emision;
+mod errores;
+mod evento_pendiente;
+mod historial;
+mod idempotencia;
+mod proveedor_api;
+mod respuesta_factura;
+mod respuestas;
+mod resultado_emision;
+mod solicitud;
+
+use axum::routing::{get, post};
+use axum::Router;
+
+use crate::app::AppState;
+use borradores::{actualizar_factura, crear_factura, listar_facturas, obtener_factura};
+use calculo::calcular_totales;
+use conciliacion::conciliar_factura;
+use documentos::descargar_documento;
+use emision::emitir_factura;
+use historial::historial_proveedor;
+
+pub fn rutas_facturas() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/companies/{company_id}/invoices",
+            get(listar_facturas).post(crear_factura),
+        )
+        .route(
+            "/companies/{company_id}/invoices/provider-history",
+            get(historial_proveedor),
+        )
+        .route(
+            "/companies/{company_id}/invoices/calculate",
+            post(calcular_totales),
+        )
+        .route(
+            "/companies/{company_id}/invoices/{invoice_id}/issue",
+            post(emitir_factura),
+        )
+        .route(
+            "/companies/{company_id}/invoices/{invoice_id}/reconcile",
+            post(conciliar_factura),
+        )
+        .route(
+            "/companies/{company_id}/invoices/{invoice_id}/documents/{kind}",
+            get(descargar_documento),
+        )
+        .route(
+            "/companies/{company_id}/invoices/{invoice_id}",
+            get(obtener_factura).patch(actualizar_factura),
+        )
+}

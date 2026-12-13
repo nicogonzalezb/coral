@@ -23,33 +23,48 @@ impl LimitadorMatias {
 
     pub async fn esperar_cupo(&self, base_url: &str) {
         loop {
-            let espera = {
-                let mut mapa = self.interior.lock().await;
-                let cola = mapa.entry(base_url.to_owned()).or_default();
-                podar(cola);
-                if cola.len() < MAX_PETICIONES {
-                    cola.push_back(Instant::now());
-                    None
-                } else {
-                    cola.front()
-                        .map(|mas_antiguo| VENTANA.saturating_sub(mas_antiguo.elapsed()))
-                }
-            };
-            match espera {
-                None => return,
-                Some(duracion) if duracion.is_zero() => continue,
-                Some(duracion) => {
-                    tracing::warn!(
-                        operacion = "limitador_matias",
-                        base_url,
-                        espera_ms = duracion.as_millis() as u64,
-                        "esperando cupo en límite del proveedor"
-                    );
-                    tokio::time::sleep(duracion).await;
-                }
+            match reservar_o_espera(self, base_url).await {
+                CupoListo::Adquirido => return,
+                CupoListo::Reintentar => continue,
+                CupoListo::Dormir(duracion) => dormir_cupo(base_url, duracion).await,
             }
         }
     }
+}
+
+enum CupoListo {
+    Adquirido,
+    Reintentar,
+    Dormir(Duration),
+}
+
+async fn reservar_o_espera(lim: &LimitadorMatias, base_url: &str) -> CupoListo {
+    let mut mapa = lim.interior.lock().await;
+    let cola = mapa.entry(base_url.to_owned()).or_default();
+    podar(cola);
+    if cola.len() < MAX_PETICIONES {
+        cola.push_back(Instant::now());
+        return CupoListo::Adquirido;
+    }
+    let Some(mas_antiguo) = cola.front() else {
+        return CupoListo::Reintentar;
+    };
+    let duracion = VENTANA.saturating_sub(mas_antiguo.elapsed());
+    if duracion.is_zero() {
+        CupoListo::Reintentar
+    } else {
+        CupoListo::Dormir(duracion)
+    }
+}
+
+async fn dormir_cupo(base_url: &str, duracion: Duration) {
+    tracing::warn!(
+        operacion = "limitador_matias",
+        base_url,
+        espera_ms = duracion.as_millis() as u64,
+        "esperando cupo en límite del proveedor"
+    );
+    tokio::time::sleep(duracion).await;
 }
 
 fn podar(instantes: &mut VecDeque<Instant>) {

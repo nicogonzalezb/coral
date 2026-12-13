@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use chrono::NaiveDate;
 use coral_domain::{Ambiente, ContextoTenant, TipoSecreto};
 use sqlx::{PgPool, Row};
@@ -5,6 +6,37 @@ use uuid::Uuid;
 
 use crate::db::iniciar_tx_tenant;
 use crate::error::InfraError;
+
+#[async_trait]
+pub trait RepositorioConfiguracionEmision: Send + Sync {
+    async fn cargar(
+        &self,
+        empresa_id: Uuid,
+        usuario_id: Uuid,
+    ) -> Result<Option<ConfiguracionEmision>, InfraError>;
+}
+
+#[derive(Clone)]
+pub struct PostgresRepositorioConfiguracionEmision {
+    pool: PgPool,
+}
+
+impl PostgresRepositorioConfiguracionEmision {
+    pub fn nuevo(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl RepositorioConfiguracionEmision for PostgresRepositorioConfiguracionEmision {
+    async fn cargar(
+        &self,
+        empresa_id: Uuid,
+        usuario_id: Uuid,
+    ) -> Result<Option<ConfiguracionEmision>, InfraError> {
+        cargar_configuracion_emision(&self.pool, empresa_id, usuario_id).await
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolucionEmpresa {
@@ -35,7 +67,22 @@ pub async fn cargar_configuracion_emision(
 ) -> Result<Option<ConfiguracionEmision>, InfraError> {
     let contexto = ContextoTenant::empresa_y_usuario(empresa_id, usuario_id);
     let mut tx = iniciar_tx_tenant(pool, contexto).await?;
-    let fila = sqlx::query(
+    let fila = consultar_empresa_emision(&mut tx, empresa_id).await?;
+    tx.commit().await?;
+    let Some(fila) = fila else {
+        log_empresa_emision_ausente(empresa_id);
+        return Ok(None);
+    };
+    let config = mapear_configuracion(empresa_id, &fila)?;
+    log_config_emision_cargada(empresa_id, &config);
+    Ok(Some(config))
+}
+
+async fn consultar_empresa_emision(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: Uuid,
+) -> Result<Option<sqlx::postgres::PgRow>, InfraError> {
+    sqlx::query(
         "SELECT e.nit, e.dv, e.razon_social, e.ambiente, e.matias_client_uuid,
                 e.resolucion_numero, e.resolucion_prefijo,
                 e.resolucion_rango_desde, e.resolucion_rango_hasta,
@@ -49,27 +96,30 @@ pub async fn cargar_configuracion_emision(
     )
     .bind(empresa_id)
     .bind(TipoSecreto::MatiasToken.como_str())
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
-    .map_err(|err| {
-        tracing::error!(
-            operacion = "cargar_configuracion_emision",
-            empresa_id = %empresa_id,
-            error = %err,
-            "error al cargar configuracion de emision"
-        );
-        InfraError::from(err)
-    })?;
-    tx.commit().await?;
-    let Some(fila) = fila else {
-        tracing::warn!(
-            operacion = "cargar_configuracion_emision",
-            empresa_id = %empresa_id,
-            "empresa no encontrada"
-        );
-        return Ok(None);
-    };
-    let config = mapear_configuracion(empresa_id, &fila)?;
+    .map_err(|err| log_error_config_emision(empresa_id, err))
+}
+
+fn log_error_config_emision(empresa_id: Uuid, err: sqlx::Error) -> InfraError {
+    tracing::error!(
+        operacion = "cargar_configuracion_emision",
+        empresa_id = %empresa_id,
+        error = %err,
+        "error al cargar configuracion de emision"
+    );
+    InfraError::from(err)
+}
+
+fn log_empresa_emision_ausente(empresa_id: Uuid) {
+    tracing::warn!(
+        operacion = "cargar_configuracion_emision",
+        empresa_id = %empresa_id,
+        "empresa no encontrada"
+    );
+}
+
+fn log_config_emision_cargada(empresa_id: Uuid, config: &ConfiguracionEmision) {
     tracing::info!(
         operacion = "cargar_configuracion_emision",
         empresa_id = %empresa_id,
@@ -77,7 +127,6 @@ pub async fn cargar_configuracion_emision(
         tiene_token_matias = config.tiene_token_matias,
         "configuracion de emision cargada"
     );
-    Ok(Some(config))
 }
 
 fn mapear_configuracion(
@@ -100,34 +149,51 @@ fn mapear_configuracion(
 }
 
 fn leer_resolucion(fila: &sqlx::postgres::PgRow) -> Result<Option<ResolucionEmpresa>, InfraError> {
-    let numero: Option<String> = fila.try_get("resolucion_numero")?;
-    let prefijo: Option<String> = fila.try_get("resolucion_prefijo")?;
-    let rango_desde: Option<i64> = fila.try_get("resolucion_rango_desde")?;
-    let rango_hasta: Option<i64> = fila.try_get("resolucion_rango_hasta")?;
-    let fecha_desde: Option<NaiveDate> = fila.try_get("resolucion_fecha_desde")?;
-    let fecha_hasta: Option<NaiveDate> = fila.try_get("resolucion_fecha_hasta")?;
-    Ok(
-        match (
-            numero,
-            prefijo,
-            rango_desde,
-            rango_hasta,
-            fecha_desde,
-            fecha_hasta,
-        ) {
-            (Some(n), Some(p), Some(a), Some(b), Some(c), Some(d))
-                if !n.is_empty() && !p.is_empty() =>
-            {
-                Some(ResolucionEmpresa {
-                    numero: n,
-                    prefijo: p,
-                    rango_desde: a,
-                    rango_hasta: b,
-                    fecha_desde: c,
-                    fecha_hasta: d,
-                })
-            }
-            _ => None,
-        },
-    )
+    let campos = campos_resolucion_fila(fila)?;
+    Ok(resolucion_desde_campos(campos))
+}
+
+struct CamposResolucion {
+    numero: Option<String>,
+    prefijo: Option<String>,
+    rango_desde: Option<i64>,
+    rango_hasta: Option<i64>,
+    fecha_desde: Option<NaiveDate>,
+    fecha_hasta: Option<NaiveDate>,
+}
+
+fn campos_resolucion_fila(fila: &sqlx::postgres::PgRow) -> Result<CamposResolucion, InfraError> {
+    Ok(CamposResolucion {
+        numero: fila.try_get("resolucion_numero")?,
+        prefijo: fila.try_get("resolucion_prefijo")?,
+        rango_desde: fila.try_get("resolucion_rango_desde")?,
+        rango_hasta: fila.try_get("resolucion_rango_hasta")?,
+        fecha_desde: fila.try_get("resolucion_fecha_desde")?,
+        fecha_hasta: fila.try_get("resolucion_fecha_hasta")?,
+    })
+}
+
+fn resolucion_desde_campos(campos: CamposResolucion) -> Option<ResolucionEmpresa> {
+    match (
+        campos.numero,
+        campos.prefijo,
+        campos.rango_desde,
+        campos.rango_hasta,
+        campos.fecha_desde,
+        campos.fecha_hasta,
+    ) {
+        (Some(n), Some(p), Some(a), Some(b), Some(c), Some(d))
+            if !n.is_empty() && !p.is_empty() =>
+        {
+            Some(ResolucionEmpresa {
+                numero: n,
+                prefijo: p,
+                rango_desde: a,
+                rango_hasta: b,
+                fecha_desde: c,
+                fecha_hasta: d,
+            })
+        }
+        _ => None,
+    }
 }

@@ -1,0 +1,55 @@
+use chrono::NaiveDate;
+use coral_domain::TipoSecreto;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+pub async fn sembrar_resolucion_y_token(admin: &PgPool, empresa_id: Uuid) {
+    sqlx::query(
+        "UPDATE empresas SET resolucion_numero = $2, resolucion_prefijo = $3,
+         resolucion_rango_desde = $4, resolucion_rango_hasta = $5,
+         resolucion_fecha_desde = $6, resolucion_fecha_hasta = $7
+         WHERE id = $1",
+    )
+    .bind(empresa_id)
+    .bind("18760000001")
+    .bind("SETT")
+    .bind(1_i64)
+    .bind(5000_i64)
+    .bind(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap())
+    .bind(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap())
+    .execute(admin)
+    .await
+    .expect("resolucion");
+    let nonce = [0_u8; 12];
+    sqlx::query(
+        "INSERT INTO secretos_empresa (empresa_id, tipo, valor_cifrado, nonce)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (empresa_id, tipo) DO NOTHING",
+    )
+    .bind(empresa_id)
+    .bind(TipoSecreto::MatiasToken.como_str())
+    .bind(vec![0_u8; 16])
+    .bind(nonce.as_slice())
+    .execute(admin)
+    .await
+    .expect("token");
+}
+
+pub async fn sembrar_solo_resolucion(admin: &PgPool, empresa_id: Uuid) {
+    sqlx::query(
+        "UPDATE empresas SET resolucion_numero = $2, resolucion_prefijo = $3,
+         resolucion_rango_desde = $4, resolucion_rango_hasta = $5,
+         resolucion_fecha_desde = $6, resolucion_fecha_hasta = $7
+         WHERE id = $1",
+    )
+    .bind(empresa_id)
+    .bind("18760000001")
+    .bind("SETT")
+    .bind(1_i64)
+    .bind(5000_i64)
+    .bind(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap())
+    .bind(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap())
+    .execute(admin)
+    .await
+    .expect("resolucion sin token");
+}

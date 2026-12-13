@@ -1,0 +1,77 @@
+use axum::http::StatusCode;
+use coral_infra::facturacion::ErrorProveedor;
+use coral_infra::facturacion::{ReferenciaDocumento, TipoDocumento};
+use coral_infra::facturas::FacturaRegistro;
+
+use super::errores::ErrorApi;
+
+pub fn referencia_desde_factura(registro: &FacturaRegistro) -> ReferenciaDocumento {
+    ReferenciaDocumento {
+        factura_id: registro.id,
+        cufe: registro.cufe.clone(),
+        referencia_proveedor: registro.referencia_proveedor.clone(),
+        numero: registro.numero.clone(),
+    }
+}
+
+pub fn tipo_documento_desde_kind(kind: &str) -> Result<TipoDocumento, ErrorApi> {
+    match kind {
+        "pdf" => Ok(TipoDocumento::Pdf),
+        "xml" => Ok(TipoDocumento::Xml),
+        _ => Err(ErrorApi::no_encontrado()),
+    }
+}
+
+pub fn error_proveedor_emision(err: ErrorProveedor) -> ErrorApi {
+    match err {
+        ErrorProveedor::NoDisponible
+        | ErrorProveedor::RespuestaInvalida
+        | ErrorProveedor::Limite => ErrorApi::Proveedor,
+        ErrorProveedor::TokenFaltante => ErrorApi::Detalle(
+            StatusCode::CONFLICT,
+            "Falta configurar el token del proveedor de facturación.",
+        ),
+        ErrorProveedor::TokenInvalido => ErrorApi::Detalle(
+            StatusCode::CONFLICT,
+            "El token del proveedor de facturación no es válido.",
+        ),
+        ErrorProveedor::ConfiguracionIncompleta(detalle) => {
+            ErrorApi::Detalle(StatusCode::CONFLICT, detalle_configuracion(detalle))
+        }
+    }
+}
+
+pub fn error_proveedor_consulta(err: ErrorProveedor) -> ErrorApi {
+    match err {
+        ErrorProveedor::TokenFaltante => ErrorApi::Detalle(
+            StatusCode::CONFLICT,
+            "Falta configurar el token del proveedor de facturación.",
+        ),
+        ErrorProveedor::NoDisponible
+        | ErrorProveedor::RespuestaInvalida
+        | ErrorProveedor::Limite
+        | ErrorProveedor::TokenInvalido
+        | ErrorProveedor::ConfiguracionIncompleta(_) => ErrorApi::Proveedor,
+    }
+}
+
+fn detalle_configuracion(detalle: &'static str) -> &'static str {
+    if detalle == "tipo de documento del cliente no soportado" {
+        "El tipo de documento del cliente no está soportado."
+    } else {
+        "Falta completar la configuración de facturación."
+    }
+}
+
+pub fn sanitizar_nombre_archivo(valor: &str) -> String {
+    valor
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}

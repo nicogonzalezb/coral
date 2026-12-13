@@ -1,0 +1,227 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use coral_infra::facturacion::{
+    DatosAutorizacion, Documento, EmisionPreparada, ErrorProveedor, EstadoRemoto, FabricaProveedor,
+    FiltroHistorial, PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento, RegistroHistorial,
+    ResultadoEmision, SolicitudEmision, TipoDocumento,
+};
+use uuid::Uuid;
+
+#[derive(Default)]
+pub struct ContadoresProveedor {
+    pub para_empresa: AtomicUsize,
+    pub preparar_emision: AtomicUsize,
+    pub emitir: AtomicUsize,
+    pub consultar_estado: AtomicUsize,
+    pub descargar_documento: AtomicUsize,
+    pub historial: AtomicUsize,
+}
+
+pub struct EstadoProveedorFalso {
+    pub contadores: ContadoresProveedor,
+    preparar_error: Mutex<Option<ErrorProveedor>>,
+    pub ultima_cantidad_emitida: Mutex<Option<String>>,
+    pub emitir_colas: Mutex<Vec<ResultadoEmision>>,
+    pub consultar_colas: Mutex<Vec<Result<EstadoRemoto, ErrorProveedor>>>,
+    pub descargar_respuesta: Mutex<Option<Documento>>,
+    pub historial_respuesta: Mutex<Result<PaginaHistorial, ErrorProveedor>>,
+}
+
+impl EstadoProveedorFalso {
+    pub fn nuevo() -> Arc<Self> {
+        Arc::new(Self {
+            contadores: ContadoresProveedor::default(),
+            preparar_error: Mutex::new(None),
+            ultima_cantidad_emitida: Mutex::new(None),
+            emitir_colas: Mutex::new(vec![resultado_autorizado_default()]),
+            consultar_colas: Mutex::new(Vec::new()),
+            descargar_respuesta: Mutex::new(Some(documento_pdf())),
+            historial_respuesta: Mutex::new(Ok(pagina_historial_vacia())),
+        })
+    }
+
+    pub fn encolar_emitir(self: &Arc<Self>, resultados: Vec<ResultadoEmision>) {
+        *self.emitir_colas.lock().unwrap() = resultados;
+    }
+
+    pub fn fijar_preparar_error(self: &Arc<Self>, error: ErrorProveedor) {
+        *self.preparar_error.lock().unwrap() = Some(error);
+    }
+}
+
+pub struct FabricaProveedorFalsa {
+    pub estado: Arc<EstadoProveedorFalso>,
+}
+
+impl FabricaProveedorFalsa {
+    pub fn nueva() -> Arc<Self> {
+        Arc::new(Self {
+            estado: EstadoProveedorFalso::nuevo(),
+        })
+    }
+}
+
+#[async_trait]
+impl FabricaProveedor for FabricaProveedorFalsa {
+    async fn para_empresa(
+        &self,
+        _: Uuid,
+        _: Uuid,
+    ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor> {
+        self.estado
+            .contadores
+            .para_empresa
+            .fetch_add(1, Ordering::SeqCst);
+        Ok(Arc::new(ProveedorFacturacionFalso {
+            estado: Arc::clone(&self.estado),
+        }))
+    }
+}
+
+struct ProveedorFacturacionFalso {
+    estado: Arc<EstadoProveedorFalso>,
+}
+
+#[async_trait]
+impl ProveedorFacturacion for ProveedorFacturacionFalso {
+    async fn preparar_emision(
+        &self,
+        solicitud: &SolicitudEmision,
+    ) -> Result<EmisionPreparada, ErrorProveedor> {
+        self.estado
+            .contadores
+            .preparar_emision
+            .fetch_add(1, Ordering::SeqCst);
+        if let Some(err) = self.estado.preparar_error.lock().unwrap().take() {
+            return Err(err);
+        }
+        let cantidad = solicitud.borrador.items.first().map(|i| i.quantity.clone());
+        *self.estado.ultima_cantidad_emitida.lock().unwrap() = cantidad;
+        Ok(EmisionPreparada::para_pruebas(
+            solicitud.factura_id,
+            solicitud.empresa_id,
+            solicitud.totales.impuesto,
+        ))
+    }
+
+    async fn emitir(&self, _preparada: &EmisionPreparada) -> ResultadoEmision {
+        self.estado.contadores.emitir.fetch_add(1, Ordering::SeqCst);
+        let mut cola = self.estado.emitir_colas.lock().unwrap();
+        if cola.is_empty() {
+            return ResultadoEmision::Desconocida {
+                motivo: "cola de emision vacia en prueba",
+            };
+        }
+        cola.remove(0)
+    }
+
+    async fn consultar_estado(
+        &self,
+        _: &ReferenciaDocumento,
+    ) -> Result<EstadoRemoto, ErrorProveedor> {
+        self.estado
+            .contadores
+            .consultar_estado
+            .fetch_add(1, Ordering::SeqCst);
+        let mut cola = self.estado.consultar_colas.lock().unwrap();
+        if cola.is_empty() {
+            return Ok(EstadoRemoto::NoEncontrada);
+        }
+        cola.remove(0)
+    }
+
+    async fn descargar_documento(
+        &self,
+        _: &ReferenciaDocumento,
+        _: TipoDocumento,
+    ) -> Result<Option<Documento>, ErrorProveedor> {
+        self.estado
+            .contadores
+            .descargar_documento
+            .fetch_add(1, Ordering::SeqCst);
+        Ok(self.estado.descargar_respuesta.lock().unwrap().clone())
+    }
+
+    async fn historial(&self, _: &FiltroHistorial) -> Result<PaginaHistorial, ErrorProveedor> {
+        self.estado
+            .contadores
+            .historial
+            .fetch_add(1, Ordering::SeqCst);
+        clone_resultado_historial(&self.estado.historial_respuesta.lock().unwrap())
+    }
+}
+
+pub fn resultado_autorizado_default() -> ResultadoEmision {
+    ResultadoEmision::Autorizada(DatosAutorizacion {
+        numero: Some("FV-1".to_owned()),
+        cufe: Some("cufe-prueba".to_owned()),
+        referencia_proveedor: Some("ref-prueba".to_owned()),
+        tiene_pdf: true,
+        tiene_xml: true,
+        impuestos_reportados_vacios: false,
+    })
+}
+
+pub fn resultado_iva_vacio() -> ResultadoEmision {
+    ResultadoEmision::Autorizada(DatosAutorizacion {
+        numero: Some("FV-2".to_owned()),
+        cufe: Some("cufe-2".to_owned()),
+        referencia_proveedor: Some("ref-2".to_owned()),
+        tiene_pdf: true,
+        tiene_xml: true,
+        impuestos_reportados_vacios: true,
+    })
+}
+
+pub fn emitir_autorizada_sin_cufe() -> Vec<ResultadoEmision> {
+    vec![ResultadoEmision::Autorizada(DatosAutorizacion {
+        numero: Some("FV-SIN-CUFE".to_owned()),
+        cufe: None,
+        referencia_proveedor: Some("ref-incompleta".to_owned()),
+        tiene_pdf: false,
+        tiene_xml: false,
+        impuestos_reportados_vacios: false,
+    })]
+}
+
+pub fn documento_pdf() -> Documento {
+    Documento {
+        content_type: "application/pdf".to_owned(),
+        bytes: vec![0x25, 0x50, 0x44, 0x46],
+    }
+}
+
+fn clone_resultado_historial(
+    valor: &Result<PaginaHistorial, ErrorProveedor>,
+) -> Result<PaginaHistorial, ErrorProveedor> {
+    match valor {
+        Ok(p) => Ok(p.clone()),
+        Err(ErrorProveedor::NoDisponible) => Err(ErrorProveedor::NoDisponible),
+        Err(ErrorProveedor::RespuestaInvalida) => Err(ErrorProveedor::RespuestaInvalida),
+        Err(ErrorProveedor::Limite) => Err(ErrorProveedor::Limite),
+        Err(ErrorProveedor::TokenFaltante) => Err(ErrorProveedor::TokenFaltante),
+        Err(ErrorProveedor::TokenInvalido) => Err(ErrorProveedor::TokenInvalido),
+        Err(ErrorProveedor::ConfiguracionIncompleta(m)) => {
+            Err(ErrorProveedor::ConfiguracionIncompleta(m))
+        }
+    }
+}
+
+fn pagina_historial_vacia() -> PaginaHistorial {
+    PaginaHistorial {
+        items: vec![RegistroHistorial {
+            provider_reference: Some("r1".to_owned()),
+            number: Some("100".to_owned()),
+            issue_date: Some("2026-01-01".to_owned()),
+            customer_name: Some("Cliente".to_owned()),
+            customer_document: Some("900".to_owned()),
+            total: Some("1000.00".to_owned()),
+            status: Some("authorized".to_owned()),
+        }],
+        page: 1,
+        limit: 50,
+        total: 1,
+    }
+}

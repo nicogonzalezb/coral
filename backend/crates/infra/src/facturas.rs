@@ -50,6 +50,8 @@ pub enum ResultadoReserva {
     YaSolicitada(Box<FacturaRegistro>),
     NoEncontrada,
     Conflicto,
+    ClaveEnOtraFactura,
+    Desactualizada,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +114,7 @@ pub trait RepositorioFacturas: Send + Sync {
         usuario_id: Uuid,
         factura_id: Uuid,
         clave: &str,
+        updated_at_esperado: DateTime<Utc>,
     ) -> Result<ResultadoReserva, InfraError>;
 
     async fn registrar_resultado_emision(
@@ -239,25 +242,13 @@ impl RepositorioFacturas for RepositorioFacturasPostgres {
         usuario_id: Uuid,
         factura_id: Uuid,
         clave: &str,
+        updated_at_esperado: DateTime<Utc>,
     ) -> Result<ResultadoReserva, InfraError> {
         let mut tx = tx_tenant(&self.pool, empresa_id, usuario_id).await?;
-        let resultado = reservar_emision_tx(&mut tx, empresa_id, factura_id, clave).await?;
-        match &resultado {
-            ResultadoReserva::Reservada(_) | ResultadoReserva::YaSolicitada(_) => {
-                tx.commit().await.map_err(log_db(
-                    "reservar_emision_commit",
-                    empresa_id,
-                    Some(factura_id),
-                ))?;
-            }
-            ResultadoReserva::NoEncontrada | ResultadoReserva::Conflicto => {
-                tx.rollback().await.map_err(log_db(
-                    "reservar_emision_rollback",
-                    empresa_id,
-                    Some(factura_id),
-                ))?;
-            }
-        }
+        let resultado =
+            reservar_emision_tx(&mut tx, empresa_id, factura_id, clave, updated_at_esperado)
+                .await?;
+        cerrar_tx_reserva(tx, empresa_id, factura_id, &resultado).await?;
         log_reserva("reservar_emision", empresa_id, factura_id, &resultado);
         Ok(resultado)
     }
@@ -309,6 +300,31 @@ impl RepositorioFacturas for RepositorioFacturasPostgres {
             "evento de factura registrado"
         );
         Ok(())
+    }
+}
+
+async fn cerrar_tx_reserva(
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: Uuid,
+    factura_id: Uuid,
+    resultado: &ResultadoReserva,
+) -> Result<(), InfraError> {
+    match resultado {
+        ResultadoReserva::Reservada(_) | ResultadoReserva::YaSolicitada(_) => {
+            tx.commit().await.map_err(log_db(
+                "reservar_emision_commit",
+                empresa_id,
+                Some(factura_id),
+            ))
+        }
+        ResultadoReserva::NoEncontrada
+        | ResultadoReserva::Conflicto
+        | ResultadoReserva::ClaveEnOtraFactura
+        | ResultadoReserva::Desactualizada => tx.rollback().await.map_err(log_db(
+            "reservar_emision_rollback",
+            empresa_id,
+            Some(factura_id),
+        )),
     }
 }
 
@@ -550,6 +566,16 @@ async fn reemplazar_borrador_tx(
     if actual.estado != EstadoFactura::Draft {
         return Ok(ResultadoEdicion::NoEditable);
     }
+    completar_reemplazo_borrador(tx, empresa_id, factura_id, payload, totales).await
+}
+
+async fn completar_reemplazo_borrador(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: Uuid,
+    factura_id: Uuid,
+    payload: Value,
+    totales: &Totales,
+) -> Result<ResultadoEdicion, InfraError> {
     let registro =
         ejecutar_reemplazo_borrador(tx, empresa_id, factura_id, payload, totales).await?;
     insertar_evento(
@@ -570,26 +596,40 @@ async fn ejecutar_reemplazo_borrador(
     payload: Value,
     totales: &Totales,
 ) -> Result<FacturaRegistro, InfraError> {
-    let fila = sqlx::query(&format!(
+    let fila = actualizar_borrador_sql(tx, empresa_id, factura_id, payload, totales).await?;
+    mapear_factura(&fila)
+}
+
+async fn actualizar_borrador_sql(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: Uuid,
+    factura_id: Uuid,
+    payload: Value,
+    totales: &Totales,
+) -> Result<sqlx::postgres::PgRow, InfraError> {
+    sqlx::query(&sql_reemplazo_borrador())
+        .bind(factura_id)
+        .bind(empresa_id)
+        .bind(payload)
+        .bind(totales.subtotal)
+        .bind(totales.descuento)
+        .bind(totales.impuesto)
+        .bind(totales.total)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(log_db(
+            "ejecutar_reemplazo_borrador",
+            empresa_id,
+            Some(factura_id),
+        ))
+}
+
+fn sql_reemplazo_borrador() -> String {
+    format!(
         "UPDATE facturas f SET payload = $3, subtotal = $4, descuento = $5, impuesto = $6, total = $7
          WHERE f.id = $1 AND f.empresa_id = $2 AND f.estado = 'draft'
          RETURNING {COLS_FACTURA}"
-    ))
-    .bind(factura_id)
-    .bind(empresa_id)
-    .bind(payload)
-    .bind(totales.subtotal)
-    .bind(totales.descuento)
-    .bind(totales.impuesto)
-    .bind(totales.total)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(log_db(
-        "ejecutar_reemplazo_borrador",
-        empresa_id,
-        Some(factura_id),
-    ))?;
-    mapear_factura(&fila)
+    )
 }
 
 async fn reservar_emision_tx(
@@ -597,6 +637,7 @@ async fn reservar_emision_tx(
     empresa_id: Uuid,
     factura_id: Uuid,
     clave: &str,
+    updated_at_esperado: DateTime<Utc>,
 ) -> Result<ResultadoReserva, InfraError> {
     let actual = match bloquear_factura(tx, empresa_id, factura_id).await? {
         None => return Ok(ResultadoReserva::NoEncontrada),
@@ -608,7 +649,7 @@ async fn reservar_emision_tx(
     if actual.estado != EstadoFactura::Draft || actual.clave_idempotencia.is_some() {
         return Ok(ResultadoReserva::Conflicto);
     }
-    intentar_primera_reserva(tx, empresa_id, factura_id, clave).await
+    intentar_primera_reserva(tx, empresa_id, factura_id, clave, updated_at_esperado).await
 }
 
 async fn intentar_primera_reserva(
@@ -616,13 +657,15 @@ async fn intentar_primera_reserva(
     empresa_id: Uuid,
     factura_id: Uuid,
     clave: &str,
+    updated_at_esperado: DateTime<Utc>,
 ) -> Result<ResultadoReserva, InfraError> {
-    match actualizar_reserva(tx, empresa_id, factura_id, clave).await {
-        Ok(registro) => completar_reserva_emision(tx, empresa_id, factura_id, registro).await,
+    match actualizar_reserva(tx, empresa_id, factura_id, clave, updated_at_esperado).await {
+        Ok(Some(registro)) => completar_reserva_emision(tx, empresa_id, factura_id, registro).await,
+        Ok(None) => Ok(ResultadoReserva::Desactualizada),
         Err(InfraError::BaseDeDatos(sqlx::Error::Database(db)))
             if db.code().as_deref() == Some("23505") =>
         {
-            Ok(ResultadoReserva::Conflicto)
+            Ok(ResultadoReserva::ClaveEnOtraFactura)
         }
         Err(err) => Err(err),
     }
@@ -650,19 +693,22 @@ async fn actualizar_reserva(
     empresa_id: Uuid,
     factura_id: Uuid,
     clave: &str,
-) -> Result<FacturaRegistro, InfraError> {
+    updated_at_esperado: DateTime<Utc>,
+) -> Result<Option<FacturaRegistro>, InfraError> {
     let fila = sqlx::query(&format!(
         "UPDATE facturas f SET estado = 'submitting', clave_idempotencia = $3
-         WHERE f.id = $1 AND f.empresa_id = $2 AND f.estado = 'draft' AND f.clave_idempotencia IS NULL
+         WHERE f.id = $1 AND f.empresa_id = $2 AND f.estado = 'draft'
+           AND f.clave_idempotencia IS NULL AND f.updated_at = $4
          RETURNING {COLS_FACTURA}"
     ))
     .bind(factura_id)
     .bind(empresa_id)
     .bind(clave)
-    .fetch_one(&mut **tx)
+    .bind(updated_at_esperado)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(log_db("actualizar_reserva", empresa_id, Some(factura_id)))?;
-    mapear_factura(&fila)
+    fila.as_ref().map(mapear_factura).transpose()
 }
 
 async fn registrar_resultado_tx(
@@ -737,13 +783,16 @@ async fn actualizar_factura_resultado(
     factura_id: Uuid,
     actualizacion: &ActualizacionEmision,
 ) -> Result<Option<sqlx::postgres::PgRow>, InfraError> {
-    let sql = format!(
-        "UPDATE facturas f SET estado = $3, numero = COALESCE($4, f.numero), cufe = COALESCE($5, f.cufe),
-         referencia_proveedor = COALESCE($6, f.referencia_proveedor), mensaje_proveedor = COALESCE($7, f.mensaje_proveedor),
-         tiene_pdf = COALESCE($8, f.tiene_pdf), tiene_xml = COALESCE($9, f.tiene_xml)
-         WHERE f.id = $1 AND f.empresa_id = $2 AND f.estado IN ('submitting', 'unknown') RETURNING {COLS_FACTURA}"
-    );
-    sqlx::query(&sql)
+    ejecutar_sql_actualizacion_resultado(tx, empresa_id, factura_id, actualizacion).await
+}
+
+async fn ejecutar_sql_actualizacion_resultado(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: Uuid,
+    factura_id: Uuid,
+    actualizacion: &ActualizacionEmision,
+) -> Result<Option<sqlx::postgres::PgRow>, InfraError> {
+    sqlx::query(&sql_actualizar_resultado_emision())
         .bind(factura_id)
         .bind(empresa_id)
         .bind(actualizacion.estado.as_str())
@@ -755,11 +804,36 @@ async fn actualizar_factura_resultado(
         .bind(actualizacion.tiene_xml)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(log_db(
-            "actualizar_factura_resultado",
-            empresa_id,
-            Some(factura_id),
-        ))
+        .map_err(|err| {
+            registrar_log_numero_duplicado(empresa_id, factura_id, &err);
+            log_db("actualizar_factura_resultado", empresa_id, Some(factura_id))(err)
+        })
+}
+
+fn registrar_log_numero_duplicado(empresa_id: Uuid, factura_id: Uuid, err: &sqlx::Error) {
+    if let sqlx::Error::Database(ref db) = err {
+        if db.code().as_deref() == Some("23505")
+            && db
+                .constraint()
+                .is_some_and(|c| c == "ux_facturas_empresa_numero")
+        {
+            tracing::error!(
+                operacion = "numero_factura_duplicado",
+                empresa_id = %empresa_id,
+                factura_id = %factura_id,
+                "numero de factura ya registrado en la empresa"
+            );
+        }
+    }
+}
+
+fn sql_actualizar_resultado_emision() -> String {
+    format!(
+        "UPDATE facturas f SET estado = $3, numero = COALESCE($4, f.numero), cufe = COALESCE($5, f.cufe),
+         referencia_proveedor = COALESCE($6, f.referencia_proveedor), mensaje_proveedor = COALESCE($7, f.mensaje_proveedor),
+         tiene_pdf = COALESCE($8, f.tiene_pdf), tiene_xml = COALESCE($9, f.tiene_xml)
+         WHERE f.id = $1 AND f.empresa_id = $2 AND f.estado IN ('submitting', 'unknown') RETURNING {COLS_FACTURA}"
+    )
 }
 
 fn log_db(
@@ -810,6 +884,8 @@ fn log_reserva(
         ResultadoReserva::YaSolicitada(_) => ("emision ya solicitada", true),
         ResultadoReserva::NoEncontrada => ("factura no encontrada al reservar", false),
         ResultadoReserva::Conflicto => ("conflicto al reservar emision", false),
+        ResultadoReserva::ClaveEnOtraFactura => ("clave idempotencia en otra factura", false),
+        ResultadoReserva::Desactualizada => ("factura desactualizada al reservar", false),
     };
     log_factura_op(operacion, empresa_id, factura_id, mensaje, ok);
 }
