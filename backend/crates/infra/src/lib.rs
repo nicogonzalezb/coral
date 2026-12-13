@@ -1,3 +1,4 @@
+pub mod administracion;
 pub mod configuracion_emision;
 pub mod db;
 pub mod error;

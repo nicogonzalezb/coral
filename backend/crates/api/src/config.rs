@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 
 use http::HeaderValue;
 use thiserror::Error;
+use uuid::Uuid;
 
 const DIRECCION_POR_DEFECTO: &str = "127.0.0.1:8000";
 const AUDIENCIA_POR_DEFECTO: &str = "authenticated";
@@ -17,6 +18,8 @@ pub enum ConfigError {
     DireccionInvalida { valor: String },
     #[error("origen CORS invalido '{valor}'")]
     OrigenCorsInvalido { valor: String },
+    #[error("la variable {0} debe ser un UUID")]
+    IdentificadorInvalido(&'static str),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -27,6 +30,7 @@ pub struct Configuracion {
     pub jwks_url: String,
     pub jwt_issuer: String,
     pub jwt_audience: String,
+    pub bootstrap_admin_id: Option<Uuid>,
 }
 
 impl fmt::Debug for Configuracion {
@@ -38,6 +42,7 @@ impl fmt::Debug for Configuracion {
             .field("jwks_url", &self.jwks_url)
             .field("jwt_issuer", &self.jwt_issuer)
             .field("jwt_audience", &self.jwt_audience)
+            .field("bootstrap_admin_id", &self.bootstrap_admin_id)
             .finish()
     }
 }
@@ -73,7 +78,15 @@ impl Configuracion {
         let jwt_audience = leer_opcional(&mut obtener, "CORAL_JWT_AUDIENCE")
             .unwrap_or_else(|| AUDIENCIA_POR_DEFECTO.to_owned());
 
+        let bootstrap_admin_id = leer_opcional(&mut obtener, "CORAL_BOOTSTRAP_ADMIN_ID")
+            .map(|valor| {
+                Uuid::parse_str(&valor)
+                    .map_err(|_| ConfigError::IdentificadorInvalido("CORAL_BOOTSTRAP_ADMIN_ID"))
+            })
+            .transpose()?;
+
         Ok(Self {
+            bootstrap_admin_id,
             database_url,
             bind_addr,
             cors_origins,
@@ -180,6 +193,24 @@ mod tests {
             ]
         );
         assert_eq!(config.jwt_audience, "coral-api");
+    }
+
+    #[test]
+    fn el_usuario_inicial_es_opcional_y_debe_ser_uuid() {
+        let mut mapa = mapa_valido();
+        assert_eq!(
+            Configuracion::desde_mapa(&mapa)
+                .expect("config")
+                .bootstrap_admin_id,
+            None
+        );
+        mapa.insert("CORAL_BOOTSTRAP_ADMIN_ID", "no-es-uuid");
+        assert_eq!(
+            Configuracion::desde_mapa(&mapa),
+            Err(ConfigError::IdentificadorInvalido(
+                "CORAL_BOOTSTRAP_ADMIN_ID"
+            ))
+        );
     }
 
     #[test]

@@ -21,22 +21,23 @@ where
         let bytes = Bytes::from_request(req, state)
             .await
             .map_err(|_| ErrorApi::Validacion(vec![error_body("Cuerpo JSON inválido.")]))?;
-        if bytes.is_empty() {
-            return Err(ErrorApi::Validacion(vec![error_body(
-                "Cuerpo JSON inválido.",
-            )]));
-        }
-        let mut deserializador = serde_json::Deserializer::from_slice(&bytes);
-        let valor = deserialize(&mut deserializador)
-            .map_err(|err| mapear_error_deserializacion(err.path()))?;
+        let valor = deserializar_cuerpo(&bytes).map_err(ErrorApi::Validacion)?;
         Ok(Self(valor))
     }
 }
 
-fn mapear_error_deserializacion(ruta: &Path) -> ErrorApi {
+fn error_deserializacion(ruta: &Path) -> ErrorCampo {
     let mut loc = vec![Value::String("body".to_owned())];
     loc.extend(ruta.iter().filter_map(segmento_loc));
-    ErrorApi::Validacion(vec![ErrorCampo::nuevo(loc, "Valor inválido.")])
+    ErrorCampo::nuevo(loc, "Valor inválido.")
+}
+
+pub(crate) fn deserializar_cuerpo<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Vec<ErrorCampo>> {
+    if bytes.is_empty() {
+        return Err(vec![error_body("Cuerpo JSON inválido.")]);
+    }
+    let mut deserializador = serde_json::Deserializer::from_slice(bytes);
+    deserialize(&mut deserializador).map_err(|err| vec![error_deserializacion(err.path())])
 }
 
 fn segmento_loc(segmento: &Segment) -> Option<Value> {

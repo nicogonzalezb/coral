@@ -1,9 +1,11 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use coral_api::administracion::Administracion;
 use coral_api::app::{construir_router, AppState};
 use coral_api::auth::{ProveedorJwksHttp, VerificadorJwt};
 use coral_api::config::Configuracion;
+use coral_infra::administracion::RepositorioAdministracion;
 use coral_infra::configuracion_emision::PostgresRepositorioConfiguracionEmision;
 use coral_infra::db::crear_pool;
 use coral_infra::facturacion::FabricaProveedorMatias;
@@ -51,7 +53,12 @@ async fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
     let membresias = Arc::new(PostgresRepositorioMembresias::nuevo(pool.clone()));
     let facturas = Arc::new(RepositorioFacturasPostgres::nuevo(pool.clone()));
     let fabrica_proveedor = Arc::new(FabricaProveedorMatias::nuevo(pool.clone(), almacen));
-    let configuracion_emision = Arc::new(PostgresRepositorioConfiguracionEmision::nuevo(pool));
+    let configuracion_emision =
+        Arc::new(PostgresRepositorioConfiguracionEmision::nuevo(pool.clone()));
+    let administracion = Administracion {
+        repositorio: Arc::new(RepositorioAdministracion::nuevo(pool)),
+        bootstrap_admin_id: config.bootstrap_admin_id,
+    };
 
     let estado = AppState {
         verificador_jwt,
@@ -59,6 +66,7 @@ async fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
         facturas,
         fabrica_proveedor,
         configuracion_emision,
+        administracion: Some(administracion),
     };
     let router = construir_router(estado, config.cors_origins.clone());
     let listener = TcpListener::bind(config.bind_addr).await?;

@@ -42,16 +42,71 @@ pub fn url_base_de_pruebas() -> Option<String> {
     }
 }
 
+pub struct BaseAislada {
+    pub admin: PgPool,
+    pub app: PgPool,
+    principal: PgPool,
+    nombre: String,
+}
+
+impl BaseAislada {
+    pub async fn eliminar(self) {
+        self.app.close().await;
+        self.admin.close().await;
+        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.nombre))
+            .execute(&self.principal)
+            .await
+            .expect("eliminar base aislada");
+    }
+}
+
+pub async fn preparar_base_aislada(database_url: &str) -> BaseAislada {
+    let principal = PgPool::connect(database_url)
+        .await
+        .expect("conectar a la base principal de pruebas");
+    preparar_pool_app(&principal, database_url)
+        .await
+        .close()
+        .await;
+    let nombre = format!("coral_aislada_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {nombre}"))
+        .execute(&principal)
+        .await
+        .expect("crear base aislada");
+    let opciones = PgConnectOptions::from_str(database_url)
+        .expect("parsear CORAL_TEST_DATABASE_URL")
+        .database(&nombre);
+    let admin = PgPoolOptions::new()
+        .max_connections(3)
+        .connect_with(opciones.clone())
+        .await
+        .expect("conectar a la base aislada");
+    ejecutar_migraciones(&admin)
+        .await
+        .expect("migrar base aislada");
+    otorgar_permisos(&admin).await;
+    let app = conectar_como_app(opciones).await;
+    BaseAislada {
+        admin,
+        app,
+        principal,
+        nombre,
+    }
+}
+
 pub async fn preparar_pool_app(admin_pool: &PgPool, database_url: &str) -> PgPool {
     ejecutar_migraciones(admin_pool)
         .await
         .expect("ejecutar migraciones");
-    asegurar_rol_app_y_permisos(admin_pool).await;
+    asegurar_rol_app(admin_pool).await;
+    otorgar_permisos(admin_pool).await;
+    let opciones =
+        PgConnectOptions::from_str(database_url).expect("parsear CORAL_TEST_DATABASE_URL");
+    conectar_como_app(opciones).await
+}
 
-    let app_options = PgConnectOptions::from_str(database_url)
-        .expect("parsear CORAL_TEST_DATABASE_URL")
-        .username(ROL_APP)
-        .password(CLAVE_APP);
+async fn conectar_como_app(opciones: PgConnectOptions) -> PgPool {
+    let app_options = opciones.username(ROL_APP).password(CLAVE_APP);
     PgPoolOptions::new()
         .max_connections(5)
         .connect_with(app_options)
@@ -59,7 +114,7 @@ pub async fn preparar_pool_app(admin_pool: &PgPool, database_url: &str) -> PgPoo
         .expect("conectar app_pool como coral_app")
 }
 
-async fn asegurar_rol_app_y_permisos(admin_pool: &PgPool) {
+async fn asegurar_rol_app(admin_pool: &PgPool) {
     let mut tx = admin_pool.begin().await.expect("iniciar tx de rol app");
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(CERROJO_ROL_APP)
@@ -80,6 +135,16 @@ async fn asegurar_rol_app_y_permisos(admin_pool: &PgPool) {
     .execute(&mut *tx)
     .await
     .expect("asegurar rol coral_app");
+    tx.commit().await.expect("commit rol coral_app");
+}
+
+async fn otorgar_permisos(admin_pool: &PgPool) {
+    let mut tx = admin_pool.begin().await.expect("iniciar tx de permisos");
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(CERROJO_ROL_APP)
+        .execute(&mut *tx)
+        .await
+        .expect("bloquear permisos de rol app");
     sqlx::query("GRANT USAGE ON SCHEMA public TO coral_app")
         .execute(&mut *tx)
         .await
@@ -98,7 +163,11 @@ async fn asegurar_rol_app_y_permisos(admin_pool: &PgPool) {
         .execute(&mut *tx)
         .await
         .expect("grant facturas_eventos a coral_app");
-    tx.commit().await.expect("commit rol coral_app");
+    sqlx::query("GRANT SELECT, INSERT ON TABLE instalacion, auditoria TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant instalacion y auditoria a coral_app");
+    tx.commit().await.expect("commit permisos coral_app");
 }
 
 #[cfg(test)]

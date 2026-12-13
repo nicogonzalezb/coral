@@ -1,0 +1,461 @@
+#![allow(dead_code)]
+
+mod support;
+
+use axum::http::StatusCode;
+use coral_api::administracion::Administracion;
+use coral_domain::ContextoTenant;
+use coral_infra::administracion::RepositorioAdministracion;
+use coral_infra::db::iniciar_tx_tenant;
+use coral_infra::pruebas::{preparar_base_aislada, BaseAislada};
+use jsonwebtoken::EncodingKey;
+use reqwest::Method;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use support::{
+    ahora_unix, borrador_ejemplo, crear_verificador_y_clave, firmar_token, servir,
+    url_base_de_pruebas, FabricaProveedorFalsa,
+};
+use uuid::Uuid;
+
+struct Instalacion {
+    base: String,
+    cliente: reqwest::Client,
+    clave: EncodingKey,
+    inicial: Uuid,
+    bases: BaseAislada,
+}
+
+impl Instalacion {
+    async fn nueva() -> Option<Self> {
+        let database_url = url_base_de_pruebas()?;
+        let bases = preparar_base_aislada(&database_url).await;
+        let (verificador, clave) = crear_verificador_y_clave();
+        let inicial = Uuid::new_v4();
+        let mut estado = support::estado_con_postgres(
+            verificador,
+            bases.app.clone(),
+            FabricaProveedorFalsa::nueva(),
+        );
+        estado.administracion = Some(Administracion {
+            repositorio: Arc::new(RepositorioAdministracion::nuevo(bases.app.clone())),
+            bootstrap_admin_id: Some(inicial),
+        });
+        let (base, _servidor) = servir(estado, Vec::new()).await;
+        Some(Self {
+            base,
+            cliente: reqwest::Client::new(),
+            clave,
+            inicial,
+            bases,
+        })
+    }
+
+    async fn pedir(
+        &self,
+        usuario: Uuid,
+        metodo: Method,
+        ruta: &str,
+        cuerpo: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let token = firmar_token(
+            &self.clave,
+            usuario,
+            Some("persona@ejemplo.test"),
+            ahora_unix() + 600,
+        );
+        let mut solicitud = self
+            .cliente
+            .request(metodo, format!("{}{ruta}", self.base))
+            .bearer_auth(token);
+        if let Some(cuerpo) = cuerpo {
+            solicitud = solicitud.json(&cuerpo);
+        }
+        let respuesta = solicitud.send().await.expect("respuesta");
+        let estado = respuesta.status();
+        (estado, respuesta.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn crear_empresa(&self) -> String {
+        let (estado, cuerpo) = self
+            .pedir(self.inicial, Method::POST, "/companies", Some(empresa()))
+            .await;
+        assert_eq!(estado, StatusCode::CREATED, "{cuerpo}");
+        format!("/companies/{}", cuerpo["id"].as_str().expect("id"))
+    }
+
+    async fn agregar(&self, empresa: &str, rol: &str) -> Uuid {
+        let usuario = Uuid::new_v4();
+        let (estado, cuerpo) = self
+            .pedir(
+                self.inicial,
+                Method::POST,
+                &format!("{empresa}/users"),
+                Some(json!({ "user_id": usuario, "role": rol })),
+            )
+            .await;
+        assert_eq!(estado, StatusCode::CREATED, "{cuerpo}");
+        usuario
+    }
+
+    async fn acciones_auditadas(&self) -> Vec<String> {
+        sqlx::query_scalar("SELECT accion FROM auditoria ORDER BY created_at, accion")
+            .fetch_all(&self.bases.admin)
+            .await
+            .expect("auditoria")
+    }
+}
+
+fn empresa() -> Value {
+    json!({
+        "nit": "900123456",
+        "dv": "8",
+        "legal_name": "Empresa Ficticia SAS",
+        "environment": "sandbox"
+    })
+}
+
+#[tokio::test]
+async fn solo_el_usuario_inicial_crea_la_unica_empresa() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let extrano = Uuid::new_v4();
+    let (_, setup) = instalacion
+        .pedir(extrano, Method::GET, "/setup", None)
+        .await;
+    assert_eq!(setup, json!({ "can_create_company": false }));
+    let (_, setup) = instalacion
+        .pedir(instalacion.inicial, Method::GET, "/setup", None)
+        .await;
+    assert_eq!(setup, json!({ "can_create_company": true }));
+
+    let (estado, cuerpo) = instalacion
+        .pedir(extrano, Method::POST, "/companies", Some(empresa()))
+        .await;
+    assert_eq!(estado, StatusCode::FORBIDDEN);
+    assert_eq!(cuerpo["code"], "bootstrap_not_allowed");
+
+    let mut invalida = empresa();
+    invalida["nit"] = json!("900.123.456-8");
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::POST,
+            "/companies",
+            Some(invalida),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(cuerpo["code"], "validation_failed");
+    assert_eq!(cuerpo["detail"][0]["loc"], json!(["body", "nit"]));
+
+    let (primera, segunda) = tokio::join!(
+        instalacion.pedir(
+            instalacion.inicial,
+            Method::POST,
+            "/companies",
+            Some(empresa())
+        ),
+        instalacion.pedir(instalacion.inicial, Method::POST, "/companies", {
+            let mut otra = empresa();
+            otra["nit"] = json!("900654321");
+            Some(otra)
+        }),
+    );
+    let mut estados = [primera.0, segunda.0];
+    estados.sort();
+    assert_eq!(estados, [StatusCode::CREATED, StatusCode::CONFLICT]);
+    let perdedora = if primera.0 == StatusCode::CONFLICT {
+        primera.1
+    } else {
+        segunda.1
+    };
+    assert_eq!(perdedora["code"], "company_already_exists");
+
+    let (_, me) = instalacion
+        .pedir(instalacion.inicial, Method::GET, "/me", None)
+        .await;
+    assert_eq!(me["companies"].as_array().map(Vec::len), Some(1));
+    assert_eq!(me["companies"][0]["role"], "admin");
+    let (_, setup) = instalacion
+        .pedir(instalacion.inicial, Method::GET, "/setup", None)
+        .await;
+    assert_eq!(setup, json!({ "can_create_company": false }));
+    assert_eq!(instalacion.acciones_auditadas().await, ["empresa.creada"]);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn facturador_y_externos_no_administran() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let facturador = instalacion.agregar(&empresa_ruta, "facturador").await;
+    let usuarios = format!("{empresa_ruta}/users");
+    let intentos = [
+        (Method::GET, empresa_ruta.clone(), None),
+        (Method::PUT, empresa_ruta.clone(), Some(empresa())),
+        (Method::GET, usuarios.clone(), None),
+        (
+            Method::POST,
+            usuarios.clone(),
+            Some(json!({ "user_id": Uuid::new_v4(), "role": "admin" })),
+        ),
+        (
+            Method::PATCH,
+            format!("{usuarios}/{facturador}"),
+            Some(json!({ "role": "admin" })),
+        ),
+    ];
+    for (metodo, ruta, cuerpo) in intentos {
+        let (estado, error) = instalacion
+            .pedir(facturador, metodo.clone(), &ruta, cuerpo.clone())
+            .await;
+        assert_eq!(estado, StatusCode::FORBIDDEN, "{metodo} {ruta}");
+        assert_eq!(error["code"], "forbidden");
+        let (estado, error) = instalacion
+            .pedir(Uuid::new_v4(), metodo.clone(), &ruta, cuerpo)
+            .await;
+        assert_eq!(estado, StatusCode::NOT_FOUND, "{metodo} {ruta}");
+        assert_eq!(error["code"], "not_found");
+    }
+    let sin_token = instalacion
+        .cliente
+        .get(format!("{}{usuarios}", instalacion.base))
+        .send()
+        .await
+        .expect("respuesta");
+    assert_eq!(sin_token.status(), StatusCode::UNAUTHORIZED);
+    let cuerpo: Value = sin_token.json().await.expect("json");
+    assert_eq!(cuerpo["code"], "unauthenticated");
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn siempre_queda_un_administrador_activo() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let usuarios = format!("{empresa_ruta}/users");
+    let inicial = instalacion.inicial;
+    for cambio in [json!({ "role": "facturador" }), json!({ "active": false })] {
+        let (estado, cuerpo) = instalacion
+            .pedir(
+                inicial,
+                Method::PATCH,
+                &format!("{usuarios}/{inicial}"),
+                Some(cambio),
+            )
+            .await;
+        assert_eq!(estado, StatusCode::CONFLICT);
+        assert_eq!(cuerpo["code"], "last_active_admin");
+    }
+
+    let segundo = instalacion.agregar(&empresa_ruta, "admin").await;
+    let ruta_segundo = format!("{usuarios}/{segundo}");
+    let ruta_inicial = format!("{usuarios}/{inicial}");
+    let (a, b) = tokio::join!(
+        instalacion.pedir(
+            inicial,
+            Method::PATCH,
+            &ruta_segundo,
+            Some(json!({ "active": false }))
+        ),
+        instalacion.pedir(
+            segundo,
+            Method::PATCH,
+            &ruta_inicial,
+            Some(json!({ "active": false }))
+        ),
+    );
+    let exitos = [a.0, b.0]
+        .iter()
+        .filter(|estado| **estado == StatusCode::OK)
+        .count();
+    assert_eq!(exitos, 1, "{} {}", a.1, b.1);
+    let activos: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM usuarios_empresa WHERE rol = 'admin' AND activo")
+            .fetch_one(&instalacion.bases.admin)
+            .await
+            .expect("conteo");
+    assert_eq!(activos, 1);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn un_usuario_desactivado_pierde_el_acceso_y_no_se_duplica() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let usuarios = format!("{empresa_ruta}/users");
+    let facturador = instalacion.agregar(&empresa_ruta, "facturador").await;
+    let facturas = format!("{empresa_ruta}/invoices");
+    let (estado, _) = instalacion
+        .pedir(facturador, Method::GET, &facturas, None)
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::PATCH,
+            &format!("{usuarios}/{facturador}"),
+            Some(json!({ "active": false })),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+    assert_eq!(cuerpo["active"], false);
+    let (estado, _) = instalacion
+        .pedir(facturador, Method::GET, &facturas, None)
+        .await;
+    assert_eq!(estado, StatusCode::NOT_FOUND);
+    let (_, me) = instalacion
+        .pedir(facturador, Method::GET, "/me", None)
+        .await;
+    assert_eq!(me["companies"], json!([]));
+
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::POST,
+            &usuarios,
+            Some(json!({ "user_id": facturador, "role": "admin" })),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::CONFLICT);
+    assert_eq!(cuerpo["code"], "user_already_member");
+    let (_, lista) = instalacion
+        .pedir(instalacion.inicial, Method::GET, &usuarios, None)
+        .await;
+    assert_eq!(lista["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        instalacion.acciones_auditadas().await,
+        ["empresa.creada", "usuario.agregado", "usuario.actualizado"]
+    );
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn nit_y_ambiente_se_congelan_con_la_primera_emision() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let inicial = instalacion.inicial;
+    let mut completa = empresa();
+    completa["environment"] = json!("production");
+    completa["resolution"] = json!({
+        "number": "18760000001",
+        "prefix": "EJ",
+        "range_from": 1,
+        "range_to": 100,
+        "valid_from": "2026-01-01",
+        "valid_to": "2027-12-31"
+    });
+    let (estado, cuerpo) = instalacion
+        .pedir(inicial, Method::PUT, &empresa_ruta, Some(completa.clone()))
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    let (_, leida) = instalacion
+        .pedir(inicial, Method::GET, &empresa_ruta, None)
+        .await;
+    assert_eq!(leida["resolution"]["prefix"], "EJ");
+    assert_eq!(leida["environment"], "production");
+
+    let (estado, factura) = instalacion
+        .pedir(
+            inicial,
+            Method::POST,
+            &format!("{empresa_ruta}/invoices"),
+            Some(borrador_ejemplo("1", "100", "19")),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::CREATED);
+    let empresa_id: Uuid = leida["id"].as_str().expect("id").parse().expect("uuid");
+    let mut tx = iniciar_tx_tenant(
+        &instalacion.bases.app,
+        ContextoTenant::solo_empresa(empresa_id),
+    )
+    .await
+    .expect("tx");
+    sqlx::query("UPDATE facturas SET estado = 'submitting' WHERE id = $1::uuid")
+        .bind(factura["id"].as_str())
+        .execute(&mut *tx)
+        .await
+        .expect("marcar en emision");
+    tx.commit().await.expect("commit");
+
+    let mut otro_ambiente = completa.clone();
+    otro_ambiente["environment"] = json!("sandbox");
+    let mut otro_nit = completa.clone();
+    otro_nit["nit"] = json!("900654321");
+    for (cambio, codigo) in [
+        (otro_ambiente, "environment_locked"),
+        (otro_nit, "nit_locked"),
+    ] {
+        let (estado, cuerpo) = instalacion
+            .pedir(inicial, Method::PUT, &empresa_ruta, Some(cambio))
+            .await;
+        assert_eq!(estado, StatusCode::CONFLICT);
+        assert_eq!(cuerpo["code"], codigo);
+    }
+    completa["legal_name"] = json!("Nueva Razón Social SAS");
+    let (estado, _) = instalacion
+        .pedir(inicial, Method::PUT, &empresa_ruta, Some(completa))
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn la_base_protege_ultimo_admin_y_auditoria() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let empresa_id: Uuid = empresa_ruta
+        .rsplit('/')
+        .next()
+        .expect("id")
+        .parse()
+        .expect("uuid");
+    for sentencia in [
+        "UPDATE usuarios_empresa SET activo = false",
+        "UPDATE usuarios_empresa SET rol = 'facturador'",
+        "DELETE FROM usuarios_empresa",
+    ] {
+        let mut tx = iniciar_tx_tenant(
+            &instalacion.bases.app,
+            ContextoTenant::solo_empresa(empresa_id),
+        )
+        .await
+        .expect("tx");
+        sqlx::query(sentencia)
+            .execute(&mut *tx)
+            .await
+            .expect_err(sentencia);
+    }
+    for sentencia in ["UPDATE auditoria SET accion = 'x'", "DELETE FROM auditoria"] {
+        sqlx::query(sentencia)
+            .execute(&instalacion.bases.admin)
+            .await
+            .expect_err(sentencia);
+    }
+    let mut ajena = iniciar_tx_tenant(
+        &instalacion.bases.app,
+        ContextoTenant::solo_empresa(Uuid::new_v4()),
+    )
+    .await
+    .expect("tx");
+    let visibles: i64 = sqlx::query_scalar("SELECT count(*) FROM auditoria")
+        .fetch_one(&mut *ajena)
+        .await
+        .expect("conteo");
+    assert_eq!(visibles, 0);
+    drop(ajena);
+    instalacion.bases.eliminar().await;
+}

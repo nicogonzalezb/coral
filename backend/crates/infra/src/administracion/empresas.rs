@@ -1,0 +1,258 @@
+use coral_domain::administracion::{
+    AmbientePublico, DatosEmpresa, DatosResolucion, EmpresaDetalle,
+};
+use coral_domain::{Ambiente, ContextoTenant};
+use serde_json::json;
+use sqlx::postgres::PgRow;
+use sqlx::{Postgres, Row, Transaction};
+use uuid::Uuid;
+
+use crate::db::iniciar_tx_tenant;
+use crate::error::InfraError;
+
+use super::auditoria::{registrar, AccionAuditada, Registro, TipoActor};
+use super::{ErrorAdministracion, RepositorioAdministracion};
+
+impl RepositorioAdministracion {
+    pub async fn existe_empresa_instalada(&self) -> Result<bool, ErrorAdministracion> {
+        let mut tx = iniciar_tx_tenant(&self.pool, ContextoTenant::vacio()).await?;
+        let existe = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM instalacion)")
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(existe)
+    }
+
+    pub async fn crear_empresa(
+        &self,
+        actor_id: Uuid,
+        email: Option<&str>,
+        datos: DatosEmpresa,
+    ) -> Result<EmpresaDetalle, ErrorAdministracion> {
+        let empresa_id = Uuid::new_v4();
+        let contexto = ContextoTenant::empresa_y_usuario(empresa_id, actor_id);
+        let mut tx = iniciar_tx_tenant(&self.pool, contexto).await?;
+        insertar_empresa(&mut tx, empresa_id, &datos).await?;
+        sqlx::query("INSERT INTO instalacion (empresa_id) VALUES ($1)")
+            .bind(empresa_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO usuarios_empresa (empresa_id, usuario_id, rol, email)
+             VALUES ($1, $2, 'admin', $3)",
+        )
+        .bind(empresa_id)
+        .bind(actor_id)
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
+        let registro = Registro {
+            empresa_id,
+            actor_id,
+            actor: TipoActor::Usuario,
+            accion: AccionAuditada::EmpresaCreada,
+            detalle: json!({ "nit": datos.nit, "environment": datos.environment }),
+        };
+        registrar(&mut tx, registro).await?;
+        tx.commit().await?;
+        tracing::info!(operacion = "crear_empresa", empresa_id = %empresa_id, "empresa creada");
+        Ok(EmpresaDetalle {
+            id: empresa_id,
+            datos,
+        })
+    }
+
+    pub async fn obtener_empresa(
+        &self,
+        empresa_id: Uuid,
+        actor_id: Uuid,
+    ) -> Result<EmpresaDetalle, ErrorAdministracion> {
+        let mut tx = self.iniciar_como_admin(empresa_id, actor_id).await?;
+        let empresa = leer_empresa(&mut tx, empresa_id).await?;
+        tx.commit().await?;
+        Ok(empresa)
+    }
+
+    pub async fn actualizar_empresa(
+        &self,
+        empresa_id: Uuid,
+        actor_id: Uuid,
+        datos: DatosEmpresa,
+    ) -> Result<EmpresaDetalle, ErrorAdministracion> {
+        let mut tx = self.iniciar_cambio_como_admin(empresa_id, actor_id).await?;
+        let anterior = leer_empresa(&mut tx, empresa_id).await?.datos;
+        exigir_identidad_editable(&mut tx, empresa_id, &anterior, &datos).await?;
+        reemplazar_empresa(&mut tx, empresa_id, &datos).await?;
+        let registro = Registro {
+            empresa_id,
+            actor_id,
+            actor: TipoActor::Usuario,
+            accion: AccionAuditada::EmpresaActualizada,
+            detalle: json!({ "campos": campos_cambiados(&anterior, &datos) }),
+        };
+        registrar(&mut tx, registro).await?;
+        tx.commit().await?;
+        tracing::info!(operacion = "actualizar_empresa", empresa_id = %empresa_id, "empresa actualizada");
+        Ok(EmpresaDetalle {
+            id: empresa_id,
+            datos,
+        })
+    }
+}
+
+fn campos_cambiados(anterior: &DatosEmpresa, nuevo: &DatosEmpresa) -> Vec<String> {
+    let anterior = serde_json::to_value(anterior).unwrap_or_default();
+    let nuevo = serde_json::to_value(nuevo).unwrap_or_default();
+    nuevo
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(campo, valor)| anterior.get(campo.as_str()) != Some(*valor))
+        .map(|(campo, _)| campo.clone())
+        .collect()
+}
+
+async fn exigir_identidad_editable(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+    anterior: &DatosEmpresa,
+    nuevo: &DatosEmpresa,
+) -> Result<(), ErrorAdministracion> {
+    let cambia_nit = anterior.nit != nuevo.nit || anterior.dv != nuevo.dv;
+    let cambia_ambiente = anterior.environment != nuevo.environment;
+    if !cambia_nit && !cambia_ambiente {
+        return Ok(());
+    }
+    let hay_emisiones: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM facturas WHERE empresa_id = $1 AND estado <> 'draft')",
+    )
+    .bind(empresa_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    match (hay_emisiones, cambia_nit) {
+        (false, _) => Ok(()),
+        (true, true) => Err(ErrorAdministracion::NitBloqueado),
+        (true, false) => Err(ErrorAdministracion::AmbienteBloqueado),
+    }
+}
+
+async fn insertar_empresa(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+    datos: &DatosEmpresa,
+) -> Result<(), ErrorAdministracion> {
+    sqlx::query(
+        "INSERT INTO empresas (id, nit, dv, razon_social, ambiente)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(empresa_id)
+    .bind(&datos.nit)
+    .bind(&datos.dv)
+    .bind(&datos.legal_name)
+    .bind(Ambiente::from(datos.environment).como_db())
+    .execute(&mut **tx)
+    .await?;
+    reemplazar_empresa(tx, empresa_id, datos).await
+}
+
+async fn reemplazar_empresa(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+    datos: &DatosEmpresa,
+) -> Result<(), ErrorAdministracion> {
+    let resolucion = datos.resolution.as_ref();
+    sqlx::query(
+        "UPDATE empresas SET
+             nit = $2, dv = $3, razon_social = $4, ambiente = $5, regimen = $6,
+             logo_url = $7, contacto_email = $8, contacto_telefono = $9,
+             contacto_direccion = $10, maticerts_cuenta_id = $11,
+             resolucion_numero = $12, resolucion_prefijo = $13,
+             resolucion_rango_desde = $14, resolucion_rango_hasta = $15,
+             resolucion_fecha_desde = $16, resolucion_fecha_hasta = $17
+         WHERE id = $1",
+    )
+    .bind(empresa_id)
+    .bind(&datos.nit)
+    .bind(&datos.dv)
+    .bind(&datos.legal_name)
+    .bind(Ambiente::from(datos.environment).como_db())
+    .bind(&datos.regime)
+    .bind(&datos.logo_url)
+    .bind(&datos.contact_email)
+    .bind(&datos.contact_phone)
+    .bind(&datos.contact_address)
+    .bind(datos.maticerts_account_id)
+    .bind(resolucion.map(|r| r.number.as_str()))
+    .bind(resolucion.map(|r| r.prefix.as_str()))
+    .bind(resolucion.map(|r| r.range_from))
+    .bind(resolucion.map(|r| r.range_to))
+    .bind(resolucion.map(|r| r.valid_from))
+    .bind(resolucion.map(|r| r.valid_to))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn leer_empresa(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+) -> Result<EmpresaDetalle, ErrorAdministracion> {
+    let fila = sqlx::query(
+        "SELECT nit, dv, razon_social, ambiente, regimen, logo_url, contacto_email,
+                contacto_telefono, contacto_direccion, maticerts_cuenta_id,
+                resolucion_numero, resolucion_prefijo, resolucion_rango_desde,
+                resolucion_rango_hasta, resolucion_fecha_desde, resolucion_fecha_hasta
+         FROM empresas WHERE id = $1",
+    )
+    .bind(empresa_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(ErrorAdministracion::NoEncontrado)?;
+    let ambiente: String = fila.try_get("ambiente")?;
+    let ambiente = Ambiente::desde_db(&ambiente).map_err(InfraError::Dominio)?;
+    Ok(EmpresaDetalle {
+        id: empresa_id,
+        datos: DatosEmpresa {
+            nit: fila.try_get("nit")?,
+            dv: fila.try_get("dv")?,
+            legal_name: fila.try_get("razon_social")?,
+            environment: AmbientePublico::from(ambiente),
+            regime: fila.try_get("regimen")?,
+            logo_url: fila.try_get("logo_url")?,
+            contact_email: fila.try_get("contacto_email")?,
+            contact_phone: fila.try_get("contacto_telefono")?,
+            contact_address: fila.try_get("contacto_direccion")?,
+            maticerts_account_id: fila.try_get("maticerts_cuenta_id")?,
+            resolution: leer_resolucion(&fila)?,
+        },
+    })
+}
+
+fn leer_resolucion(fila: &PgRow) -> Result<Option<DatosResolucion>, ErrorAdministracion> {
+    let campos = (
+        fila.try_get("resolucion_numero")?,
+        fila.try_get("resolucion_prefijo")?,
+        fila.try_get("resolucion_rango_desde")?,
+        fila.try_get("resolucion_rango_hasta")?,
+        fila.try_get("resolucion_fecha_desde")?,
+        fila.try_get("resolucion_fecha_hasta")?,
+    );
+    Ok(match campos {
+        (
+            Some(number),
+            Some(prefix),
+            Some(range_from),
+            Some(range_to),
+            Some(valid_from),
+            Some(valid_to),
+        ) => Some(DatosResolucion {
+            number,
+            prefix,
+            range_from,
+            range_to,
+            valid_from,
+            valid_to,
+        }),
+        _ => None,
+    })
+}

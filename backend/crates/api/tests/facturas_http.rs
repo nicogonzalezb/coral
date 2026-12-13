@@ -558,6 +558,7 @@ async fn facturas_logs_sin_token() {
         })
         .with_env_filter("coral_api=info,coral_infra=info")
         .finish();
+    fijar_suscriptor_de_fondo();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let resp = e
@@ -573,6 +574,13 @@ async fn facturas_logs_sin_token() {
     assert!(!logs.contains(&e.token));
     assert!(!logs.to_lowercase().contains("bearer"));
     assert!(logs.contains(&e.empresa_a.to_string()));
+}
+
+fn fijar_suscriptor_de_fondo() {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::sink)
+        .with_env_filter("trace")
+        .try_init();
 }
 
 struct BufWriter {

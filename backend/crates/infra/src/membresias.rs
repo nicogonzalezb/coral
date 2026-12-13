@@ -44,7 +44,7 @@ impl RepositorioMembresias for PostgresRepositorioMembresias {
             "SELECT e.id, e.nit, e.dv, e.razon_social, e.ambiente, u.rol
              FROM empresas e
              INNER JOIN usuarios_empresa u ON u.empresa_id = e.id
-             WHERE u.usuario_id = $1
+             WHERE u.usuario_id = $1 AND u.activo
              ORDER BY e.created_at ASC, e.id ASC",
         )
         .bind(usuario_id)
@@ -93,7 +93,8 @@ impl RepositorioMembresias for PostgresRepositorioMembresias {
         let contexto = ContextoTenant::empresa_y_usuario(empresa_id, usuario_id);
         let mut tx = iniciar_tx_tenant(&self.pool, contexto).await?;
         let fila = sqlx::query(
-            "SELECT rol FROM usuarios_empresa WHERE empresa_id = $1 AND usuario_id = $2",
+            "SELECT rol FROM usuarios_empresa
+             WHERE empresa_id = $1 AND usuario_id = $2 AND activo",
         )
         .bind(empresa_id)
         .bind(usuario_id)

@@ -1,0 +1,407 @@
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::facturas::ErrorCampo;
+use crate::{Ambiente, RolEmpresa};
+
+const LONGITUD_MINIMA_NIT: usize = 6;
+const LONGITUD_MAXIMA_NIT: usize = 15;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AmbientePublico {
+    Sandbox,
+    Production,
+}
+
+impl From<Ambiente> for AmbientePublico {
+    fn from(ambiente: Ambiente) -> Self {
+        match ambiente {
+            Ambiente::Habilitacion => Self::Sandbox,
+            Ambiente::Produccion => Self::Production,
+        }
+    }
+}
+
+impl From<AmbientePublico> for Ambiente {
+    fn from(ambiente: AmbientePublico) -> Self {
+        match ambiente {
+            AmbientePublico::Sandbox => Self::Habilitacion,
+            AmbientePublico::Production => Self::Produccion,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatosResolucion {
+    pub number: String,
+    pub prefix: String,
+    pub range_from: i64,
+    pub range_to: i64,
+    pub valid_from: NaiveDate,
+    pub valid_to: NaiveDate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatosEmpresa {
+    pub nit: String,
+    pub dv: String,
+    pub legal_name: String,
+    pub environment: AmbientePublico,
+    #[serde(default)]
+    pub regime: Option<String>,
+    #[serde(default)]
+    pub logo_url: Option<String>,
+    #[serde(default)]
+    pub contact_email: Option<String>,
+    #[serde(default)]
+    pub contact_phone: Option<String>,
+    #[serde(default)]
+    pub contact_address: Option<String>,
+    #[serde(default)]
+    pub maticerts_account_id: Option<i64>,
+    #[serde(default)]
+    pub resolution: Option<DatosResolucion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NuevoUsuario {
+    pub user_id: Uuid,
+    pub role: RolEmpresa,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CambioUsuario {
+    #[serde(default)]
+    pub role: Option<RolEmpresa>,
+    #[serde(default)]
+    pub active: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UsuarioEmpresa {
+    pub user_id: Uuid,
+    pub role: RolEmpresa,
+    pub active: bool,
+    pub email: Option<String>,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EmpresaDetalle {
+    pub id: Uuid,
+    #[serde(flatten)]
+    pub datos: DatosEmpresa,
+}
+
+struct Revision {
+    errores: Vec<ErrorCampo>,
+}
+
+impl Revision {
+    fn nueva() -> Self {
+        Self {
+            errores: Vec::new(),
+        }
+    }
+
+    fn exigir(&mut self, condicion: bool, campo: &[&str], mensaje: &str) {
+        if !condicion {
+            let mut loc = vec![json!("body")];
+            loc.extend(campo.iter().map(|segmento| json!(segmento)));
+            self.errores.push(ErrorCampo::nuevo(loc, mensaje));
+        }
+    }
+
+    fn terminar<T>(self, valor: T) -> Result<T, Vec<ErrorCampo>> {
+        if self.errores.is_empty() {
+            Ok(valor)
+        } else {
+            Err(self.errores)
+        }
+    }
+}
+
+fn opcional(valor: Option<String>) -> Option<String> {
+    valor
+        .map(|texto| texto.trim().to_owned())
+        .filter(|texto| !texto.is_empty())
+}
+
+fn cabe(valor: &Option<String>, maximo: usize) -> bool {
+    valor
+        .as_ref()
+        .is_none_or(|texto| texto.chars().count() <= maximo)
+}
+
+fn correo_con_forma_valida(correo: &str) -> bool {
+    !correo.chars().any(char::is_whitespace)
+        && correo
+            .split_once('@')
+            .is_some_and(|(usuario, dominio)| !usuario.is_empty() && dominio.contains('.'))
+}
+
+fn solo_digitos(valor: &str) -> bool {
+    !valor.is_empty() && valor.chars().all(|c| c.is_ascii_digit())
+}
+
+fn nit_valido(nit: &str) -> bool {
+    solo_digitos(nit)
+        && (LONGITUD_MINIMA_NIT..=LONGITUD_MAXIMA_NIT).contains(&nit.len())
+        && !nit.starts_with('0')
+}
+
+impl DatosEmpresa {
+    pub fn validar(self) -> Result<Self, Vec<ErrorCampo>> {
+        let datos = self.normalizar();
+        let mut revision = Revision::nueva();
+        datos.revisar_identidad(&mut revision);
+        datos.revisar_contacto(&mut revision);
+        if let Some(resolucion) = &datos.resolution {
+            resolucion.revisar(&mut revision);
+        }
+        revision.terminar(datos)
+    }
+
+    fn normalizar(self) -> Self {
+        Self {
+            nit: self.nit.trim().to_owned(),
+            dv: self.dv.trim().to_owned(),
+            legal_name: self.legal_name.trim().to_owned(),
+            regime: opcional(self.regime),
+            logo_url: opcional(self.logo_url),
+            contact_email: opcional(self.contact_email),
+            contact_phone: opcional(self.contact_phone),
+            contact_address: opcional(self.contact_address),
+            resolution: self.resolution.map(DatosResolucion::normalizar),
+            ..self
+        }
+    }
+
+    fn revisar_identidad(&self, revision: &mut Revision) {
+        revision.exigir(
+            nit_valido(&self.nit),
+            &["nit"],
+            "El NIT debe tener de 6 a 15 dígitos, sin puntos, guion ni dígito de verificación.",
+        );
+        revision.exigir(
+            self.dv.len() == 1 && solo_digitos(&self.dv),
+            &["dv"],
+            "El dígito de verificación debe ser un solo dígito.",
+        );
+        let largo = self.legal_name.chars().count();
+        revision.exigir(
+            (1..=200).contains(&largo),
+            &["legal_name"],
+            "La razón social es obligatoria y admite hasta 200 caracteres.",
+        );
+    }
+
+    fn revisar_contacto(&self, revision: &mut Revision) {
+        revision.exigir(
+            cabe(&self.regime, 100),
+            &["regime"],
+            "Máximo 100 caracteres.",
+        );
+        revision.exigir(
+            self.logo_url
+                .as_ref()
+                .is_none_or(|url| url.starts_with("https://") && url.len() <= 500),
+            &["logo_url"],
+            "El logo debe ser una dirección https de hasta 500 caracteres.",
+        );
+        revision.exigir(
+            self.contact_email
+                .as_ref()
+                .is_none_or(|correo| correo_con_forma_valida(correo) && correo.len() <= 200),
+            &["contact_email"],
+            "Correo de contacto inválido.",
+        );
+        revision.exigir(
+            cabe(&self.contact_phone, 50),
+            &["contact_phone"],
+            "Máximo 50 caracteres.",
+        );
+        revision.exigir(
+            cabe(&self.contact_address, 200),
+            &["contact_address"],
+            "Máximo 200 caracteres.",
+        );
+        revision.exigir(
+            self.maticerts_account_id.is_none_or(|id| id > 0),
+            &["maticerts_account_id"],
+            "La cuenta de certificados debe ser un número positivo.",
+        );
+    }
+}
+
+impl DatosResolucion {
+    fn normalizar(self) -> Self {
+        Self {
+            number: self.number.trim().to_owned(),
+            prefix: self.prefix.trim().to_owned(),
+            ..self
+        }
+    }
+
+    fn revisar(&self, revision: &mut Revision) {
+        revision.exigir(
+            solo_digitos(&self.number) && self.number.len() <= 30,
+            &["resolution", "number"],
+            "El número de resolución debe tener solo dígitos.",
+        );
+        revision.exigir(
+            (1..=10).contains(&self.prefix.len())
+                && self.prefix.chars().all(|c| c.is_ascii_alphanumeric()),
+            &["resolution", "prefix"],
+            "El prefijo admite de 1 a 10 letras o números.",
+        );
+        revision.exigir(
+            self.range_from >= 1,
+            &["resolution", "range_from"],
+            "El rango inicial debe ser mayor que cero.",
+        );
+        revision.exigir(
+            self.range_to >= self.range_from,
+            &["resolution", "range_to"],
+            "El rango final no puede ser menor que el inicial.",
+        );
+        revision.exigir(
+            self.valid_to >= self.valid_from,
+            &["resolution", "valid_to"],
+            "La vigencia no puede terminar antes de empezar.",
+        );
+    }
+}
+
+impl NuevoUsuario {
+    pub fn validar(self) -> Result<Self, Vec<ErrorCampo>> {
+        let usuario = Self {
+            email: opcional(self.email),
+            name: opcional(self.name),
+            ..self
+        };
+        let mut revision = Revision::nueva();
+        revision.exigir(
+            !usuario.user_id.is_nil(),
+            &["user_id"],
+            "Identificador de usuario inválido.",
+        );
+        revision.exigir(
+            usuario
+                .email
+                .as_ref()
+                .is_none_or(|correo| correo_con_forma_valida(correo) && correo.len() <= 200),
+            &["email"],
+            "Correo inválido.",
+        );
+        revision.exigir(
+            cabe(&usuario.name, 200),
+            &["name"],
+            "Máximo 200 caracteres.",
+        );
+        revision.terminar(usuario)
+    }
+}
+
+impl CambioUsuario {
+    pub fn validar(self) -> Result<Self, Vec<ErrorCampo>> {
+        let mut revision = Revision::nueva();
+        revision.exigir(
+            self.role.is_some() || self.active.is_some(),
+            &[],
+            "Indica el rol o el estado que quieres cambiar.",
+        );
+        revision.terminar(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn datos() -> DatosEmpresa {
+        DatosEmpresa {
+            nit: " 900123456 ".to_owned(),
+            dv: "8".to_owned(),
+            legal_name: "Empresa Ficticia SAS".to_owned(),
+            environment: AmbientePublico::Sandbox,
+            regime: Some("  ".to_owned()),
+            logo_url: None,
+            contact_email: None,
+            contact_phone: None,
+            contact_address: None,
+            maticerts_account_id: None,
+            resolution: None,
+        }
+    }
+
+    fn campos(errores: Vec<ErrorCampo>) -> Vec<String> {
+        errores
+            .into_iter()
+            .map(|error| {
+                error
+                    .loc
+                    .iter()
+                    .skip(1)
+                    .map(|v| v.as_str().unwrap_or_default().to_owned())
+                    .collect::<Vec<_>>()
+                    .join(".")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn normaliza_espacios_y_campos_opcionales_vacios() {
+        let validos = datos().validar().expect("validos");
+        assert_eq!(validos.nit, "900123456");
+        assert_eq!(validos.regime, None);
+    }
+
+    #[test]
+    fn rechaza_nit_dv_y_resolucion_invalidos() {
+        for nit in ["900.123.456", "900123456-8", "12345", "0900123456", ""] {
+            let mut invalidos = datos();
+            invalidos.nit = nit.to_owned();
+            assert_eq!(campos(invalidos.validar().unwrap_err()), ["nit"], "{nit}");
+        }
+        let mut invalidos = datos();
+        invalidos.dv = "12".to_owned();
+        invalidos.resolution = Some(DatosResolucion {
+            number: "18760000001".to_owned(),
+            prefix: "SE TT".to_owned(),
+            range_from: 10,
+            range_to: 5,
+            valid_from: NaiveDate::from_ymd_opt(2026, 2, 1).expect("fecha"),
+            valid_to: NaiveDate::from_ymd_opt(2026, 1, 1).expect("fecha"),
+        });
+        assert_eq!(
+            campos(invalidos.validar().unwrap_err()),
+            [
+                "dv",
+                "resolution.prefix",
+                "resolution.range_to",
+                "resolution.valid_to"
+            ]
+        );
+    }
+
+    #[test]
+    fn un_cambio_de_usuario_vacio_no_es_valido() {
+        let vacio = CambioUsuario {
+            role: None,
+            active: None,
+        };
+        assert!(vacio.validar().is_err());
+    }
+}

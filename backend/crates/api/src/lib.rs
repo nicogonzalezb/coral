@@ -1,3 +1,4 @@
+pub mod administracion;
 pub mod app;
 pub mod auth;
 pub mod config;

@@ -4,7 +4,7 @@ mod calculo;
 mod conciliacion;
 mod config_emision;
 mod consulta;
-mod cuerpo;
+pub(crate) mod cuerpo;
 mod documentos;
 mod emision;
 mod errores;

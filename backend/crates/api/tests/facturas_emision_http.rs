@@ -229,6 +229,10 @@ async fn emision_iva_sin_reporte_proveedor_nota_y_warn() {
             buf: Arc::clone(&cap),
         },
     ));
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::sink)
+        .with_env_filter("trace")
+        .try_init();
     let _g = tracing::subscriber::set_default(sub);
     let inv = crear_borrador(&e).await;
     let resp = emitir(&e, inv["id"].as_str().unwrap(), &Uuid::new_v4().to_string()).await;

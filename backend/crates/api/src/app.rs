@@ -20,6 +20,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::Instrument;
 use uuid::Uuid;
 
+use crate::administracion::{rutas_administracion, Administracion};
 use crate::auth::{ExtractorUsuario, VerificadorJwt};
 
 const HEADER_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
@@ -32,6 +33,7 @@ pub struct AppState {
     pub facturas: Arc<dyn RepositorioFacturas>,
     pub fabrica_proveedor: Arc<dyn FabricaProveedor>,
     pub configuracion_emision: Arc<dyn RepositorioConfiguracionEmision>,
+    pub administracion: Option<Administracion>,
 }
 
 #[derive(Serialize)]
@@ -107,8 +109,12 @@ pub fn construir_router(estado: AppState, cors_origins: Vec<HeaderValue>) -> Rou
     let router = Router::new()
         .route("/health", get(health))
         .route("/me", get(me))
-        .merge(crate::facturas::rutas_facturas())
-        .with_state(estado);
+        .merge(crate::facturas::rutas_facturas());
+    let router = match estado.administracion.clone() {
+        Some(administracion) => router.merge(rutas_administracion(administracion)),
+        None => router,
+    };
+    let router = router.with_state(estado);
 
     let router = if cors_origins.is_empty() {
         router
@@ -116,7 +122,14 @@ pub fn construir_router(estado: AppState, cors_origins: Vec<HeaderValue>) -> Rou
         let idempotency = HeaderName::from_static("idempotency-key");
         let cors = CorsLayer::new()
             .allow_origin(AllowOrigin::list(cors_origins))
-            .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::OPTIONS])
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
             .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, idempotency]);
         router.layer(cors)
     };
@@ -519,6 +532,7 @@ mod tests {
             facturas: Arc::new(RepositorioFacturasFalso),
             fabrica_proveedor: Arc::new(FabricaProveedorFalsa),
             configuracion_emision,
+            administracion: None,
         }
     }
 

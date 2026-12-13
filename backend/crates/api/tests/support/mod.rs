@@ -145,6 +145,7 @@ pub fn estado_con_postgres(
         facturas: Arc::new(RepositorioFacturasPostgres::nuevo(pool.clone())),
         fabrica_proveedor: fabrica,
         configuracion_emision: Arc::new(PostgresRepositorioConfiguracionEmision::nuevo(pool)),
+        administracion: None,
     }
 }
 
@@ -261,6 +262,7 @@ pub fn estado_falso_membresias(
         facturas: Arc::new(FacturasVacio),
         fabrica_proveedor: FabricaProveedorFalsa::nueva(),
         configuracion_emision: Arc::new(ConfigVacia),
+        administracion: None,
     }
 }
 
