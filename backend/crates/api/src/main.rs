@@ -44,6 +44,7 @@ async fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
         "CORAL_SECRETS_KEY es obligatoria para el servidor API (cifrado de secretos)"
     })?;
     let almacen = AlmacenSecretosPostgres::nuevo(pool.clone(), cifrador);
+    let almacen_administracion = almacen.clone();
     let proveedor_jwks = Arc::new(ProveedorJwksHttp::nuevo(config.jwks_url.clone())?);
     let verificador_jwt = VerificadorJwt::nuevo(
         proveedor_jwks,
@@ -56,7 +57,10 @@ async fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
     let configuracion_emision =
         Arc::new(PostgresRepositorioConfiguracionEmision::nuevo(pool.clone()));
     let administracion = Administracion {
-        repositorio: Arc::new(RepositorioAdministracion::nuevo(pool)),
+        repositorio: Arc::new(RepositorioAdministracion::nuevo(
+            pool,
+            almacen_administracion,
+        )),
         bootstrap_admin_id: config.bootstrap_admin_id,
     };
 

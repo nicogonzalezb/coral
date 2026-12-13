@@ -25,6 +25,9 @@ pub enum AccionAuditada {
     EmpresaActualizada,
     UsuarioAgregado,
     UsuarioActualizado,
+    TokenGuardado,
+    TokenReemplazado,
+    TokenEliminado,
 }
 
 impl AccionAuditada {
@@ -34,6 +37,9 @@ impl AccionAuditada {
             Self::EmpresaActualizada => "empresa.actualizada",
             Self::UsuarioAgregado => "usuario.agregado",
             Self::UsuarioActualizado => "usuario.actualizado",
+            Self::TokenGuardado => "token.guardado",
+            Self::TokenReemplazado => "token.reemplazado",
+            Self::TokenEliminado => "token.eliminado",
         }
     }
 }

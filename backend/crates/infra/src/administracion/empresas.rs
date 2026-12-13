@@ -11,6 +11,7 @@ use crate::db::iniciar_tx_tenant;
 use crate::error::InfraError;
 
 use super::auditoria::{registrar, AccionAuditada, Registro, TipoActor};
+use super::token::leer_estado_token;
 use super::{ErrorAdministracion, RepositorioAdministracion};
 
 impl RepositorioAdministracion {
@@ -120,6 +121,9 @@ async fn exigir_identidad_editable(
 ) -> Result<(), ErrorAdministracion> {
     let cambia_nit = anterior.nit != nuevo.nit || anterior.dv != nuevo.dv;
     let cambia_ambiente = anterior.environment != nuevo.environment;
+    if cambia_ambiente && leer_estado_token(tx, empresa_id).await?.configured {
+        return Err(ErrorAdministracion::TokenPresente);
+    }
     if !cambia_nit && !cambia_ambiente {
         return Ok(());
     }

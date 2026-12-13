@@ -1,13 +1,17 @@
-use chrono::NaiveDate;
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 use crate::facturas::ErrorCampo;
 use crate::{Ambiente, RolEmpresa};
 
 const LONGITUD_MINIMA_NIT: usize = 6;
 const LONGITUD_MAXIMA_NIT: usize = 15;
+const LONGITUD_MAXIMA_TOKEN: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -102,6 +106,83 @@ pub struct EmpresaDetalle {
     pub id: Uuid,
     #[serde(flatten)]
     pub datos: DatosEmpresa,
+}
+
+pub struct TokenProveedor(String);
+
+impl TokenProveedor {
+    pub fn exponer(&self) -> &[u8] {
+        self.0.trim().as_bytes()
+    }
+
+    fn es_valido(&self) -> bool {
+        let limpio = self.0.trim();
+        !limpio.is_empty()
+            && limpio.len() <= LONGITUD_MAXIMA_TOKEN
+            && limpio.bytes().all(|byte| byte.is_ascii_graphic())
+    }
+}
+
+impl<'de> Deserialize<'de> for TokenProveedor {
+    fn deserialize<D: Deserializer<'de>>(deserializador: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializador).map(Self)
+    }
+}
+
+impl fmt::Debug for TokenProveedor {
+    fn fmt(&self, formateador: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formateador.write_str("[REDACTADO]")
+    }
+}
+
+impl Drop for TokenProveedor {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NuevoToken {
+    pub token: TokenProveedor,
+    pub environment: AmbientePublico,
+}
+
+impl NuevoToken {
+    pub fn validar(self) -> Result<Self, Vec<ErrorCampo>> {
+        let mut revision = Revision::nueva();
+        revision.exigir(
+            self.token.es_valido(),
+            &["token"],
+            "El token no puede estar vacío ni tener espacios, y admite hasta 4096 caracteres.",
+        );
+        revision.terminar(self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EstadoToken {
+    pub configured: bool,
+    pub environment: Option<AmbientePublico>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+impl EstadoToken {
+    pub fn sin_token() -> Self {
+        Self {
+            configured: false,
+            environment: None,
+            updated_at: None,
+        }
+    }
+
+    pub fn configurado(environment: AmbientePublico, updated_at: DateTime<Utc>) -> Self {
+        Self {
+            configured: true,
+            environment: Some(environment),
+            updated_at: Some(updated_at),
+        }
+    }
 }
 
 struct Revision {
@@ -394,6 +475,27 @@ mod tests {
                 "resolution.valid_to"
             ]
         );
+    }
+
+    #[test]
+    fn el_token_se_recorta_se_valida_y_no_aparece_en_debug() {
+        let nuevo: NuevoToken = serde_json::from_value(serde_json::json!({
+            "token": "  ficticio-abc  ",
+            "environment": "sandbox"
+        }))
+        .expect("deserializa");
+        assert!(!format!("{nuevo:?}").contains("ficticio-abc"));
+        assert_eq!(
+            nuevo.validar().expect("valido").token.exponer(),
+            b"ficticio-abc"
+        );
+        for invalido in ["", "  ", "con espacio", "ñ"] {
+            let nuevo = NuevoToken {
+                token: TokenProveedor(invalido.to_owned()),
+                environment: AmbientePublico::Sandbox,
+            };
+            assert!(nuevo.validar().is_err(), "{invalido}");
+        }
     }
 
     #[test]

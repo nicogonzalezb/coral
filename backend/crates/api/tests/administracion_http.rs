@@ -4,19 +4,72 @@ mod support;
 
 use axum::http::StatusCode;
 use coral_api::administracion::Administracion;
-use coral_domain::ContextoTenant;
+use coral_domain::{ContextoTenant, TipoSecreto};
 use coral_infra::administracion::RepositorioAdministracion;
 use coral_infra::db::iniciar_tx_tenant;
 use coral_infra::pruebas::{preparar_base_aislada, BaseAislada};
+use coral_infra::secretos::{AlmacenSecretosPostgres, CifradorSecretos};
 use jsonwebtoken::EncodingKey;
 use reqwest::Method;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use support::{
     ahora_unix, borrador_ejemplo, crear_verificador_y_clave, firmar_token, servir,
     url_base_de_pruebas, FabricaProveedorFalsa,
 };
 use uuid::Uuid;
+
+#[derive(Clone, Default)]
+struct Registros(Arc<Mutex<Vec<u8>>>);
+
+impl Registros {
+    fn texto(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().expect("registros")).into_owned()
+    }
+}
+
+impl std::io::Write for Registros {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("registros").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct CapturaLogs {
+    registros: Registros,
+    _guarda: tracing::subscriber::DefaultGuard,
+}
+
+impl CapturaLogs {
+    fn texto(&self) -> String {
+        self.registros.texto()
+    }
+}
+
+fn capturar_logs() -> CapturaLogs {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::sink)
+        .with_env_filter("trace")
+        .try_init();
+    let registros = Registros::default();
+    let escritor = registros.clone();
+    let suscriptor = tracing_subscriber::fmt()
+        .with_writer(move || escritor.clone())
+        .with_env_filter("trace")
+        .finish();
+    CapturaLogs {
+        _guarda: tracing::subscriber::set_default(suscriptor),
+        registros,
+    }
+}
+
+fn almacen_pruebas(bases: &BaseAislada) -> AlmacenSecretosPostgres {
+    AlmacenSecretosPostgres::nuevo(bases.app.clone(), CifradorSecretos::desde_bytes([7; 32]))
+}
 
 struct Instalacion {
     base: String,
@@ -38,7 +91,10 @@ impl Instalacion {
             FabricaProveedorFalsa::nueva(),
         );
         estado.administracion = Some(Administracion {
-            repositorio: Arc::new(RepositorioAdministracion::nuevo(bases.app.clone())),
+            repositorio: Arc::new(RepositorioAdministracion::nuevo(
+                bases.app.clone(),
+                almacen_pruebas(&bases),
+            )),
             bootstrap_admin_id: Some(inicial),
         });
         let (base, _servidor) = servir(estado, Vec::new()).await;
@@ -457,5 +513,129 @@ async fn la_base_protege_ultimo_admin_y_auditoria() {
         .expect("conteo");
     assert_eq!(visibles, 0);
     drop(ajena);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn el_token_se_guarda_cifrado_y_nunca_se_devuelve_ni_se_registra() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let registros = capturar_logs();
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let ruta = format!("{empresa_ruta}/matias-token");
+    let inicial = instalacion.inicial;
+    let (_, vacio) = instalacion.pedir(inicial, Method::GET, &ruta, None).await;
+    assert_eq!(
+        vacio,
+        json!({ "configured": false, "environment": null, "updated_at": null })
+    );
+
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            inicial,
+            Method::PUT,
+            &ruta,
+            Some(json!({ "token": "ficticio-uno", "environment": "production" })),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(cuerpo["code"], "token_environment_mismatch");
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            inicial,
+            Method::PUT,
+            &ruta,
+            Some(json!({ "token": "ficticio con espacio", "environment": "sandbox" })),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(cuerpo["detail"][0]["loc"], json!(["body", "token"]));
+    assert!(!cuerpo.to_string().contains("ficticio"));
+
+    for token in ["ficticio-uno", "ficticio-dos"] {
+        let (estado, cuerpo) = instalacion
+            .pedir(
+                inicial,
+                Method::PUT,
+                &ruta,
+                Some(json!({ "token": token, "environment": "sandbox" })),
+            )
+            .await;
+        assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+        assert_eq!(cuerpo["configured"], true);
+        assert_eq!(cuerpo["environment"], "sandbox");
+        assert!(cuerpo["updated_at"].is_string());
+        assert!(!cuerpo.to_string().contains("ficticio"));
+    }
+
+    let empresa_id: Uuid = empresa_ruta
+        .rsplit('/')
+        .next()
+        .expect("id")
+        .parse()
+        .expect("uuid");
+    let cifrado: Vec<u8> = sqlx::query_scalar("SELECT valor_cifrado FROM secretos_empresa")
+        .fetch_one(&instalacion.bases.admin)
+        .await
+        .expect("cifrado");
+    assert!(!cifrado.windows(8).any(|ventana| ventana == b"ficticio"));
+    let claro = almacen_pruebas(&instalacion.bases)
+        .obtener(empresa_id, TipoSecreto::MatiasToken)
+        .await
+        .expect("descifrar");
+    assert_eq!(claro.as_deref(), Some(b"ficticio-dos".as_slice()));
+
+    let mut produccion = empresa();
+    produccion["environment"] = json!("production");
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            inicial,
+            Method::PUT,
+            &empresa_ruta,
+            Some(produccion.clone()),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::CONFLICT);
+    assert_eq!(cuerpo["code"], "token_must_be_removed");
+
+    let facturador = instalacion.agregar(&empresa_ruta, "facturador").await;
+    for (metodo, cuerpo) in [
+        (Method::GET, None),
+        (
+            Method::PUT,
+            Some(json!({ "token": "ficticio-tres", "environment": "sandbox" })),
+        ),
+        (Method::DELETE, None),
+    ] {
+        let (estado, _) = instalacion.pedir(facturador, metodo, &ruta, cuerpo).await;
+        assert_eq!(estado, StatusCode::FORBIDDEN);
+    }
+
+    for _ in 0..2 {
+        let (estado, cuerpo) = instalacion
+            .pedir(inicial, Method::DELETE, &ruta, None)
+            .await;
+        assert_eq!(estado, StatusCode::OK);
+        assert_eq!(cuerpo["configured"], false);
+    }
+    let (estado, _) = instalacion
+        .pedir(inicial, Method::PUT, &empresa_ruta, Some(produccion))
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+
+    let acciones = instalacion.acciones_auditadas().await;
+    for accion in ["token.guardado", "token.reemplazado", "token.eliminado"] {
+        assert_eq!(acciones.iter().filter(|a| *a == accion).count(), 1);
+    }
+    let detalles: String =
+        sqlx::query_scalar("SELECT string_agg(detalle::text, ' ') FROM auditoria")
+            .fetch_one(&instalacion.bases.admin)
+            .await
+            .expect("detalles");
+    assert!(!detalles.contains("ficticio"));
+    let logs = registros.texto();
+    assert!(logs.contains("token.guardado"));
+    assert!(!logs.contains("ficticio"));
     instalacion.bases.eliminar().await;
 }

@@ -1,5 +1,6 @@
 mod auditoria;
 mod empresas;
+mod token;
 mod usuarios;
 
 use coral_domain::{ContextoTenant, RolEmpresa};
@@ -9,6 +10,7 @@ use uuid::Uuid;
 
 use crate::db::iniciar_tx_tenant;
 use crate::error::InfraError;
+use crate::secretos::AlmacenSecretosPostgres;
 
 pub use auditoria::{AccionAuditada, TipoActor};
 
@@ -30,6 +32,10 @@ pub enum ErrorAdministracion {
     UsuarioYaExiste,
     #[error("la empresa necesita al menos un administrador activo")]
     UltimoAdmin,
+    #[error("hay que eliminar el token antes de cambiar el ambiente")]
+    TokenPresente,
+    #[error("el ambiente del token no coincide con el de la empresa")]
+    AmbienteTokenDistinto,
     #[error(transparent)]
     Infra(#[from] InfraError),
 }
@@ -55,11 +61,12 @@ impl From<sqlx::Error> for ErrorAdministracion {
 #[derive(Clone)]
 pub struct RepositorioAdministracion {
     pool: PgPool,
+    almacen: AlmacenSecretosPostgres,
 }
 
 impl RepositorioAdministracion {
-    pub fn nuevo(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn nuevo(pool: PgPool, almacen: AlmacenSecretosPostgres) -> Self {
+        Self { pool, almacen }
     }
 
     async fn iniciar_como_admin(

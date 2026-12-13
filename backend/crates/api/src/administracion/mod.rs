@@ -1,6 +1,7 @@
 mod empresas;
 mod errores;
 mod extractores;
+mod token;
 mod usuarios;
 
 use std::sync::Arc;
@@ -33,6 +34,12 @@ pub fn rutas_administracion(administracion: Administracion) -> Router<AppState> 
         .route(
             "/companies/{company_id}/users/{user_id}",
             patch(usuarios::cambiar_usuario),
+        )
+        .route(
+            "/companies/{company_id}/matias-token",
+            get(token::estado_token)
+                .put(token::guardar_token)
+                .delete(token::eliminar_token),
         )
         .layer(Extension(administracion))
 }

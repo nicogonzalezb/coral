@@ -21,6 +21,8 @@ pub enum CodigoError {
     EnvironmentLocked,
     UserAlreadyMember,
     LastActiveAdmin,
+    TokenMustBeRemoved,
+    TokenEnvironmentMismatch,
     InternalError,
 }
 
@@ -53,6 +55,8 @@ impl From<ErrorAdministracion> for ErrorAdmin {
             ErrorAdministracion::AmbienteBloqueado => CodigoError::EnvironmentLocked,
             ErrorAdministracion::UsuarioYaExiste => CodigoError::UserAlreadyMember,
             ErrorAdministracion::UltimoAdmin => CodigoError::LastActiveAdmin,
+            ErrorAdministracion::TokenPresente => CodigoError::TokenMustBeRemoved,
+            ErrorAdministracion::AmbienteTokenDistinto => CodigoError::TokenEnvironmentMismatch,
             ErrorAdministracion::Infra(error) => {
                 tracing::error!(error = %error, "fallo interno en administracion");
                 CodigoError::InternalError
@@ -97,6 +101,14 @@ impl CodigoError {
             Self::LastActiveAdmin => (
                 StatusCode::CONFLICT,
                 "La empresa necesita al menos un administrador activo.",
+            ),
+            Self::TokenMustBeRemoved => (
+                StatusCode::CONFLICT,
+                "Elimina el token de Matías antes de cambiar el ambiente.",
+            ),
+            Self::TokenEnvironmentMismatch => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "El ambiente del token no coincide con el ambiente de la empresa.",
             ),
             Self::InternalError => (
                 StatusCode::INTERNAL_SERVER_ERROR,

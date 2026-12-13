@@ -5,7 +5,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use coral_domain::{ContextoTenant, TipoSecreto};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 use zeroize::Zeroize;
 
@@ -157,6 +157,21 @@ impl AlmacenSecretosPostgres {
         tipo: TipoSecreto,
         texto_plano: &[u8],
     ) -> Result<(), InfraError> {
+        let mut tx =
+            iniciar_tx_tenant(&self.pool, ContextoTenant::solo_empresa(empresa_id)).await?;
+        self.guardar_en_tx(&mut tx, empresa_id, tipo, texto_plano)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn guardar_en_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        empresa_id: Uuid,
+        tipo: TipoSecreto,
+        texto_plano: &[u8],
+    ) -> Result<(), InfraError> {
         let cifrado = self
             .cifrador
             .cifrar(texto_plano, &contexto_secreto(empresa_id, tipo))
@@ -169,20 +184,18 @@ impl AlmacenSecretosPostgres {
                 );
             })?;
 
-        let mut tx =
-            iniciar_tx_tenant(&self.pool, ContextoTenant::solo_empresa(empresa_id)).await?;
-
         sqlx::query(
             "INSERT INTO secretos_empresa (empresa_id, tipo, valor_cifrado, nonce)
              VALUES ($1, $2, $3, $4)
              ON CONFLICT (empresa_id, tipo)
-             DO UPDATE SET valor_cifrado = EXCLUDED.valor_cifrado, nonce = EXCLUDED.nonce",
+             DO UPDATE SET valor_cifrado = EXCLUDED.valor_cifrado, nonce = EXCLUDED.nonce,
+                 updated_at = now()",
         )
         .bind(empresa_id)
         .bind(tipo.como_str())
         .bind(&cifrado.valor_cifrado)
         .bind(&cifrado.nonce)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|err| {
             tracing::error!(
@@ -193,8 +206,6 @@ impl AlmacenSecretosPostgres {
             );
             InfraError::from(err)
         })?;
-
-        tx.commit().await?;
 
         tracing::info!(
             empresa_id = %empresa_id,
