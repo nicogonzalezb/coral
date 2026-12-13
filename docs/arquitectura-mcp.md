@@ -8,8 +8,8 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 - `company_id` y `user_id` son UUID. El servidor valida membresía y rol en cada llamada.
 - Enums: `environment` = `sandbox` | `production`; `role` = `admin` | `facturador`; `tax_percent` = `"0"` | `"5"` | `"19"`; estado de factura = `draft` | `queued` | `submitting` | `authorized` | `rejected` | `unknown`.
 - Errores de administración: `{"code": "...", "detail": "..."}`. En `validation_failed`, `detail` es una lista `{loc, msg, allowed?}`.
-- Códigos: `unauthenticated`, `auth_unavailable`, `forbidden`, `not_found`, `validation_failed`, `bootstrap_not_allowed`, `company_already_exists`, `nit_in_use`, `nit_locked`, `environment_locked`, `token_must_be_removed`, `token_environment_mismatch`, `user_already_member`, `last_active_admin`, `internal_error`.
-- Las rutas de facturas son anteriores y responden solo `{"detail": ...}`, sin `code`. Antes de exponerlas como herramientas hay que darles códigos estables.
+- Códigos: `unauthenticated`, `auth_unavailable`, `forbidden`, `not_found`, `validation_failed`, `bootstrap_not_allowed`, `company_already_exists`, `nit_in_use`, `nit_locked`, `environment_locked`, `token_must_be_removed`, `token_environment_mismatch`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `invoices_in_flight`, `user_already_member`, `last_active_admin`, `internal_error`.
+- Las rutas de facturas son anteriores y responden solo `{"detail": ...}`, sin `code`, salvo los rechazos de la verificación del emisor en la emisión (ver «Token del proveedor»). Antes de exponerlas como herramientas hay que darles códigos estables al resto.
 
 ## Administración
 
@@ -33,6 +33,30 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 **Usuario:** `{user_id, role, active, email, name}`.
 
 `PUT /companies/{company_id}/matias-token` (`{token, environment}`) **no se expone como herramienta**: el token pasaría por el contexto del agente. Lo escribe una persona en la interfaz.
+
+## Token del proveedor
+
+### Borrado y reemplazo
+
+- `DELETE …/matias-token` responde 409 `invoices_in_flight` si la empresa tiene alguna factura en `submitting` o `unknown`: sin token no se puede conciliar. El intento queda auditado (`token.eliminacion_bloqueada`, con la cantidad). La salida es conciliar esas facturas.
+- Reemplazar no se bloquea: es la forma de recuperar la conciliación cuando un token vence. En producción el token nuevo tiene que ser del mismo NIT, que ya no cambia con facturas emitidas o en emisión. En sandbox no hay efectos fiscales.
+- Cambiar o borrar el token invalida los borradores que una emisión en curso ya hubiera leído; esa emisión responde 409 y hay que recargar.
+- La reserva de una emisión y los cambios de administración se ordenan con un candado transaccional por empresa (`pg_advisory_xact_lock`, compartido para reservar y exclusivo para administrar).
+
+### Verificación del NIT (solo producción)
+
+`GET /company` con el token (y `client_uuid` si la empresa lo tiene) devuelve `dataRecords.data.dni`, el NIT sin dígito de verificación ([docs](matias/empresa-configuracion/endpoints.md)). Se compara con el NIT de la empresa, sin puntos ni DV. El DV no se compara.
+
+| Momento | Token rechazado (401/403) | Otro NIT | Sin respuesta útil (red, límite, otro estado, cuerpo ambiguo, falta la URL) |
+|---|---|---|---|
+| Guardar o reemplazar | 422 `token_invalid` | 422 `token_nit_mismatch` | 503 `provider_unavailable` |
+| Emitir, antes de reservar | 409 `token_invalid` | 409 `token_nit_mismatch` | 503 `provider_unavailable` |
+
+- Si no se puede verificar, el token no se guarda ni la factura se envía; el borrador queda intacto.
+- Cada emisión vuelve a verificar, sin caché.
+- En producción, cambiar el NIT con un token guardado responde 409 `token_must_be_removed`.
+- En sandbox no se consulta, como hacía el prototipo: la cuenta de pruebas no tiene por qué llevar el NIT real.
+- `GET /me`, la conciliación, las descargas y el histórico no repiten la verificación.
 
 ## Facturas
 

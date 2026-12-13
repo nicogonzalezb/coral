@@ -25,7 +25,7 @@ Opcionales y cifrado de secretos:
 - `CORAL_BIND_ADDR` — dirección y puerto de escucha (por defecto `127.0.0.1:8000`).
 - `CORAL_CORS_ORIGIN` — orígenes CORS permitidos, separados por coma.
 - `CORAL_SECRETS_KEY` — clave en base64 de 32 bytes para cifrado AES-256-GCM en `infra`; nunca se guarda en la base de datos.
-- `CORAL_MATIAS_URL_PRODUCCION` — URL base del proveedor Matías en producción (opcional; en habilitación se usa el endpoint de sandbox).
+- `CORAL_MATIAS_URL_PRODUCCION` — URL base HTTPS del proveedor Matías en producción. Sin ella, una empresa en producción no puede guardar el token (se verifica contra su NIT) ni emitir; en habilitación se usa el endpoint de sandbox.
 
 ## Rol de PostgreSQL (`coral_app`) y RLS
 
