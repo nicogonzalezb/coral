@@ -321,7 +321,9 @@ mod tests {
         ConfiguracionEmision, RepositorioConfiguracionEmision, ResolucionEmpresa,
     };
     use coral_infra::error::{InfraError, SecretoError};
-    use coral_infra::facturacion::{ErrorProveedor, FabricaProveedor, ProveedorFacturacion};
+    use coral_infra::facturacion::{
+        ErrorProveedor, FabricaProveedor, ProveedorFacturacion, TokenCandidato,
+    };
     use coral_infra::facturas::{
         ActualizacionEmision, FacturaRegistro, RepositorioFacturas, ResultadoActualizacion,
         ResultadoEdicion, ResultadoReserva,
@@ -437,6 +439,13 @@ mod tests {
             &self,
             _: Uuid,
             _: Uuid,
+        ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor> {
+            Err(ErrorProveedor::NoDisponible)
+        }
+
+        async fn para_token(
+            &self,
+            _: TokenCandidato<'_>,
         ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor> {
             Err(ErrorProveedor::NoDisponible)
         }

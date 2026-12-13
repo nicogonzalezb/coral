@@ -6,14 +6,16 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use coral_api::administracion::Administracion;
 use coral_domain::{ContextoTenant, TipoSecreto};
-use coral_infra::administracion::RepositorioAdministracion;
+use coral_infra::administracion::{ErrorAdministracion, RepositorioAdministracion};
 use coral_infra::db::iniciar_tx_tenant;
+use coral_infra::facturacion::ErrorProveedor;
 use coral_infra::facturas::{RepositorioFacturas, RepositorioFacturasPostgres, ResultadoReserva};
 use coral_infra::pruebas::{preparar_base_aislada, BaseAislada};
 use coral_infra::secretos::{AlmacenSecretosPostgres, CifradorSecretos};
 use jsonwebtoken::EncodingKey;
 use reqwest::Method;
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use support::{
@@ -80,6 +82,7 @@ struct Instalacion {
     clave: EncodingKey,
     inicial: Uuid,
     bases: BaseAislada,
+    proveedor: Arc<FabricaProveedorFalsa>,
 }
 
 impl Instalacion {
@@ -88,11 +91,9 @@ impl Instalacion {
         let bases = preparar_base_aislada(&database_url).await;
         let (verificador, clave) = crear_verificador_y_clave();
         let inicial = Uuid::new_v4();
-        let mut estado = support::estado_con_postgres(
-            verificador,
-            bases.app.clone(),
-            FabricaProveedorFalsa::nueva(),
-        );
+        let proveedor = FabricaProveedorFalsa::nueva();
+        let mut estado =
+            support::estado_con_postgres(verificador, bases.app.clone(), Arc::clone(&proveedor));
         estado.administracion = Some(Administracion {
             repositorio: Arc::new(RepositorioAdministracion::nuevo(
                 bases.app.clone(),
@@ -107,6 +108,7 @@ impl Instalacion {
             clave,
             inicial,
             bases,
+            proveedor,
         })
     }
 
@@ -992,5 +994,218 @@ async fn reservar_y_borrar_a_la_vez_nunca_deja_una_factura_en_envio_sin_token() 
             otro => panic!("reserva inesperada: {otro:?}"),
         }
     }
+    instalacion.bases.eliminar().await;
+}
+
+impl Instalacion {
+    async fn en_produccion(&self) -> (String, String) {
+        let empresa_ruta = self.crear_empresa().await;
+        let mut produccion = empresa();
+        produccion["environment"] = json!("production");
+        let (estado, cuerpo) = self
+            .pedir(self.inicial, Method::PUT, &empresa_ruta, Some(produccion))
+            .await;
+        assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+        let ruta_token = format!("{empresa_ruta}/matias-token");
+        (empresa_ruta, ruta_token)
+    }
+
+    async fn guardar_de_produccion(&self, ruta: &str, token: &str) -> (StatusCode, Value) {
+        let cuerpo = json!({ "token": token, "environment": "production" });
+        self.pedir(self.inicial, Method::PUT, ruta, Some(cuerpo))
+            .await
+    }
+
+    async fn secreto_cifrado(&self) -> Option<Vec<u8>> {
+        sqlx::query_scalar("SELECT valor_cifrado FROM secretos_empresa")
+            .fetch_optional(&self.bases.admin)
+            .await
+            .expect("secreto")
+    }
+
+    fn consultas_al_titular(&self) -> usize {
+        self.proveedor
+            .estado
+            .contadores
+            .nit_titular
+            .load(Ordering::SeqCst)
+    }
+}
+
+#[tokio::test]
+async fn en_produccion_solo_se_guarda_un_token_verificado_del_mismo_nit() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let registros = capturar_logs();
+    let (empresa_ruta, ruta) = instalacion.en_produccion().await;
+    let proveedor = &instalacion.proveedor.estado;
+
+    *proveedor.titular.lock().unwrap() = "800999888".to_owned();
+    let (estado, cuerpo) = instalacion
+        .guardar_de_produccion(&ruta, "ficticio-ajeno")
+        .await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(cuerpo["code"], "token_nit_mismatch");
+    assert!(!cuerpo.to_string().contains("ficticio"));
+    assert_eq!(instalacion.secreto_cifrado().await, None);
+
+    *proveedor.titular.lock().unwrap() = "900123456".to_owned();
+    let (estado, cuerpo) = instalacion
+        .guardar_de_produccion(&ruta, "ficticio-propio")
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    let guardado = instalacion.secreto_cifrado().await;
+    assert!(guardado.is_some());
+    assert_eq!(
+        proveedor.tokens_candidatos.lock().unwrap().last(),
+        Some(&b"ficticio-propio".to_vec())
+    );
+
+    for (error, esperado, codigo) in [
+        (
+            ErrorProveedor::TokenInvalido,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "token_invalid",
+        ),
+        (
+            ErrorProveedor::NoDisponible,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_unavailable",
+        ),
+        (
+            ErrorProveedor::RespuestaInvalida,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_unavailable",
+        ),
+        (
+            ErrorProveedor::Limite,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_unavailable",
+        ),
+        (
+            ErrorProveedor::ConfiguracionIncompleta("sin url"),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_unavailable",
+        ),
+    ] {
+        proveedor.fijar_titular_error(error);
+        let (estado, cuerpo) = instalacion
+            .guardar_de_produccion(&ruta, "ficticio-nuevo")
+            .await;
+        assert_eq!(estado, esperado, "{codigo}");
+        assert_eq!(cuerpo["code"], codigo);
+        assert_eq!(instalacion.secreto_cifrado().await, guardado);
+    }
+
+    let consultas = instalacion.consultas_al_titular();
+    let facturador = instalacion.agregar(&empresa_ruta, "facturador").await;
+    for (usuario, esperado) in [
+        (facturador, StatusCode::FORBIDDEN),
+        (Uuid::new_v4(), StatusCode::NOT_FOUND),
+    ] {
+        let cuerpo = json!({ "token": "ficticio-otro", "environment": "production" });
+        let (estado, _) = instalacion
+            .pedir(usuario, Method::PUT, &ruta, Some(cuerpo))
+            .await;
+        assert_eq!(estado, esperado);
+    }
+    assert_eq!(instalacion.consultas_al_titular(), consultas);
+
+    let detalles: String =
+        sqlx::query_scalar("SELECT string_agg(detalle::text, ' ') FROM auditoria")
+            .fetch_one(&instalacion.bases.admin)
+            .await
+            .expect("detalles");
+    assert!(!detalles.contains("ficticio"));
+    assert!(registros.texto().contains("NIT distinto"));
+    assert!(!registros.texto().contains("ficticio"));
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn en_produccion_el_nit_no_cambia_con_un_token_guardado() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let (empresa_ruta, ruta) = instalacion.en_produccion().await;
+    let (estado, _) = instalacion
+        .guardar_de_produccion(&ruta, "ficticio-propio")
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+
+    let mut otro_nit = empresa();
+    otro_nit["environment"] = json!("production");
+    otro_nit["nit"] = json!("900654321");
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::PUT,
+            &empresa_ruta,
+            Some(otro_nit.clone()),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::CONFLICT);
+    assert_eq!(cuerpo["code"], "token_must_be_removed");
+
+    let (estado, _) = instalacion.borrar_token(&empresa_ruta).await;
+    assert_eq!(estado, StatusCode::OK);
+    let (estado, _) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::PUT,
+            &empresa_ruta,
+            Some(otro_nit),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn una_verificacion_de_otro_nit_no_sirve_al_guardar() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let (empresa_ruta, _) = instalacion.en_produccion().await;
+    let empresa_id: Uuid = empresa_ruta
+        .rsplit('/')
+        .next()
+        .expect("id")
+        .parse()
+        .expect("uuid");
+    let repositorio = RepositorioAdministracion::nuevo(
+        instalacion.bases.app.clone(),
+        almacen_pruebas(&instalacion.bases),
+    );
+    for titular in [Some("800999888".to_owned()), None] {
+        let nuevo =
+            serde_json::from_value(json!({ "token": "ficticio", "environment": "production" }))
+                .expect("token");
+        let error = repositorio
+            .guardar_token(empresa_id, instalacion.inicial, nuevo, titular)
+            .await
+            .expect_err("sin verificacion vigente");
+        assert!(matches!(error, ErrorAdministracion::NitTokenDistinto));
+    }
+    assert_eq!(instalacion.secreto_cifrado().await, None);
+    drop(repositorio);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn en_sandbox_el_token_se_guarda_sin_consultar_al_proveedor() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    instalacion.con_token_y_borrador().await;
+    assert_eq!(instalacion.consultas_al_titular(), 0);
+    assert!(instalacion
+        .proveedor
+        .estado
+        .tokens_candidatos
+        .lock()
+        .unwrap()
+        .is_empty());
     instalacion.bases.eliminar().await;
 }

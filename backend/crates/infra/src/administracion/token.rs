@@ -27,11 +27,18 @@ impl RepositorioAdministracion {
         empresa_id: Uuid,
         actor_id: Uuid,
         nuevo: NuevoToken,
+        titular_verificado: Option<String>,
     ) -> Result<EstadoToken, ErrorAdministracion> {
         let mut tx = self.iniciar_cambio_como_admin(empresa_id, actor_id).await?;
-        let ambiente = leer_empresa(&mut tx, empresa_id).await?.datos.environment;
+        let empresa = leer_empresa(&mut tx, empresa_id).await?.datos;
+        let ambiente = empresa.environment;
         if ambiente != nuevo.environment {
             return Err(ErrorAdministracion::AmbienteTokenDistinto);
+        }
+        if ambiente == AmbientePublico::Production
+            && titular_verificado.as_deref() != Some(empresa.nit.as_str())
+        {
+            return Err(ErrorAdministracion::NitTokenDistinto);
         }
         let accion = if leer_estado_token(&mut tx, empresa_id).await?.configured {
             AccionAuditada::TokenReemplazado

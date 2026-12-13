@@ -34,6 +34,8 @@ pub enum ErrorAdministracion {
     UsuarioYaExiste,
     #[error("la empresa necesita al menos un administrador activo")]
     UltimoAdmin,
+    #[error("el token no se verifico para el NIT actual de la empresa")]
+    NitTokenDistinto,
     #[error("hay facturas en envio o por confirmar")]
     FacturasEnCurso,
     #[error("hay que eliminar el token antes de cambiar el ambiente")]

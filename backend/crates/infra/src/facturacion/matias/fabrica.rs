@@ -9,7 +9,7 @@ use zeroize::Zeroize;
 use crate::configuracion_emision::cargar_configuracion_emision;
 use crate::secretos::AlmacenSecretosPostgres;
 
-use super::super::{ErrorProveedor, FabricaProveedor, ProveedorFacturacion};
+use super::super::{ErrorProveedor, FabricaProveedor, ProveedorFacturacion, TokenCandidato};
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::cliente::ClienteMatias;
 
@@ -50,6 +50,25 @@ impl FabricaProveedor for FabricaProveedorMatias {
         let token = leer_token(&self.almacen, empresa_id).await?;
         let cliente = armar_cliente(self, empresa_id, &config, token)?;
         log_proveedor_listo(empresa_id, &config);
+        Ok(Arc::new(cliente))
+    }
+
+    async fn para_token(
+        &self,
+        candidato: TokenCandidato<'_>,
+    ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor> {
+        let token = std::str::from_utf8(candidato.token)
+            .map_err(|_| ErrorProveedor::TokenInvalido)
+            .and_then(TokenMatias::nuevo)?;
+        let cliente = ClienteMatias::nuevo(
+            candidato.ambiente,
+            candidato.empresa_id,
+            token,
+            candidato.client_uuid,
+            self.limitador.clone(),
+            Arc::clone(&self.catalogos),
+            self.url_produccion.as_deref(),
+        )?;
         Ok(Arc::new(cliente))
     }
 }

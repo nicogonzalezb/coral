@@ -11,6 +11,7 @@ pub enum ErrorApi {
     ConflictoEditable,
     Validacion(Vec<ErrorCampo>),
     Detalle(StatusCode, &'static str),
+    ConCodigo(StatusCode, &'static str, &'static str),
     Interno,
     Proveedor,
 }
@@ -34,6 +35,9 @@ impl ErrorApi {
                 json!({ "detail": errores }),
             ),
             Self::Detalle(status, texto) => (status, json!({ "detail": texto })),
+            Self::ConCodigo(status, codigo, texto) => {
+                (status, json!({ "code": codigo, "detail": texto }))
+            }
             Self::Interno => detalle_fijo(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Error interno del servidor.",

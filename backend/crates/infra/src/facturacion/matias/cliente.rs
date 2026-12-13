@@ -30,6 +30,7 @@ use super::respuestas::{
     clasificar_emision_http, consulta_indica_ausencia, estado_desde_registro,
     registro_desde_consulta,
 };
+use super::titular::interpretar_titular;
 use super::token::TokenMatias;
 use super::transporte::Peticion;
 
@@ -191,6 +192,13 @@ impl ClienteMatias {
 
 #[async_trait]
 impl ProveedorFacturacion for ClienteMatias {
+    async fn nit_titular(&self) -> Result<String, ErrorProveedor> {
+        let ruta = self.ruta_privada("/company");
+        let mut peticion = Peticion::get("consultar_titular", "/company", ruta);
+        let resp = self.enviar(&mut peticion).await?;
+        interpretar_titular(resp.estado, &resp.cuerpo)
+    }
+
     async fn preparar_emision(
         &self,
         solicitud: &SolicitudEmision,

@@ -3,7 +3,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use coral_domain::facturas::{motivo_no_emitible, EstadoFactura};
-use coral_infra::configuracion_emision::ResolucionEmpresa;
+use coral_domain::Ambiente;
+use coral_infra::configuracion_emision::{ConfiguracionEmision, ResolucionEmpresa};
 use coral_infra::facturacion::{EmisionPreparada, ProveedorFacturacion, SolicitudEmision};
 use coral_infra::facturas::{FacturaRegistro, ResultadoActualizacion, ResultadoReserva};
 use std::sync::Arc;
@@ -12,13 +13,14 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::titular::verificar_titular;
 
 use super::acceso::{contexto_factura, membresia_escritura, parsear_uuid_segmento};
 use super::config_emision::exigir_config_emision;
 use super::errores::ErrorApi;
 use super::evento_pendiente::registrar_evento_pendiente;
 use super::idempotencia::leer_clave_idempotencia;
-use super::proveedor_api::error_proveedor_emision;
+use super::proveedor_api::{error_proveedor_emision, error_titular_emision};
 use super::respuesta_factura::respuesta_factura;
 use super::resultado_emision::mapear_resultado_emision;
 use super::solicitud::responder_resultado_ctx;
@@ -112,6 +114,7 @@ async fn continuar_emision(
     let resolucion = exigir_config_emision(&config)?;
     validar_datos_para_emitir(factura, &resolucion)?;
     let proveedor = proveedor_para(&estado, empresa_id, usuario_id).await?;
+    exigir_titular_en_produccion(&proveedor, &config).await?;
     let preparada = preparar_emision_proveedor(&proveedor, factura, empresa_id, resolucion).await?;
     emitir_sin_cancelacion(SolicitudReserva {
         paso: paso_emision(estado, empresa_id, usuario_id, factura_id),
@@ -122,6 +125,19 @@ async fn continuar_emision(
         updated_at: factura.updated_at,
     })
     .await
+}
+
+async fn exigir_titular_en_produccion(
+    proveedor: &Arc<dyn ProveedorFacturacion>,
+    config: &ConfiguracionEmision,
+) -> Result<(), ErrorApi> {
+    if config.ambiente != Ambiente::Produccion {
+        return Ok(());
+    }
+    verificar_titular(proveedor, config.empresa_id, &config.nit)
+        .await
+        .map(|_| ())
+        .map_err(error_titular_emision)
 }
 
 struct SolicitudReserva {
@@ -277,7 +293,7 @@ async fn cargar_config(
     estado: &AppState,
     empresa_id: Uuid,
     usuario_id: Uuid,
-) -> Result<coral_infra::configuracion_emision::ConfiguracionEmision, ErrorApi> {
+) -> Result<ConfiguracionEmision, ErrorApi> {
     let config = estado
         .configuracion_emision
         .cargar(empresa_id, usuario_id)

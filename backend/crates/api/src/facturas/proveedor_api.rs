@@ -4,6 +4,7 @@ use coral_infra::facturacion::{ReferenciaDocumento, TipoDocumento};
 use coral_infra::facturas::FacturaRegistro;
 
 use super::errores::ErrorApi;
+use crate::titular::FalloTitular;
 
 pub fn referencia_desde_factura(registro: &FacturaRegistro) -> ReferenciaDocumento {
     ReferenciaDocumento {
@@ -38,6 +39,26 @@ pub fn error_proveedor_emision(err: ErrorProveedor) -> ErrorApi {
         ErrorProveedor::ConfiguracionIncompleta(detalle) => {
             ErrorApi::Detalle(StatusCode::CONFLICT, detalle_configuracion(detalle))
         }
+    }
+}
+
+pub fn error_titular_emision(fallo: FalloTitular) -> ErrorApi {
+    match fallo {
+        FalloTitular::TokenInvalido => ErrorApi::ConCodigo(
+            StatusCode::CONFLICT,
+            "token_invalid",
+            "Matías rechazó el token guardado; la factura no se envió. Un administrador debe reemplazarlo.",
+        ),
+        FalloTitular::NitDistinto => ErrorApi::ConCodigo(
+            StatusCode::CONFLICT,
+            "token_nit_mismatch",
+            "El token guardado pertenece a otro NIT; la factura no se envió. Un administrador debe reemplazarlo.",
+        ),
+        FalloTitular::SinVerificar => ErrorApi::ConCodigo(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_unavailable",
+            "No fue posible verificar el emisor con Matías; la factura no se envió. Intenta de nuevo.",
+        ),
     }
 }
 

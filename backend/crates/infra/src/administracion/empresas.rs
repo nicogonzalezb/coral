@@ -135,11 +135,18 @@ async fn exigir_identidad_editable(
     .bind(empresa_id)
     .fetch_one(&mut **tx)
     .await?;
-    match (hay_emisiones, cambia_nit) {
-        (false, _) => Ok(()),
-        (true, true) => Err(ErrorAdministracion::NitBloqueado),
-        (true, false) => Err(ErrorAdministracion::AmbienteBloqueado),
+    if hay_emisiones && cambia_nit {
+        return Err(ErrorAdministracion::NitBloqueado);
     }
+    if hay_emisiones {
+        return Err(ErrorAdministracion::AmbienteBloqueado);
+    }
+    let nit_ligado_al_token =
+        anterior.nit != nuevo.nit && anterior.environment == AmbientePublico::Production;
+    if nit_ligado_al_token && leer_estado_token(tx, empresa_id).await?.configured {
+        return Err(ErrorAdministracion::TokenPresente);
+    }
+    Ok(())
 }
 
 async fn insertar_empresa(

@@ -6,6 +6,8 @@ use coral_infra::administracion::ErrorAdministracion;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::titular::FalloTitular;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CodigoError {
@@ -24,6 +26,9 @@ pub enum CodigoError {
     InvoicesInFlight,
     TokenMustBeRemoved,
     TokenEnvironmentMismatch,
+    TokenInvalid,
+    TokenNitMismatch,
+    ProviderUnavailable,
     InternalError,
 }
 
@@ -45,6 +50,16 @@ impl From<Vec<ErrorCampo>> for ErrorAdmin {
     }
 }
 
+impl From<FalloTitular> for ErrorAdmin {
+    fn from(fallo: FalloTitular) -> Self {
+        Self::Simple(match fallo {
+            FalloTitular::TokenInvalido => CodigoError::TokenInvalid,
+            FalloTitular::NitDistinto => CodigoError::TokenNitMismatch,
+            FalloTitular::SinVerificar => CodigoError::ProviderUnavailable,
+        })
+    }
+}
+
 impl From<ErrorAdministracion> for ErrorAdmin {
     fn from(error: ErrorAdministracion) -> Self {
         let codigo = match error {
@@ -59,6 +74,7 @@ impl From<ErrorAdministracion> for ErrorAdmin {
             ErrorAdministracion::FacturasEnCurso => CodigoError::InvoicesInFlight,
             ErrorAdministracion::TokenPresente => CodigoError::TokenMustBeRemoved,
             ErrorAdministracion::AmbienteTokenDistinto => CodigoError::TokenEnvironmentMismatch,
+            ErrorAdministracion::NitTokenDistinto => CodigoError::TokenNitMismatch,
             ErrorAdministracion::Infra(error) => {
                 tracing::error!(error = %error, "fallo interno en administracion");
                 CodigoError::InternalError
@@ -110,11 +126,23 @@ impl CodigoError {
             ),
             Self::TokenMustBeRemoved => (
                 StatusCode::CONFLICT,
-                "Elimina el token de Matías antes de cambiar el ambiente.",
+                "Elimina el token de Matías antes de cambiar el ambiente o, en producción, el NIT.",
             ),
             Self::TokenEnvironmentMismatch => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "El ambiente del token no coincide con el ambiente de la empresa.",
+            ),
+            Self::TokenInvalid => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Matías rechazó el token. Revisa que esté completo, vigente y asociado a una empresa.",
+            ),
+            Self::TokenNitMismatch => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "El token pertenece a un NIT distinto al de la empresa. No se guardó.",
+            ),
+            Self::ProviderUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "No fue posible verificar el token con Matías. No se guardó; intenta de nuevo.",
             ),
             Self::InternalError => (
                 StatusCode::INTERNAL_SERVER_ERROR,

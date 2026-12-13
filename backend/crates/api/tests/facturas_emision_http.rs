@@ -584,3 +584,76 @@ async fn json_con_tipo_incorrecto_indica_el_campo() {
         serde_json::json!(["body", "items", 0, "quantity"])
     );
 }
+
+async fn pasar_a_produccion(e: &EscenarioEmision) -> String {
+    sqlx::query_scalar("UPDATE empresas SET ambiente = 'produccion' WHERE id = $1 RETURNING nit")
+        .bind(e.empresa)
+        .fetch_one(&e.admin)
+        .await
+        .expect("ambiente")
+}
+
+#[tokio::test]
+async fn en_produccion_no_se_emite_sin_verificar_el_nit_del_token() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let nit = pasar_a_produccion(&e).await;
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap().to_owned();
+    let estado = &e.fabrica.estado;
+    let casos = [
+        (None, StatusCode::CONFLICT, "token_nit_mismatch"),
+        (
+            Some(ErrorProveedor::TokenInvalido),
+            StatusCode::CONFLICT,
+            "token_invalid",
+        ),
+        (
+            Some(ErrorProveedor::NoDisponible),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_unavailable",
+        ),
+        (
+            Some(ErrorProveedor::RespuestaInvalida),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_unavailable",
+        ),
+    ];
+    *estado.titular.lock().unwrap() = "111111111".to_owned();
+    for (error, esperado, codigo) in casos {
+        if let Some(error) = error {
+            estado.fijar_titular_error(error);
+        }
+        let resp = emitir(&e, &id, "clave-titular").await;
+        assert_eq!(resp.status(), esperado, "{codigo}");
+        let cuerpo: Value = resp.json().await.expect("json");
+        assert_eq!(cuerpo["code"], codigo);
+        assert!(cuerpo["detail"].is_string());
+    }
+    assert_eq!(estado.contadores.preparar_emision.load(Ordering::SeqCst), 0);
+    assert_eq!(estado.contadores.emitir.load(Ordering::SeqCst), 0);
+    let guardado: String = sqlx::query_scalar("SELECT estado FROM facturas WHERE id = $1::uuid")
+        .bind(&id)
+        .fetch_one(&e.admin)
+        .await
+        .expect("estado");
+    assert_eq!(guardado, "draft");
+
+    *estado.titular.lock().unwrap() = nit;
+    let resp = emitir(&e, &id, "clave-titular").await;
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    assert_eq!(estado.contadores.emitir.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn en_sandbox_no_se_consulta_el_titular_al_emitir() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let resp = emitir(&e, inv["id"].as_str().unwrap(), "clave-sandbox").await;
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let consultas = &e.fabrica.estado.contadores.nit_titular;
+    assert_eq!(consultas.load(Ordering::SeqCst), 0);
+}

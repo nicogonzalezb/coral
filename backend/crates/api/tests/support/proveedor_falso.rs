@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use coral_infra::facturacion::{
     DatosAutorizacion, Documento, EmisionPreparada, ErrorProveedor, EstadoRemoto, FabricaProveedor,
     FiltroHistorial, PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento, RegistroHistorial,
-    ResultadoEmision, SolicitudEmision, TipoDocumento,
+    ResultadoEmision, SolicitudEmision, TipoDocumento, TokenCandidato,
 };
 use uuid::Uuid;
 
@@ -18,11 +18,15 @@ pub struct ContadoresProveedor {
     pub consultar_estado: AtomicUsize,
     pub descargar_documento: AtomicUsize,
     pub historial: AtomicUsize,
+    pub nit_titular: AtomicUsize,
 }
 
 pub struct EstadoProveedorFalso {
     pub contadores: ContadoresProveedor,
     preparar_error: Mutex<Option<ErrorProveedor>>,
+    titular_error: Mutex<Option<ErrorProveedor>>,
+    pub titular: Mutex<String>,
+    pub tokens_candidatos: Mutex<Vec<Vec<u8>>>,
     pub demora_emitir: Mutex<Option<Duration>>,
     pub ultima_cantidad_emitida: Mutex<Option<String>>,
     pub emitir_colas: Mutex<Vec<ResultadoEmision>>,
@@ -36,6 +40,9 @@ impl EstadoProveedorFalso {
         Arc::new(Self {
             contadores: ContadoresProveedor::default(),
             preparar_error: Mutex::new(None),
+            titular_error: Mutex::new(None),
+            titular: Mutex::new("900123456".to_owned()),
+            tokens_candidatos: Mutex::new(Vec::new()),
             demora_emitir: Mutex::new(None),
             ultima_cantidad_emitida: Mutex::new(None),
             emitir_colas: Mutex::new(vec![resultado_autorizado_default()]),
@@ -47,6 +54,10 @@ impl EstadoProveedorFalso {
 
     pub fn encolar_emitir(self: &Arc<Self>, resultados: Vec<ResultadoEmision>) {
         *self.emitir_colas.lock().unwrap() = resultados;
+    }
+
+    pub fn fijar_titular_error(self: &Arc<Self>, error: ErrorProveedor) {
+        *self.titular_error.lock().unwrap() = Some(error);
     }
 
     pub fn fijar_preparar_error(self: &Arc<Self>, error: ErrorProveedor) {
@@ -81,6 +92,20 @@ impl FabricaProveedor for FabricaProveedorFalsa {
             estado: Arc::clone(&self.estado),
         }))
     }
+
+    async fn para_token(
+        &self,
+        candidato: TokenCandidato<'_>,
+    ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor> {
+        self.estado
+            .tokens_candidatos
+            .lock()
+            .unwrap()
+            .push(candidato.token.to_vec());
+        Ok(Arc::new(ProveedorFacturacionFalso {
+            estado: Arc::clone(&self.estado),
+        }))
+    }
 }
 
 struct ProveedorFacturacionFalso {
@@ -89,6 +114,17 @@ struct ProveedorFacturacionFalso {
 
 #[async_trait]
 impl ProveedorFacturacion for ProveedorFacturacionFalso {
+    async fn nit_titular(&self) -> Result<String, ErrorProveedor> {
+        self.estado
+            .contadores
+            .nit_titular
+            .fetch_add(1, Ordering::SeqCst);
+        if let Some(err) = self.estado.titular_error.lock().unwrap().take() {
+            return Err(err);
+        }
+        Ok(self.estado.titular.lock().unwrap().clone())
+    }
+
     async fn preparar_emision(
         &self,
         solicitud: &SolicitudEmision,

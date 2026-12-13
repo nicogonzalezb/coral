@@ -264,6 +264,15 @@ fn solo_digitos(valor: &str) -> bool {
     !valor.is_empty() && valor.chars().all(|c| c.is_ascii_digit())
 }
 
+pub fn nit_sin_digito_verificacion(crudo: &str) -> Option<String> {
+    let base = crudo.split('-').next().unwrap_or_default();
+    let nit: String = base
+        .chars()
+        .filter(|caracter| *caracter != '.' && !caracter.is_whitespace())
+        .collect();
+    (!nit.is_empty() && solo_digitos(&nit)).then_some(nit)
+}
+
 fn nit_valido(nit: &str) -> bool {
     solo_digitos(nit)
         && (LONGITUD_MINIMA_NIT..=LONGITUD_MAXIMA_NIT).contains(&nit.len())
@@ -523,6 +532,20 @@ mod tests {
                 environment: AmbientePublico::Sandbox,
             };
             assert!(nuevo.validar().is_err(), "{invalido}");
+        }
+    }
+
+    #[test]
+    fn el_nit_se_normaliza_sin_puntos_ni_digito_de_verificacion() {
+        for crudo in ["900123456", " 900.123.456 ", "900123456-8", "900.123.456-8"] {
+            assert_eq!(
+                nit_sin_digito_verificacion(crudo).as_deref(),
+                Some("900123456"),
+                "{crudo}"
+            );
+        }
+        for invalido in ["", "-8", "NIT900123456", "900,123,456"] {
+            assert_eq!(nit_sin_digito_verificacion(invalido), None, "{invalido}");
         }
     }
 

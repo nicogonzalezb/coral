@@ -963,3 +963,82 @@ async fn descargar_pdf_json_sin_firma_falla() {
         .unwrap_err();
     assert!(matches!(err, ErrorProveedor::RespuestaInvalida));
 }
+
+const RUTA_EMPRESA: &str = "/company";
+
+fn cuerpo_titular(dni: &str) -> String {
+    json!({ "success": true, "dataRecords": { "data": { "dni": dni, "dv": 8 } } }).to_string()
+}
+
+#[tokio::test]
+async fn titular_se_lee_de_company_con_el_token_y_el_client_uuid() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let client_uuid = "11111111-2222-3333-4444-555555555555";
+    let cliente = mock.cliente_config(Uuid::new_v4(), Some(client_uuid.to_owned()));
+    mock.responder(
+        "GET",
+        RUTA_EMPRESA,
+        Respuesta::ok(&cuerpo_titular("900.123.456-8")),
+    );
+
+    assert_eq!(cliente.nit_titular().await.expect("nit"), "900123456");
+
+    let peticion = &mock.peticiones_de("GET", RUTA_EMPRESA)[0];
+    assert_eq!(
+        peticion.autorizacion.as_deref(),
+        Some(format!("Bearer {TOKEN_FALSO}").as_str())
+    );
+    assert_eq!(
+        peticion.consulta.as_deref(),
+        Some(format!("client_uuid={client_uuid}").as_str())
+    );
+    assert!(logs.texto().contains("consultar_titular"));
+    assert_sin_token(&logs.texto());
+}
+
+#[tokio::test]
+async fn titular_distingue_token_rechazado_de_proveedor_sin_respuesta_util() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let eco = json!({ "message": format!("Bearer {TOKEN_FALSO}") }).to_string();
+    for (estado, esperado) in [
+        (401, "TokenInvalido"),
+        (403, "TokenInvalido"),
+        (404, "NoDisponible"),
+        (429, "Limite"),
+        (500, "NoDisponible"),
+        (200, "RespuestaInvalida"),
+    ] {
+        mock.responder("GET", RUTA_EMPRESA, Respuesta::estado(estado, &eco));
+        let error = cliente.nit_titular().await.expect_err("error");
+        assert_eq!(format!("{error:?}"), esperado, "{estado}");
+        assert_sin_token(&format!("{error} {error:?}"));
+    }
+    assert_sin_token(&captura_global().texto());
+}
+
+#[tokio::test]
+async fn titular_no_sigue_redirecciones_ni_espera_sin_limite() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let (otro, visitas) = contador_secundario().await;
+    mock.responder(
+        "GET",
+        RUTA_EMPRESA,
+        Respuesta::estado(302, "").con_cabecera("Location", &otro),
+    );
+    let error = cliente.nit_titular().await.expect_err("redireccion");
+    assert!(matches!(error, ErrorProveedor::NoDisponible));
+    assert_eq!(visitas.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    for _ in 0..2 {
+        mock.responder(
+            "GET",
+            RUTA_EMPRESA,
+            Respuesta::ok(&cuerpo_titular("900123456")).con_retraso(Duration::from_secs(2)),
+        );
+    }
+    let error = cliente.nit_titular().await.expect_err("sin respuesta");
+    assert!(matches!(error, ErrorProveedor::NoDisponible));
+}

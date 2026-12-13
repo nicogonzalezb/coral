@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use coral_domain::facturas::{Borrador, Totales};
+use coral_domain::Ambiente;
 use uuid::Uuid;
 
 use crate::configuracion_emision::ResolucionEmpresa;
@@ -145,6 +146,13 @@ pub struct PaginaHistorial {
     pub total: u32,
 }
 
+pub struct TokenCandidato<'a> {
+    pub empresa_id: Uuid,
+    pub ambiente: Ambiente,
+    pub client_uuid: Option<String>,
+    pub token: &'a [u8],
+}
+
 #[async_trait]
 pub trait ProveedorFacturacion: Send + Sync {
     async fn preparar_emision(
@@ -166,6 +174,8 @@ pub trait ProveedorFacturacion: Send + Sync {
     ) -> Result<Option<Documento>, ErrorProveedor>;
 
     async fn historial(&self, filtro: &FiltroHistorial) -> Result<PaginaHistorial, ErrorProveedor>;
+
+    async fn nit_titular(&self) -> Result<String, ErrorProveedor>;
 }
 
 #[async_trait]
@@ -174,6 +184,11 @@ pub trait FabricaProveedor: Send + Sync {
         &self,
         empresa_id: Uuid,
         usuario_id: Uuid,
+    ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor>;
+
+    async fn para_token(
+        &self,
+        candidato: TokenCandidato<'_>,
     ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor>;
 }
 
