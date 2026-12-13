@@ -1,4 +1,5 @@
 mod borrador;
+mod emitibilidad;
 mod estado;
 mod totales;
 mod validacion;
@@ -9,6 +10,7 @@ mod tests;
 pub use borrador::{
     Borrador, ClienteBorrador, FormaPago, ItemBorrador, MetodoPago, TipoOrganizacion,
 };
+pub use emitibilidad::{motivo_no_emitible, MotivoNoEmitible};
 pub use estado::EstadoFactura;
 pub use totales::{
     calcular_totales_documento, redondear_a_centavos, totales_a_front, Totales, TotalesFront,

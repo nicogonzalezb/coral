@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use coral_domain::facturas::ErrorCampo;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use serde_path_to_error::deserialize;
+use serde_path_to_error::{deserialize, Path, Segment};
 
 use super::errores::ErrorApi;
 
@@ -27,17 +27,27 @@ where
             )]));
         }
         let mut deserializador = serde_json::Deserializer::from_slice(&bytes);
-        let valor = deserialize(&mut deserializador).map_err(|_| mapear_error_deserializacion())?;
+        let valor = deserialize(&mut deserializador)
+            .map_err(|err| mapear_error_deserializacion(err.path()))?;
         Ok(Self(valor))
     }
 }
 
-fn mapear_error_deserializacion() -> ErrorApi {
-    let loc = vec![Value::String("body".to_owned())];
+fn mapear_error_deserializacion(ruta: &Path) -> ErrorApi {
+    let mut loc = vec![Value::String("body".to_owned())];
+    loc.extend(ruta.iter().filter_map(segmento_loc));
     ErrorApi::Validacion(vec![ErrorCampo {
         loc,
         msg: "Valor inválido.".to_owned(),
     }])
+}
+
+fn segmento_loc(segmento: &Segment) -> Option<Value> {
+    match segmento {
+        Segment::Map { key } => Some(Value::String(key.clone())),
+        Segment::Seq { index } => Some(Value::from(*index)),
+        _ => None,
+    }
 }
 
 fn error_body(msg: impl Into<String>) -> ErrorCampo {

@@ -8,11 +8,13 @@ const DETALLE_FALTA_CLAVE: &str = "Falta el encabezado Idempotency-Key.";
 const DETALLE_CLAVE_INVALIDA: &str = "Idempotency-Key inválido.";
 
 pub fn leer_clave_idempotencia(mapa: &HeaderMap) -> Result<String, ErrorApi> {
-    let raw = mapa
-        .get(header::HeaderName::from_static("idempotency-key"))
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let limpio = raw.trim();
+    let cabecera = mapa.get(header::HeaderName::from_static("idempotency-key"));
+    let limpio = cabecera
+        .map(|valor| valor.to_str())
+        .transpose()
+        .map_err(|_| ErrorApi::Detalle(StatusCode::BAD_REQUEST, DETALLE_CLAVE_INVALIDA))?
+        .unwrap_or("")
+        .trim();
     if limpio.is_empty() {
         return Err(ErrorApi::Detalle(
             StatusCode::BAD_REQUEST,
@@ -39,6 +41,17 @@ mod tests {
     #[test]
     fn clave_unicode_no_es_ascii_visible() {
         assert!(!"clave-ñ".chars().all(es_ascii_visible));
+    }
+
+    #[test]
+    fn clave_con_bytes_no_ascii_se_reporta_invalida() {
+        let mut mapa = HeaderMap::new();
+        mapa.insert(
+            header::HeaderName::from_static("idempotency-key"),
+            header::HeaderValue::from_bytes("clave-ñ".as_bytes()).expect("cabecera"),
+        );
+        let err = leer_clave_idempotencia(&mapa).expect_err("debe fallar");
+        assert!(matches!(err, ErrorApi::Detalle(_, DETALLE_CLAVE_INVALIDA)));
     }
 
     #[test]

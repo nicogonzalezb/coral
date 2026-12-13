@@ -60,6 +60,14 @@ Endpoints disponibles:
 - `GET /me` — requiere `Authorization: Bearer <token>` y devuelve `user_id`, `email` y las empresas asociadas (`companies`); `can_issue` y campos relacionados se calculan por empresa con el rol, la existencia del token del proveedor y la resolución fiscal completa (sin descifrar secretos).
 - Facturas bajo `/companies/{company_id}/invoices`: listar, crear, detalle, `PATCH`, `POST …/calculate`, `POST …/{invoice_id}/issue` (cabecera obligatoria `Idempotency-Key`, 1–128 caracteres ASCII visibles), `POST …/{invoice_id}/reconcile`, `GET …/{invoice_id}/documents/{pdf|xml}`, `GET …/provider-history` (paginación y filtros por query).
 
+Emisión:
+
+- Antes de reservar la factura se exige correo del cliente, documento solo con dígitos (NIT, CC y TI), total mayor que cero y fecha de emisión dentro de la vigencia de la resolución. Si falta algo responde `422` y la factura sigue en borrador.
+- El `POST` de emisión nunca se reintenta. Termina y se registra aunque el cliente HTTP se desconecte.
+- Un resultado incierto deja la factura en `unknown` (o `submitting` si el proceso se detuvo); solo se resuelve con `reconcile`, que consulta y no vuelve a emitir.
+- Un `401` o `422` del proveedor deja la factura `rejected` y requiere un borrador nuevo, aunque `docs/matias/facturas/errores-y-reintentos.md` indica que un `422` no es rechazo fiscal.
+- El PDF se pide con `POST /documents/pdf/{trackId}` usando el CUFE, así que toda factura autorizada con CUFE lo ofrece.
+
 Un fallo al descargar el JWKS responde `503`; un token inválido o expirado responde `401` con `WWW-Authenticate: Bearer`.
 
 ## Pruebas y verificación

@@ -147,6 +147,8 @@ async fn documentos_pdf_autorizada_200() {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .contains("attachment"));
+    assert_eq!(resp.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(resp.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
 }
 
 #[tokio::test]

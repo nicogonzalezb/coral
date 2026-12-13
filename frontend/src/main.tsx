@@ -1597,7 +1597,7 @@ function InvoiceDetail({
               )}
             </>
           )}
-          {invoice.status === "unknown" && canWriteInvoices(company) && (
+          {["unknown", "submitting"].includes(invoice.status) && canWriteInvoices(company) && (
             <button
               className="btn btn-primary btn-block"
               disabled={busy}

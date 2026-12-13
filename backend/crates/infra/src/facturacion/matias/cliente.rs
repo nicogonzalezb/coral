@@ -344,11 +344,17 @@ impl RespuestaCatalogo {
                 _ => false,
             };
             if coincide {
-                return Some(fila.id.to_string());
+                return Some(texto_id(&fila.id));
             }
         }
         None
     }
+}
+
+fn texto_id(id: &serde_json::Value) -> String {
+    id.as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| id.to_string())
 }
 
 #[cfg(any(test, feature = "pruebas"))]
@@ -385,6 +391,12 @@ mod tests {
 
     fn token() -> TokenMatias {
         TokenMatias::nuevo(TOKEN_FICTICIO).unwrap()
+    }
+
+    #[test]
+    fn id_de_catalogo_en_texto_no_conserva_comillas() {
+        assert_eq!(texto_id(&serde_json::json!("272")), "272");
+        assert_eq!(texto_id(&serde_json::json!(272)), "272");
     }
 
     #[test]

@@ -162,7 +162,19 @@ fn respuesta_binaria(
         &disposition,
         "attachment",
     );
+    impedir_cache_y_olfateo(resp.headers_mut());
     resp
+}
+
+fn impedir_cache_y_olfateo(cabeceras: &mut axum::http::HeaderMap) {
+    cabeceras.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    cabeceras.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
 }
 
 fn nombre_adjunto(

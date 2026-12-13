@@ -4,6 +4,7 @@ use serde_json::json;
 use super::borrador::{
     Borrador, ClienteBorrador, FormaPago, ItemBorrador, MetodoPago, TipoOrganizacion,
 };
+use super::emitibilidad::{motivo_no_emitible, MotivoNoEmitible};
 use super::estado::EstadoFactura;
 use super::totales::{calcular_totales_documento, redondear_a_centavos, totales_a_front};
 use super::validacion::{validar_borrador, ErrorCampo};
@@ -296,4 +297,39 @@ fn validacion_moneda_y_decimales_extra() {
 #[test]
 fn estado_factura_rechaza_valor_desconocido() {
     assert!("borrador".parse::<EstadoFactura>().is_err());
+}
+
+fn motivo_de(borrador: &Borrador) -> Option<MotivoNoEmitible> {
+    let validado = validar_borrador(borrador).expect("borrador valido");
+    let totales = calcular_totales_documento(&validado);
+    let desde = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    let hasta = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    motivo_no_emitible(borrador, &totales, desde, hasta)
+}
+
+#[test]
+fn emision_exige_correo_documento_total_y_vigencia() {
+    let base = borrador_base(vec![item("1", "10", "0", "0")]);
+    assert_eq!(motivo_de(&base), None);
+
+    for correo in ["", "sin-arroba", "a@b", "a @b.co"] {
+        let mut b = base.clone();
+        b.customer.email = correo.to_owned();
+        assert_eq!(motivo_de(&b), Some(MotivoNoEmitible::CorreoInvalido));
+    }
+
+    let mut b = base.clone();
+    b.customer.document_number = "900.111.222-7".to_owned();
+    assert_eq!(motivo_de(&b), Some(MotivoNoEmitible::DocumentoNoNumerico));
+    b.customer.document_type = "PASSPORT".to_owned();
+    assert_eq!(motivo_de(&b), None);
+
+    let cero = borrador_base(vec![item("1", "0", "0", "0")]);
+    assert_eq!(motivo_de(&cero), Some(MotivoNoEmitible::TotalEnCero));
+
+    for fecha in ["2025-12-31", "2027-01-01"] {
+        let mut b = base.clone();
+        b.issue_date = fecha.to_owned();
+        assert_eq!(motivo_de(&b), Some(MotivoNoEmitible::FueraDeVigencia));
+    }
 }

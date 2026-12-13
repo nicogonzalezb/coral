@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use coral_infra::facturacion::{
@@ -22,6 +23,7 @@ pub struct ContadoresProveedor {
 pub struct EstadoProveedorFalso {
     pub contadores: ContadoresProveedor,
     preparar_error: Mutex<Option<ErrorProveedor>>,
+    pub demora_emitir: Mutex<Option<Duration>>,
     pub ultima_cantidad_emitida: Mutex<Option<String>>,
     pub emitir_colas: Mutex<Vec<ResultadoEmision>>,
     pub consultar_colas: Mutex<Vec<Result<EstadoRemoto, ErrorProveedor>>>,
@@ -34,6 +36,7 @@ impl EstadoProveedorFalso {
         Arc::new(Self {
             contadores: ContadoresProveedor::default(),
             preparar_error: Mutex::new(None),
+            demora_emitir: Mutex::new(None),
             ultima_cantidad_emitida: Mutex::new(None),
             emitir_colas: Mutex::new(vec![resultado_autorizado_default()]),
             consultar_colas: Mutex::new(Vec::new()),
@@ -108,6 +111,10 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
 
     async fn emitir(&self, _preparada: &EmisionPreparada) -> ResultadoEmision {
         self.estado.contadores.emitir.fetch_add(1, Ordering::SeqCst);
+        let demora = *self.estado.demora_emitir.lock().unwrap();
+        if let Some(demora) = demora {
+            tokio::time::sleep(demora).await;
+        }
         let mut cola = self.estado.emitir_colas.lock().unwrap();
         if cola.is_empty() {
             return ResultadoEmision::Desconocida {

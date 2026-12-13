@@ -157,26 +157,113 @@ pub fn construir_cuerpo_emision(
     let lineas = lineas_desde_borrador(&validado)?;
     let tax_totals = agrupar_impuestos(&lineas)?;
     let monetary = totales_monetarios(&lineas, &tax_totals, &solicitud.totales)?;
+    let cuerpo = armar_cuerpo_emision(
+        solicitud,
+        currency_id,
+        identity_document_id,
+        &lineas,
+        tax_totals,
+        monetary,
+    )?;
+    serde_json::to_vec(&cuerpo).map_err(|_| ErrorProveedor::RespuestaInvalida)
+}
+
+fn armar_cuerpo_emision(
+    solicitud: &SolicitudEmision,
+    currency_id: &str,
+    identity_document_id: &str,
+    lineas: &[LineaConstruida],
+    tax_totals: Vec<ImpuestoCabecera>,
+    monetary: TotalesMonetarios,
+) -> Result<CuerpoEmision, ErrorProveedor> {
     let pagos = pagos_desde(&solicitud.borrador, &solicitud.totales)?;
     let cliente = cliente_desde(&solicitud.borrador, identity_document_id)?;
-    let cuerpo = CuerpoEmision {
-        uuid: solicitud.factura_id.to_string(),
-        resolution_number: solicitud.resolucion.numero.clone(),
-        prefix: solicitud.resolucion.prefijo.clone(),
+    Ok(ensamblar_cuerpo_emision(
+        solicitud,
+        currency_id,
+        lineas,
+        tax_totals,
+        monetary,
+        pagos,
+        cliente,
+    ))
+}
+
+fn ensamblar_cuerpo_emision(
+    solicitud: &SolicitudEmision,
+    currency_id: &str,
+    lineas: &[LineaConstruida],
+    tax_totals: Vec<ImpuestoCabecera>,
+    monetary: TotalesMonetarios,
+    payments: Vec<PagoEmision>,
+    customer: ClienteEmision,
+) -> CuerpoEmision {
+    let mut base = plantilla_cuerpo_emision(solicitud, currency_id);
+    base.payments = payments;
+    base.customer = customer;
+    base.lines = lineas_emision_json(lineas);
+    base.tax_totals = tax_totals;
+    base.legal_monetary_totals = monetary;
+    base
+}
+
+fn plantilla_cuerpo_emision(solicitud: &SolicitudEmision, currency_id: &str) -> CuerpoEmision {
+    let (uuid, resolution_number, prefix) = identificadores_cuerpo(solicitud);
+    CuerpoEmision {
+        uuid,
+        resolution_number,
+        prefix,
         operation_type_id: ID_OPERACION_ESTANDAR,
         type_document_id: ID_TIPO_DOCUMENTO_FEV,
         graphic_representation: 0,
         send_email: 0,
         date: solicitud.borrador.issue_date.clone(),
         currency_id: currency_id.to_owned(),
-        payments: pagos,
-        customer: cliente,
-        lines: lineas.iter().map(|l| l.linea.clone()).collect(),
-        tax_totals,
-        legal_monetary_totals: monetary,
+        payments: Vec::new(),
+        customer: cliente_plantilla(),
+        lines: Vec::new(),
+        tax_totals: Vec::new(),
+        legal_monetary_totals: totales_monetarios_plantilla(),
         notes: solicitud.borrador.notes.clone(),
-    };
-    serde_json::to_vec(&cuerpo).map_err(|_| ErrorProveedor::RespuestaInvalida)
+    }
+}
+
+fn cliente_plantilla() -> ClienteEmision {
+    ClienteEmision {
+        company_name: String::new(),
+        dni: String::new(),
+        email: String::new(),
+        identity_document_id: String::new(),
+        type_organization_id: 0,
+        tax_regime_id: 0,
+        tax_level_id: 0,
+        country_id: String::new(),
+        address: String::new(),
+        mobile: String::new(),
+        city_id: None,
+        city_name: None,
+    }
+}
+
+fn totales_monetarios_plantilla() -> TotalesMonetarios {
+    TotalesMonetarios {
+        line_extension_amount: String::new(),
+        tax_exclusive_amount: String::new(),
+        tax_inclusive_amount: String::new(),
+        payable_amount: String::new(),
+    }
+}
+
+fn identificadores_cuerpo(solicitud: &SolicitudEmision) -> (String, String, String) {
+    (
+        solicitud.factura_id.to_string(),
+        solicitud.resolucion.numero.clone(),
+        solicitud.resolucion.prefijo.clone(),
+    )
+}
+
+fn lineas_emision_json(lineas: &[LineaConstruida]) -> Vec<LineaEmision> {
+    lineas.iter().map(|l| l.linea.clone()).collect()
 }
 
 fn lineas_desde_borrador(
@@ -193,36 +280,29 @@ fn linea_individual(
     item: &coral_domain::facturas::ItemValidado,
     idx: usize,
 ) -> Result<LineaConstruida, ErrorProveedor> {
-    let base = redondear_a_centavos(item.quantity * item.unit_price);
-    let descuento = redondear_a_centavos(base * item.discount_percent / Decimal::ONE_HUNDRED);
-    let gravable = base - descuento;
-    let impuesto_monto = redondear_a_centavos(gravable * item.tax_percent / Decimal::ONE_HUNDRED);
-    let extension = gravable;
-    let allowance = if descuento > Decimal::ZERO {
-        Some(vec![DescuentoLinea {
-            amount: decimal_a_dos(descuento),
-            base_amount: decimal_a_dos(base),
-            charge_indicator: false,
-            discount_id: 1,
-            allowance_charge_reason: "Descuento línea",
-        }])
-    } else {
-        None
-    };
-    let tax_totals = if item.tax_percent > Decimal::ZERO {
-        Some(vec![ImpuestoLinea {
-            tax_id: ID_IMPUESTO_IVA.to_owned(),
-            tax_amount: JsonNumero::dos(impuesto_monto)?,
-            taxable_amount: JsonNumero::dos(gravable)?,
-            percent: JsonNumero::dos(item.tax_percent)?,
-        }])
-    } else {
-        None
-    };
-    let linea = LineaEmision {
+    let montos = montos_linea(item);
+    let tax_totals = impuesto_linea(item, &montos)?;
+    let linea = emision_linea(
+        item,
+        idx,
+        &montos,
+        descuento_linea(montos.base, montos.descuento),
+        tax_totals,
+    );
+    Ok(linea_construida(linea, &montos, item.tax_percent))
+}
+
+fn emision_linea(
+    item: &coral_domain::facturas::ItemValidado,
+    idx: usize,
+    montos: &MontosLinea,
+    allowance: Option<Vec<DescuentoLinea>>,
+    tax_totals: Option<Vec<ImpuestoLinea>>,
+) -> LineaEmision {
+    LineaEmision {
         invoiced_quantity: decimal_a_texto(item.quantity),
         quantity_units_id: ID_UNIDAD_MEDIDA.to_owned(),
-        line_extension_amount: decimal_a_dos(extension),
+        line_extension_amount: decimal_a_dos(montos.gravable),
         free_of_charge_indicator: false,
         description: item.description.clone(),
         code: formato_codigo_linea(idx),
@@ -232,16 +312,72 @@ fn linea_individual(
         base_quantity: decimal_a_texto(item.quantity),
         allowance_charges: allowance,
         tax_totals,
-    };
-    Ok(LineaConstruida {
+    }
+}
+
+fn linea_construida(
+    linea: LineaEmision,
+    montos: &MontosLinea,
+    percent: Decimal,
+) -> LineaConstruida {
+    LineaConstruida {
         linea,
-        extension,
+        extension: montos.gravable,
         impuesto: LineaImpuesto {
-            gravable,
-            impuesto: impuesto_monto,
-            percent: item.tax_percent,
+            gravable: montos.gravable,
+            impuesto: montos.impuesto_monto,
+            percent,
         },
-    })
+    }
+}
+
+struct MontosLinea {
+    base: Decimal,
+    descuento: Decimal,
+    gravable: Decimal,
+    impuesto_monto: Decimal,
+}
+
+fn montos_linea(item: &coral_domain::facturas::ItemValidado) -> MontosLinea {
+    let base = redondear_a_centavos(item.quantity * item.unit_price);
+    let descuento = redondear_a_centavos(base * item.discount_percent / Decimal::ONE_HUNDRED);
+    let gravable = base - descuento;
+    let impuesto_monto = redondear_a_centavos(gravable * item.tax_percent / Decimal::ONE_HUNDRED);
+    MontosLinea {
+        base,
+        descuento,
+        gravable,
+        impuesto_monto,
+    }
+}
+
+fn descuento_linea(base: Decimal, descuento: Decimal) -> Option<Vec<DescuentoLinea>> {
+    if descuento > Decimal::ZERO {
+        Some(vec![DescuentoLinea {
+            amount: decimal_a_dos(descuento),
+            base_amount: decimal_a_dos(base),
+            charge_indicator: false,
+            discount_id: 1,
+            allowance_charge_reason: "Descuento línea",
+        }])
+    } else {
+        None
+    }
+}
+
+fn impuesto_linea(
+    item: &coral_domain::facturas::ItemValidado,
+    montos: &MontosLinea,
+) -> Result<Option<Vec<ImpuestoLinea>>, ErrorProveedor> {
+    if item.tax_percent <= Decimal::ZERO {
+        return Ok(None);
+    }
+    Ok(Some(vec![ImpuestoLinea {
+        tax_id: ID_IMPUESTO_IVA.to_owned(),
+        tax_amount: JsonNumero::dos(montos.impuesto_monto)?,
+        taxable_amount: JsonNumero::dos(montos.gravable)?,
+        percent: JsonNumero::dos(item.tax_percent)?,
+    }]))
 }
 
 fn agrupar_impuestos(lineas: &[LineaConstruida]) -> Result<Vec<ImpuestoCabecera>, ErrorProveedor> {
@@ -277,29 +413,44 @@ fn totales_monetarios(
     let line_extension: Decimal = lineas.iter().map(|l| l.extension).sum();
     let line_extension = redondear_a_centavos(line_extension);
     let suma_impuestos: Decimal = tax_totals.iter().map(|t| t.tax_amount.valor()).sum();
-    let tax_exclusive = line_extension;
-    let tax_inclusive = redondear_a_centavos(line_extension + suma_impuestos);
-    let payable = tax_inclusive;
-    if payable != totales.total {
-        tracing::warn!(
-            operacion = "construir_cuerpo_emision",
-            payable = %payable,
-            total_esperado = %totales.total,
-            "totales monetarios inconsistentes con el documento"
-        );
-        return Err(ErrorProveedor::RespuestaInvalida);
+    let payable = redondear_a_centavos(line_extension + suma_impuestos);
+    validar_payable(payable, totales.total)?;
+    Ok(textos_totales_monetarios(
+        line_extension,
+        tax_totals,
+        payable,
+    ))
+}
+
+fn validar_payable(payable: Decimal, total_esperado: Decimal) -> Result<(), ErrorProveedor> {
+    if payable == total_esperado {
+        return Ok(());
     }
+    tracing::warn!(
+        operacion = "construir_cuerpo_emision",
+        payable = %payable,
+        total_esperado = %total_esperado,
+        "totales monetarios inconsistentes con el documento"
+    );
+    Err(ErrorProveedor::RespuestaInvalida)
+}
+
+fn textos_totales_monetarios(
+    line_extension: Decimal,
+    tax_totals: &[ImpuestoCabecera],
+    payable: Decimal,
+) -> TotalesMonetarios {
     let tax_exclusive_texto = if tax_totals.is_empty() {
         "0.00".to_owned()
     } else {
-        decimal_a_dos(tax_exclusive)
+        decimal_a_dos(line_extension)
     };
-    Ok(TotalesMonetarios {
+    TotalesMonetarios {
         line_extension_amount: decimal_a_dos(line_extension),
         tax_exclusive_amount: tax_exclusive_texto,
-        tax_inclusive_amount: decimal_a_dos(tax_inclusive),
+        tax_inclusive_amount: decimal_a_dos(payable),
         payable_amount: decimal_a_dos(payable),
-    })
+    }
 }
 
 fn pagos_desde(borrador: &Borrador, totales: &Totales) -> Result<Vec<PagoEmision>, ErrorProveedor> {
@@ -345,6 +496,10 @@ fn cliente_desde(
 }
 
 fn ciudad_matias(ciudad: &str) -> (Option<String>, Option<String>) {
+    let ciudad = ciudad.trim();
+    if ciudad.is_empty() {
+        return (None, None);
+    }
     if ciudad.chars().all(|c| c.is_ascii_digit()) {
         (Some(ciudad.to_owned()), None)
     } else {
@@ -533,6 +688,16 @@ mod tests {
         assert_eq!(v["customer"]["city_id"], "149");
         assert!(v["customer"].get("city_name").is_none());
         assert!(v["customer"].get("dv").is_none());
+    }
+
+    #[test]
+    fn ciudad_vacia_no_se_envia() {
+        let mut sol = solicitud_ejemplo(Uuid::new_v4());
+        sol.borrador.customer.city = "  ".to_owned();
+        let bytes = construir_cuerpo_emision(&sol, "272", "1").unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(v["customer"].get("city_id").is_none());
+        assert!(v["customer"].get("city_name").is_none());
     }
 
     #[test]

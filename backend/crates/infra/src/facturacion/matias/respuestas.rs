@@ -22,6 +22,9 @@ pub struct RespuestaEmisionCruda {
     pub json_data: Option<Value>,
     pub message: Option<String>,
     errors: Option<Value>,
+    pdf: Option<Value>,
+    #[serde(rename = "XmlBase64Bytes")]
+    xml_base64_bytes: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,10 +68,18 @@ fn clasificar_cuerpo_emision(
     factura_id: uuid::Uuid,
     empresa_id: uuid::Uuid,
 ) -> ResultadoEmision {
-    let parsed: RespuestaEmisionCruda = match serde_json::from_slice(cuerpo) {
-        Ok(v) => v,
-        Err(_) => return desconocida_emision(),
+    let Ok(parsed) = serde_json::from_slice::<RespuestaEmisionCruda>(cuerpo) else {
+        return desconocida_emision();
     };
+    clasificar_respuesta_emision(parsed, impuesto_calculado, factura_id, empresa_id)
+}
+
+fn clasificar_respuesta_emision(
+    parsed: RespuestaEmisionCruda,
+    impuesto_calculado: Decimal,
+    factura_id: uuid::Uuid,
+    empresa_id: uuid::Uuid,
+) -> ResultadoEmision {
     if parsed.success == Some(false) && codigo_ambiguo(parsed.code.as_deref()) {
         return desconocida_emision();
     }
@@ -120,32 +131,54 @@ fn autorizada_desde_emision(
     factura_id: uuid::Uuid,
     empresa_id: uuid::Uuid,
 ) -> ResultadoEmision {
-    let flag_vacio = impuestos_vacios_en_emision(&parsed);
+    let impuestos_vacios =
+        impuestos_vacios_en_emision(&parsed) && impuesto_calculado > Decimal::ZERO;
+    if impuestos_vacios {
+        warn_impuestos_vacios(factura_id, empresa_id, impuesto_calculado);
+    }
+    ResultadoEmision::Autorizada(datos_autorizacion_emision(parsed, impuestos_vacios))
+}
+
+fn warn_impuestos_vacios(factura_id: uuid::Uuid, empresa_id: uuid::Uuid, impuesto: Decimal) {
+    tracing::warn!(
+        operacion = "emitir_matias",
+        factura_id = %factura_id,
+        empresa_id = %empresa_id,
+        impuesto_calculado = %impuesto,
+        "respuesta autorizada sin totales de impuesto reportados"
+    );
+}
+
+fn datos_autorizacion_emision(
+    parsed: RespuestaEmisionCruda,
+    impuestos_vacios: bool,
+) -> DatosAutorizacion {
+    let (tiene_pdf, tiene_xml) =
+        banderas_adjuntos_emision(&parsed, parsed.xml_document_key.is_some());
     let numero = parsed
         .number
         .or(parsed.document_number)
         .filter(|s| !s.is_empty());
     let cufe = parsed.xml_document_key.filter(|s| !s.is_empty());
     let referencia = parsed.uuid.filter(|s| !s.is_empty());
-    let tiene_adjuntos = cufe.is_some();
-    let impuestos_vacios = flag_vacio && impuesto_calculado > Decimal::ZERO;
-    if impuestos_vacios {
-        tracing::warn!(
-            operacion = "emitir_matias",
-            factura_id = %factura_id,
-            empresa_id = %empresa_id,
-            impuesto_calculado = %impuesto_calculado,
-            "respuesta autorizada sin totales de impuesto reportados"
-        );
-    }
-    ResultadoEmision::Autorizada(DatosAutorizacion {
+    DatosAutorizacion {
         numero,
         cufe: cufe.clone(),
         referencia_proveedor: referencia,
-        tiene_pdf: tiene_adjuntos,
-        tiene_xml: tiene_adjuntos,
+        tiene_pdf,
+        tiene_xml,
         impuestos_reportados_vacios: impuestos_vacios,
-    })
+    }
+}
+
+fn banderas_adjuntos_emision(parsed: &RespuestaEmisionCruda, tiene_cufe: bool) -> (bool, bool) {
+    let tiene_pdf = tiene_cufe || valor_presente(parsed.pdf.as_ref());
+    let tiene_xml = tiene_cufe || valor_presente(parsed.xml_base64_bytes.as_ref());
+    (tiene_pdf, tiene_xml)
+}
+
+fn valor_presente(valor: Option<&Value>) -> bool {
+    valor.is_some_and(|v| !v.is_null())
 }
 
 fn impuestos_array_presente_vacio(lista: &Option<Vec<Value>>) -> bool {
@@ -241,7 +274,16 @@ fn mensaje_seguro(texto: &str) -> String {
     }
 }
 
+fn contiene_jwt(texto: &str) -> bool {
+    texto
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'))
+        .any(|palabra| palabra.starts_with("eyJ") && palabra.len() >= 32)
+}
+
 fn parece_secreto(texto: &str) -> bool {
+    if contiene_jwt(texto) {
+        return true;
+    }
     let limpio = texto.trim();
     limpio.len() >= 48
         && limpio
@@ -253,14 +295,14 @@ fn mensaje_validacion_422(cuerpo: &[u8]) -> String {
     let valor: Value = serde_json::from_slice(cuerpo).unwrap_or(Value::Null);
     let mut partes = Vec::new();
     if let Some(msg) = valor.get("message").and_then(|m| m.as_str()) {
-        partes.push(sanitizar_mensaje(msg));
+        partes.push(mensaje_seguro(msg));
     }
     if let Some(errs) = valor.get("errors").and_then(|e| e.as_object()) {
         for (_, v) in errs {
             if let Some(arr) = v.as_array() {
                 for item in arr {
                     if let Some(s) = item.as_str() {
-                        partes.push(sanitizar_mensaje(s));
+                        partes.push(mensaje_seguro(s));
                     }
                 }
             }
@@ -359,11 +401,6 @@ pub fn estado_desde_registro(
     registro: &Value,
     referencia_extra: Option<String>,
 ) -> super::super::EstadoRemoto {
-    if es_rechazo_por_validacion(registro) {
-        return super::super::EstadoRemoto::Rechazada {
-            mensaje: mensaje_registro(registro),
-        };
-    }
     if es_proceso(registro) {
         return super::super::EstadoRemoto::EnProceso;
     }
@@ -392,17 +429,16 @@ fn codigo_dian_registro(registro: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn es_rechazo_por_validacion(registro: &Value) -> bool {
-    registro.get("validation_state").and_then(|v| v.as_str()) == Some("NOT_FOUND_OR_REJECTED")
-}
-
 fn es_proceso(registro: &Value) -> bool {
     if codigo_dian_registro(registro).as_deref() == Some("98") {
         return true;
     }
     matches!(
         registro.get("validation_state").and_then(|v| v.as_str()),
-        Some("PENDING") | Some("PENDING_REVALIDATION") | Some("PENDING_RESEND")
+        Some("PENDING")
+            | Some("PENDING_REVALIDATION")
+            | Some("PENDING_RESEND")
+            | Some("NOT_FOUND_OR_REJECTED")
     )
 }
 
@@ -457,33 +493,45 @@ fn tiene_mensaje_error_registro(registro: &Value) -> bool {
 }
 
 fn datos_desde_registro(registro: &Value, referencia_extra: Option<String>) -> DatosAutorizacion {
-    let numero = registro
-        .get("document_number")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let cufe = registro
-        .get("XmlDocumentKey")
-        .or_else(|| registro.get("xml_document_key"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let referencia = referencia_extra.or_else(|| {
-        registro
-            .get("uuid")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    });
-    let tiene_adjuntos = cufe.is_some();
+    let numero = texto_campo(registro, "document_number");
+    let cufe = cufe_desde_registro(registro);
+    let referencia = referencia_extra.or_else(|| texto_campo(registro, "uuid"));
+    let (tiene_pdf, tiene_xml) = banderas_adjuntos_registro(registro, cufe.is_some());
     DatosAutorizacion {
         numero,
         cufe: cufe.clone(),
         referencia_proveedor: referencia,
-        tiene_pdf: tiene_adjuntos,
-        tiene_xml: tiene_adjuntos,
+        tiene_pdf,
+        tiene_xml,
         impuestos_reportados_vacios: false,
     }
+}
+
+fn banderas_adjuntos_registro(registro: &Value, tiene_cufe: bool) -> (bool, bool) {
+    let tiene_pdf = tiene_cufe || registro.get("pdf").is_some_and(|v| !v.is_null());
+    let tiene_xml = tiene_cufe
+        || registro
+            .get("XmlBase64Bytes")
+            .or_else(|| registro.get("xml_base64_bytes"))
+            .is_some_and(|v| !v.is_null());
+    (tiene_pdf, tiene_xml)
+}
+
+fn texto_campo(registro: &Value, nombre: &str) -> Option<String> {
+    registro
+        .get(nombre)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn cufe_desde_registro(registro: &Value) -> Option<String> {
+    registro
+        .get("XmlDocumentKey")
+        .or_else(|| registro.get("xml_document_key"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 fn mensaje_registro(registro: &Value) -> String {
@@ -553,13 +601,66 @@ mod tests {
     }
 
     #[test]
-    fn registro_validation_state_rechazado() {
+    fn registro_validation_state_not_found_en_proceso() {
         let json = r#"{"validation_state":"NOT_FOUND_OR_REJECTED","is_valid":0}"#;
         let v: Value = serde_json::from_str(json).unwrap();
         assert!(matches!(
             estado_desde_registro(&v, None),
-            EstadoRemoto::Rechazada { .. }
+            EstadoRemoto::EnProceso
         ));
+    }
+
+    #[test]
+    fn adjuntos_disponibles_con_cufe_o_campo_presente() {
+        let json = br#"{"response":{"IsValid":"true","StatusCode":"00"},"uuid":"u","XmlDocumentKey":"cufe-1"}"#;
+        let r =
+            clasificar_cuerpo_emision(json, Decimal::ZERO, uuid::Uuid::nil(), uuid::Uuid::nil());
+        match r {
+            ResultadoEmision::Autorizada(d) => {
+                assert!(d.tiene_pdf);
+                assert!(d.tiene_xml);
+            }
+            _ => panic!("autorizada"),
+        }
+        let json_pdf =
+            br#"{"response":{"IsValid":"true","StatusCode":"00"},"uuid":"u","pdf":{"path":"/x"}}"#;
+        let r2 = clasificar_cuerpo_emision(
+            json_pdf,
+            Decimal::ZERO,
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+        );
+        match r2 {
+            ResultadoEmision::Autorizada(d) => {
+                assert!(d.tiene_pdf);
+                assert!(!d.tiene_xml);
+            }
+            _ => panic!("autorizada"),
+        }
+    }
+
+    #[test]
+    fn http_422_filtra_secreto_en_mensaje() {
+        let secreto = "a".repeat(48);
+        let cuerpo = format!(r#"{{"message":"{secreto}"}}"#);
+        let r = clasificar_emision_http(
+            422,
+            cuerpo.as_bytes(),
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+            Decimal::ZERO,
+        );
+        match r {
+            ResultadoEmision::Rechazada(m) => assert!(m.contains("rechazo fiscal")),
+            _ => panic!("rechazada"),
+        }
+    }
+
+    #[test]
+    fn mensaje_con_jwt_embebido_se_descarta() {
+        let jwt = format!("eyJ{}.{}", "a".repeat(30), "b".repeat(20));
+        let mensaje = mensaje_seguro(&format!("Token Bearer {jwt} rechazado"));
+        assert_eq!(mensaje, "rechazo fiscal ante la DIAN");
     }
 
     #[test]

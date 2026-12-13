@@ -287,6 +287,46 @@ test("translates issue block codes from the server into readable messages", asyn
   await expect(page.getByText("falta_resolucion")).toHaveCount(0);
 });
 
+test("lets a writer reconcile an invoice stuck while submitting", async ({ page }) => {
+  const company = {
+    id: "stuck-company", nit: "900123456", dv: "7", legal_name: "Empresa Atascada",
+    environment: "sandbox", role: "facturador", can_issue: true, issue_block_reason: null, can_view_provider_history: true,
+  };
+  const stuck: Invoice = {
+    id: "stuck-invoice", status: "submitting", created_at: "2026-10-27",
+    payload: {
+      issue_date: "2026-10-27", due_date: null, currency: "COP", payment_form: "cash", payment_method: "bank_transfer",
+      customer: { document_type: "CC", document_number: "1234567890", name: "Cliente atascado", email: "cliente@example.com", address: "Calle 1", city: "149", phone: "3001234567", dv: "", type_organization: "person" },
+      items: [{ description: "Servicio", quantity: "1", unit_price: "10000", discount_percent: "0", tax_percent: "19" }], notes: "",
+    },
+    totals: { subtotal: "10000.00", discount: "0.00", tax: "1900.00", total: "11900.00" },
+  };
+  let reconcileCount = 0;
+  let issueCount = 0;
+  await page.addInitScript(() => localStorage.setItem("sb-coral-ui-test-auth-token", JSON.stringify({
+    access_token: "test-token", refresh_token: "test-refresh", expires_at: Math.floor(Date.now() / 1000) + 3600,
+    expires_in: 3600, token_type: "bearer", user: { id: "user-test", aud: "authenticated", email: "test@example.com", app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" },
+  })));
+  await page.route("https://coral-ui-test.supabase.co/**", (route) => route.fulfill({ json: {} }));
+  await page.route("http://127.0.0.1:8000/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/me") return route.fulfill({ json: { user_id: "user-test", email: "test@example.com", companies: [company] } });
+    if (path === "/companies/stuck-company/invoices") return route.fulfill({ json: { items: [stuck] } });
+    if (path.endsWith("/issue")) issueCount++;
+    if (path.endsWith("/reconcile")) {
+      reconcileCount++;
+      return route.fulfill({ json: { ...stuck, status: "authorized", number: "SETT1" } });
+    }
+    return route.fulfill({ json: stuck });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Abrir factura stuck-invoice" }).click();
+  await page.getByRole("button", { name: "Consultar resultado del proveedor" }).click();
+  await expect(page.getByText("El proveedor aceptó esta factura de prueba.", { exact: false })).toBeVisible();
+  expect(reconcileCount).toBe(1);
+  expect(issueCount).toBe(0);
+});
+
 test("formats COP decimal strings exactly, including large totals and cent rounding", () => {
   expect(formatCop("9007199254740993.01")).toBe("$\u00a09.007.199.254.740.993,01");
   expect(formatCop("11900.50")).toBe("$\u00a011.900,5");

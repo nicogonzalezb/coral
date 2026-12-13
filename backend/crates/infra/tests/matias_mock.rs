@@ -660,6 +660,16 @@ async fn historial_mapea_consulta_y_totales() {
     assert_eq!(pagina.limit, 50);
     assert_eq!(pagina.total, 42);
     assert_eq!(pagina.items[0].total.as_deref(), Some("99.90"));
+    let lista2 = json!({
+        "dataRecords": {
+            "data": [{"status":"PENDING","total":42.5}],
+            "total": 1
+        }
+    });
+    mock.responder("GET", "/documents", Respuesta::ok(&lista2.to_string()));
+    let pagina2 = cliente.historial(&filtro).await.expect("historial2");
+    assert_eq!(pagina2.items[0].status.as_deref(), Some("PENDING"));
+    assert_eq!(pagina2.items[0].total.as_deref(), Some("42.50"));
     let get = mock
         .peticiones()
         .into_iter()

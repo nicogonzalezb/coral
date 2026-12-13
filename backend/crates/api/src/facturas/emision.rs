@@ -2,11 +2,12 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use coral_domain::facturas::EstadoFactura;
+use coral_domain::facturas::{motivo_no_emitible, EstadoFactura};
 use coral_infra::configuracion_emision::ResolucionEmpresa;
 use coral_infra::facturacion::{EmisionPreparada, ProveedorFacturacion, SolicitudEmision};
 use coral_infra::facturas::{FacturaRegistro, ResultadoActualizacion, ResultadoReserva};
 use std::sync::Arc;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::app::AppState;
@@ -109,25 +110,77 @@ async fn continuar_emision(
     validar_borrador_emitible(factura)?;
     let config = cargar_config(&estado, empresa_id, usuario_id).await?;
     let resolucion = exigir_config_emision(&config)?;
+    validar_datos_para_emitir(factura, &resolucion)?;
     let proveedor = proveedor_para(&estado, empresa_id, usuario_id).await?;
     let preparada = preparar_emision_proveedor(&proveedor, factura, empresa_id, resolucion).await?;
-    let reserva = reservar(
-        &estado,
-        empresa_id,
-        usuario_id,
-        factura_id,
-        clave,
-        factura.updated_at,
-    )
-    .await?;
-    interpretar_reserva(
-        paso_emision(estado, empresa_id, usuario_id, factura_id),
+    emitir_sin_cancelacion(SolicitudReserva {
+        paso: paso_emision(estado, empresa_id, usuario_id, factura_id),
         proveedor,
         preparada,
-        factura.totales.clone(),
+        totales: factura.totales.clone(),
+        clave: clave.to_owned(),
+        updated_at: factura.updated_at,
+    })
+    .await
+}
+
+struct SolicitudReserva {
+    paso: PasoEmision,
+    proveedor: Arc<dyn ProveedorFacturacion>,
+    preparada: EmisionPreparada,
+    totales: coral_domain::facturas::Totales,
+    clave: String,
+    updated_at: DateTime<Utc>,
+}
+
+async fn emitir_sin_cancelacion(
+    solicitud: SolicitudReserva,
+) -> Result<(StatusCode, Response), ErrorApi> {
+    let tarea = tokio::spawn(reservar_y_emitir(solicitud).instrument(tracing::Span::current()));
+    tarea.await.map_err(|err| {
+        tracing::error!(operacion = "tarea_emision", error = %err, "tarea de emision interrumpida");
+        ErrorApi::Interno
+    })?
+}
+
+async fn reservar_y_emitir(
+    solicitud: SolicitudReserva,
+) -> Result<(StatusCode, Response), ErrorApi> {
+    let reserva = reservar(&solicitud).await?;
+    interpretar_reserva(
+        solicitud.paso,
+        solicitud.proveedor,
+        solicitud.preparada,
+        solicitud.totales,
         reserva,
     )
     .await
+}
+
+fn validar_datos_para_emitir(
+    factura: &FacturaRegistro,
+    resolucion: &ResolucionEmpresa,
+) -> Result<(), ErrorApi> {
+    let motivo = motivo_no_emitible(
+        &factura.payload,
+        &factura.totales,
+        resolucion.fecha_desde,
+        resolucion.fecha_hasta,
+    );
+    let Some(motivo) = motivo else {
+        return Ok(());
+    };
+    tracing::warn!(
+        operacion = "validar_emision",
+        empresa_id = %factura.empresa_id,
+        factura_id = %factura.id,
+        motivo = ?motivo,
+        "factura no cumple los requisitos de emision"
+    );
+    Err(ErrorApi::Detalle(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        motivo.detalle(),
+    ))
 }
 
 fn paso_emision(
@@ -171,17 +224,17 @@ fn advertir_replay_emision(factura: &FacturaRegistro) {
     );
 }
 
-async fn reservar(
-    estado: &AppState,
-    empresa_id: Uuid,
-    usuario_id: Uuid,
-    factura_id: Uuid,
-    clave: &str,
-    updated_at: DateTime<Utc>,
-) -> Result<ResultadoReserva, ErrorApi> {
-    estado
+async fn reservar(solicitud: &SolicitudReserva) -> Result<ResultadoReserva, ErrorApi> {
+    let paso = &solicitud.paso;
+    paso.estado
         .facturas
-        .reservar_emision(empresa_id, usuario_id, factura_id, clave, updated_at)
+        .reservar_emision(
+            paso.empresa_id,
+            paso.usuario_id,
+            paso.factura_id,
+            &solicitud.clave,
+            solicitud.updated_at,
+        )
         .await
         .map_err(|_| ErrorApi::Interno)
 }

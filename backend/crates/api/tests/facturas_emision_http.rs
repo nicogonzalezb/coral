@@ -3,6 +3,7 @@ mod support;
 use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use coral_infra::db::crear_pool;
@@ -475,4 +476,107 @@ impl Write for CapWriter {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+async fn leer_factura(e: &EscenarioEmision, id: &str) -> Value {
+    e.cliente
+        .get(format!(
+            "{}/companies/{}/invoices/{}",
+            e.base, e.empresa, id
+        ))
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("detalle")
+        .json()
+        .await
+        .expect("json")
+}
+
+#[tokio::test]
+async fn emision_termina_aunque_el_cliente_se_desconecte() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    *e.fabrica.estado.demora_emitir.lock().unwrap() = Some(Duration::from_millis(600));
+    let abandonada = e
+        .cliente
+        .post(format!(
+            "{}/companies/{}/invoices/{}/issue",
+            e.base, e.empresa, id
+        ))
+        .bearer_auth(&e.token)
+        .header("Idempotency-Key", Uuid::new_v4().to_string())
+        .timeout(Duration::from_millis(200))
+        .send()
+        .await;
+    assert!(abandonada.is_err());
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(leer_factura(&e, id).await["status"], "authorized");
+    assert_eq!(contador_emitir(&e), 1);
+}
+
+#[tokio::test]
+async fn emision_sin_datos_requeridos_deja_borrador_sin_llamar_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let casos = [
+        ("/customer/email", "", "correo"),
+        ("/customer/document_number", "900.111.222-7", "dígitos"),
+        ("/items/0/unit_price", "0", "mayor que cero"),
+        ("/issue_date", "2031-01-01", "vigencia"),
+    ];
+    for (campo, valor, mensaje) in casos {
+        let mut borrador = borrador_ejemplo("1", "10000", "19");
+        *borrador.pointer_mut(campo).expect("campo") = Value::from(valor);
+        let creada: Value = e
+            .cliente
+            .post(format!("{}/companies/{}/invoices", e.base, e.empresa))
+            .bearer_auth(&e.token)
+            .json(&borrador)
+            .send()
+            .await
+            .expect("crear")
+            .json()
+            .await
+            .expect("json");
+        let id = creada["id"].as_str().expect("id");
+        let resp = emitir(&e, id, &Uuid::new_v4().to_string()).await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{campo}");
+        let cuerpo: Value = resp.json().await.expect("json");
+        assert!(
+            cuerpo["detail"].as_str().unwrap().contains(mensaje),
+            "{campo}"
+        );
+        assert_eq!(leer_factura(&e, id).await["status"], "draft");
+    }
+    let contadores = &e.fabrica.estado.contadores;
+    assert_eq!(contadores.para_empresa.load(Ordering::SeqCst), 0);
+    assert_eq!(contador_emitir(&e), 0);
+}
+
+#[tokio::test]
+async fn json_con_tipo_incorrecto_indica_el_campo() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let mut borrador = borrador_ejemplo("1", "10000", "19");
+    borrador["items"][0]["quantity"] = Value::from(1);
+    let resp = e
+        .cliente
+        .post(format!("{}/companies/{}/invoices", e.base, e.empresa))
+        .bearer_auth(&e.token)
+        .json(&borrador)
+        .send()
+        .await
+        .expect("crear");
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let cuerpo: Value = resp.json().await.expect("json");
+    assert_eq!(
+        cuerpo["detail"][0]["loc"],
+        serde_json::json!(["body", "items", 0, "quantity"])
+    );
 }
