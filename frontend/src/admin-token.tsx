@@ -17,10 +17,12 @@ export function TokenScreen({
   companyId,
   environment,
   onChanged,
+  onReviewInvoices,
 }: {
   companyId: string;
   environment: Environment;
   onChanged: () => void;
+  onReviewInvoices: () => void;
 }) {
   const [status, setStatus] = useState<TokenStatus | null>(null);
   const [token, setToken] = useState("");
@@ -28,6 +30,7 @@ export function TokenScreen({
   const [fieldError, setFieldError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [blockedByInvoices, setBlockedByInvoices] = useState(false);
   const load = useCallback(async () => {
     setError("");
     try {
@@ -44,13 +47,17 @@ export function TokenScreen({
     setError("");
     setFieldError("");
     setNotice("");
+    setBlockedByInvoices(false);
     try {
       setStatus(await action());
       setNotice(done);
       onChanged();
     } catch (e) {
       setError((e as Error).message);
-      if (e instanceof ApiError) setFieldError(e.fields.token ?? "");
+      if (e instanceof ApiError) {
+        setFieldError(e.fields.token ?? "");
+        setBlockedByInvoices(e.code === "invoices_in_flight");
+      }
     } finally {
       setBusy(false);
     }
@@ -80,6 +87,17 @@ export function TokenScreen({
         </div>
       </div>
       <ErrorBox message={error} />
+      {blockedByInvoices && (
+        <div className="notice">
+          <p>
+            Abre cada factura «enviando» o «por confirmar» y usa «Consultar resultado del
+            proveedor». Cuando tengan resultado podrás borrar el token.
+          </p>
+          <button type="button" className="btn btn-secondary" onClick={onReviewInvoices}>
+            Ver facturas para conciliar
+          </button>
+        </div>
+      )}
       {notice && (
         <div role="status" className="notice">
           {notice}
@@ -122,6 +140,12 @@ export function TokenScreen({
                 )}
               </label>
             </div>
+            {environment === "production" && (
+              <p className="muted">
+                Antes de guardar, Coral confirma con Matías que el token pertenece al NIT de tu
+                empresa.
+              </p>
+            )}
             <p className="actions">
               <button className="btn btn-primary" disabled={busy}>
                 {status.configured ? "Reemplazar token" : "Guardar token"}

@@ -565,6 +565,11 @@ function App() {
               companyId={company.id}
               environment={company.environment}
               onChanged={() => void refreshMe()}
+              onReviewInvoices={() => {
+                setView("list");
+                setSelected(null);
+                void reload();
+              }}
             />
           ) : view === "form" && canWriteInvoices(company) ? (
             <InvoiceForm

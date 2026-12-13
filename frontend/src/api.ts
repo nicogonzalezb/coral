@@ -96,6 +96,7 @@ export class ApiError extends Error {
     message: string,
     public fields: Record<string, string> = {},
     public status = 0,
+    public code = "",
   ) {
     super(message);
   }
@@ -131,6 +132,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
         : "No se pudo completar la operación. Revisa los campos e intenta de nuevo.",
       fields,
       response.status,
+      typeof error.code === "string" ? error.code : "",
     );
   }
   return response.status === 204

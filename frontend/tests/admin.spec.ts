@@ -252,3 +252,67 @@ test("invoice lines only offer IVA 0, 5 or 19", async ({ page }) => {
     "0%",
   ]);
 });
+
+const savedToken = {
+  configured: true,
+  environment: "production",
+  updated_at: "2026-12-13T15:00:00Z",
+};
+
+test("deleting the token with invoices in flight explains how to unblock it", async ({ page }) => {
+  await signIn(page, async (route, path) => {
+    if (path === "/me")
+      return me(route, [{ ...companySummary("admin"), environment: "production" }]);
+    if (path === `/companies/${companyId}/matias-token`) {
+      if (route.request().method() === "DELETE")
+        return failure(
+          route,
+          409,
+          "invoices_in_flight",
+          "Hay facturas en envío o con resultado por confirmar. Concílialas antes de eliminar el token.",
+        );
+      return route.fulfill({ json: savedToken });
+    }
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.getByRole("button", { name: "Token Matías" }).click();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Borrar token" }).click();
+  await expect(page.getByText("Concílialas antes de eliminar el token.")).toBeVisible();
+  await expect(page.getByText("Token configurado para Producción.")).toBeVisible();
+  await fitsMobile(page);
+  await page.getByRole("button", { name: "Ver facturas para conciliar" }).click();
+  await expect(page.getByRole("button", { name: "Ver facturas para conciliar" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: /Facturas de venta/ })).toBeVisible();
+});
+
+test("a token that cannot be verified is not reported as saved", async ({ page }) => {
+  const rejections = [
+    [422, "token_invalid", "Matías rechazó el token. Revisa que esté completo y vigente."],
+    [422, "token_nit_mismatch", "El token pertenece a un NIT distinto al de la empresa. No se guardó."],
+    [503, "provider_unavailable", "No fue posible verificar el token con Matías. No se guardó."],
+  ] as const;
+  let attempt = 0;
+  await signIn(page, async (route, path) => {
+    if (path === "/me")
+      return me(route, [{ ...companySummary("admin"), environment: "production" }]);
+    if (path === `/companies/${companyId}/matias-token`) {
+      if (route.request().method() === "PUT") {
+        const [status, code, detail] = rejections[attempt++];
+        return failure(route, status, code, detail);
+      }
+      return route.fulfill({ json: { configured: false, environment: null, updated_at: null } });
+    }
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.getByRole("button", { name: "Token Matías" }).click();
+  await expect(page.getByText("Coral confirma con Matías")).toBeVisible();
+  await page.getByLabel("Token de Producción").fill("token-ficticio");
+  for (const [, , detail] of rejections) {
+    await page.getByRole("button", { name: "Guardar token" }).click();
+    await expect(page.getByText(detail)).toBeVisible();
+    await expect(page.getByText("Token guardado.", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Ver facturas para conciliar" })).toHaveCount(0);
+  }
+  await expect(page.getByText("No hay token guardado.")).toBeVisible();
+});

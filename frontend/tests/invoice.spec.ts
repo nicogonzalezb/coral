@@ -379,3 +379,40 @@ test("consulta role can read invoices and provider history without mutation cont
   await page.getByRole("button", { name: "Histórico del proveedor" }).click();
   await expect(page.getByText("CONSULTA EXTERNA / SOLO LECTURA")).toBeVisible();
 });
+
+test("shows why production issue was refused when the token cannot be verified", async ({ page }) => {
+  const company = {
+    id: "verified-company", nit: "900123456", dv: "8", legal_name: "Empresa Verificada",
+    environment: "production", role: "facturador", can_issue: true, issue_block_reason: null, can_view_provider_history: true,
+  };
+  const draft: Invoice = {
+    id: "verified-draft", status: "draft", created_at: "2026-10-27",
+    payload: {
+      issue_date: "2026-10-27", due_date: null, currency: "COP", payment_form: "cash", payment_method: "bank_transfer",
+      customer: { document_type: "CC", document_number: "1234567890", name: "Cliente", email: "cliente@example.com", address: "Calle 1", city: "149", phone: "3001234567", dv: "", type_organization: "person" },
+      items: [{ description: "Servicio", quantity: "1", unit_price: "10000", discount_percent: "0", tax_percent: "19" }], notes: "",
+    },
+    totals: { subtotal: "10000.00", discount: "0.00", tax: "1900.00", total: "11900.00" },
+  };
+  const detail = "El token guardado pertenece a otro NIT; la factura no se envió. Un administrador debe reemplazarlo.";
+  await page.addInitScript(() => localStorage.setItem("sb-coral-ui-test-auth-token", JSON.stringify({
+    access_token: "test-token", refresh_token: "test-refresh", expires_at: Math.floor(Date.now() / 1000) + 3600,
+    expires_in: 3600, token_type: "bearer", user: { id: "user-test", aud: "authenticated", email: "test@example.com", app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" },
+  })));
+  await page.route("https://coral-ui-test.supabase.co/**", (route) => route.fulfill({ json: {} }));
+  await page.route("http://127.0.0.1:8000/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/me") return route.fulfill({ json: { user_id: "user-test", email: "test@example.com", companies: [company] } });
+    if (path === "/companies/verified-company/invoices") return route.fulfill({ json: { items: [draft] } });
+    if (path.endsWith("/issue")) return route.fulfill({ status: 409, json: { code: "token_nit_mismatch", detail } });
+    if (path.endsWith("/calculate")) return route.fulfill({ json: draft.totals });
+    return route.fulfill({ json: draft });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Abrir factura verified-draft" }).click();
+  await page.getByRole("button", { name: "Guardar y revisar factura" }).click();
+  await page.getByRole("button", { name: "Revisar emisión en producción" }).click();
+  await page.getByRole("button", { name: /Confirmar emisión/ }).click();
+  await expect(page.getByText(detail)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Revisa tu factura." })).toBeVisible();
+});
