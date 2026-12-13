@@ -244,8 +244,60 @@ small {
   font-weight: 600;
   padding: 16px;
 }
+.sidebar nav button:not([aria-current]) {
+  border-left-color: transparent;
+  background: transparent;
+  color: var(--color-text);
+}
 .sidebar nav button svg:last-child {
   margin-left: auto;
+}
+.admin-nav {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 8px 12px;
+}
+.admin-nav .btn {
+  justify-content: flex-start;
+  padding: 10px 8px;
+  color: var(--color-text);
+}
+.admin-nav .btn[aria-current="page"] {
+  color: var(--color-accent-700);
+  font-weight: 800;
+}
+.member-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: var(--rule);
+}
+.member-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--color-neutral-300);
+}
+.member-list li > div {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.user-id {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 24px;
 }
 .sidebar-bottom {
   margin-top: auto;
@@ -710,6 +762,13 @@ small {
   }
   .company-select {
     margin: 0;
+  }
+  .admin-nav {
+    grid-column: 1/-1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 0;
   }
   .sidebar-bottom {
     padding: 0;

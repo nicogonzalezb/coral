@@ -25,6 +25,11 @@ import {
 } from "./api";
 import type { Company, Draft, Invoice, Item, Me, ProviderHistoryPage, ProviderHistoryRecord, Status, Totals } from "./api";
 import { formatCop } from "./money";
+import { getSetup } from "./admin-api";
+import { CompanyScreen } from "./admin-company";
+import { TokenScreen } from "./admin-token";
+import { UsersScreen } from "./admin-users";
+import { ErrorBox } from "./ui";
 import "./modernist.css";
 import "./styles.css";
 
@@ -42,6 +47,15 @@ const canWriteInvoices = (company: Company) =>
   ["admin", "administrador", "facturador"].includes(
     company.role.trim().toLowerCase(),
   );
+const canAdminister = (company: Company) => company.role === "admin";
+const adminViews = [
+  ["company", "Empresa"],
+  ["users", "Usuarios"],
+  ["token", "Token Matías"],
+] as const;
+type AdminView = (typeof adminViews)[number][0];
+const isAdminView = (view: string): view is AdminView =>
+  adminViews.some(([key]) => key === view);
 const issueBlockMessages: Record<string, string> = {
   rol_sin_permiso: "Tu rol no permite emitir facturas en esta empresa.",
   falta_token_proveedor: "Falta conectar el proveedor de facturación de esta empresa.",
@@ -75,13 +89,6 @@ function Logo() {
       height="40"
     />
   );
-}
-function ErrorBox({ message }: { message: string }) {
-  return message ? (
-    <div role="alert" className="notice error">
-      {message}
-    </div>
-  ) : null;
 }
 function Login() {
   const [email, setEmail] = useState("");
@@ -240,7 +247,8 @@ function App() {
   const [companyId, setCompanyId] = useState("");
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [selected, setSelected] = useState<Invoice | null>(null);
-  const [view, setView] = useState<"list" | "form" | "detail" | "history">("list");
+  const [view, setView] = useState<"list" | "form" | "detail" | "history" | AdminView>("list");
+  const [canCreateCompany, setCanCreateCompany] = useState(false);
   const [filter, setFilter] = useState("");
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
@@ -269,24 +277,30 @@ function App() {
     });
     return () => data.subscription.unsubscribe();
   }, []);
+  const refreshMe = useCallback(async (preferred?: string) => {
+    try {
+      const value = await api<Me>("/me");
+      const setup = value.companies.length
+        ? { can_create_company: false }
+        : await getSetup().catch(() => ({ can_create_company: false }));
+      setCanCreateCompany(setup.can_create_company);
+      setMe(value);
+      setCompanyId((current) => {
+        const wanted = preferred ?? current;
+        return (
+          value.companies.find((c) => c.id === wanted)?.id ||
+          value.companies.find((c) => c.environment === "sandbox")?.id ||
+          value.companies[0]?.id ||
+          ""
+        );
+      });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
   useEffect(() => {
     if (!session) return;
-    let cancelled = false;
-    api<Me>("/me")
-      .then((value) => {
-        if (!cancelled) {
-          setMe(value);
-          setCompanyId(
-            value.companies.find((c) => c.environment === "sandbox")?.id ||
-              value.companies[0]?.id ||
-              "",
-          );
-        }
-      })
-      .catch((e) => !cancelled && setError(e.message));
-    return () => {
-      cancelled = true;
-    };
+    void refreshMe();
   }, [session?.user.id]);
   const reload = useCallback(async () => {
     if (!companyId) return;
@@ -429,7 +443,7 @@ function App() {
         )}
         <nav>
           <button
-            aria-current="page"
+            aria-current={isAdminView(view) ? undefined : "page"}
             onClick={() => {
               setView("list");
               setSelected(null);
@@ -441,6 +455,24 @@ function App() {
             <ArrowRight size={16} />
           </button>
         </nav>
+        {company && canAdminister(company) && (
+          <div className="admin-nav" role="navigation" aria-label="Configuración">
+            {adminViews.map(([key, label]) => (
+              <button
+                key={key}
+                className="btn btn-ghost"
+                aria-current={view === key ? "page" : undefined}
+                disabled={view === "form"}
+                onClick={() => {
+                  setSelected(null);
+                  setView(key);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="sidebar-bottom">
           <span className={`status ${company?.environment === "production" ? "production" : "sandbox"}`}>
             {company ? environmentName(company.environment).toUpperCase() : "SIN EMPRESA"}
@@ -486,15 +518,47 @@ function App() {
                 </button>
               )}
             </div>
+          ) : !company && canCreateCompany ? (
+            <CompanyScreen
+              companyId={null}
+              onSaved={(created) => void refreshMe(created.id)}
+            />
           ) : !company ? (
             <div className="empty">
               <Building2 size={36} />
               <h1>Aún no tienes empresas</h1>
               <p>
                 Solicita a tu administrador una membresía para empezar a
-                facturar.
+                facturar. Compártele tu identificador de usuario:
               </p>
+              <p className="user-id">{me.user_id}</p>
+              <button className="btn btn-secondary" onClick={() => void refreshMe()}>
+                Ya me dieron acceso
+              </button>
             </div>
+          ) : view === "company" && canAdminister(company) ? (
+            <CompanyScreen
+              key={company.id}
+              companyId={company.id}
+              onSaved={() => void refreshMe()}
+            />
+          ) : view === "users" && canAdminister(company) ? (
+            <UsersScreen
+              key={company.id}
+              companyId={company.id}
+              currentUserId={me.user_id}
+              onOwnAccessChanged={() => {
+                setView("list");
+                void refreshMe();
+              }}
+            />
+          ) : view === "token" && canAdminister(company) ? (
+            <TokenScreen
+              key={company.id}
+              companyId={company.id}
+              environment={company.environment}
+              onChanged={() => void refreshMe()}
+            />
           ) : view === "form" && canWriteInvoices(company) ? (
             <InvoiceForm
               key={`${companyId}-${selected?.id || "new"}`}
