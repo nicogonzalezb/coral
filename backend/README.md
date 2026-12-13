@@ -20,6 +20,7 @@ Requeridas para iniciar el servidor:
 
 Opcionales y cifrado de secretos:
 
+- `CORAL_BOOTSTRAP_ADMIN_ID` — UUID (claim `sub`) del único usuario que puede crear la empresa de la instalación. Sin esta variable no se puede crear desde la API.
 - `CORAL_JWT_AUDIENCE` — audiencia (`aud`) esperada en los JWT (por defecto `authenticated`).
 - `CORAL_BIND_ADDR` — dirección y puerto de escucha (por defecto `127.0.0.1:8000`).
 - `CORAL_CORS_ORIGIN` — orígenes CORS permitidos, separados por coma.
@@ -44,7 +45,9 @@ El servidor no ejecuta migraciones al arrancar. Se aplican con el rol propietari
 DATABASE_URL=postgres://propietario@127.0.0.1:5432/coral sqlx migrate run --source migrations
 ```
 
-Si `coral_app` se crea después de migrar, repetir los `GRANT` del bloque final de `0001_init.sql`.
+Si `coral_app` se crea después de migrar, repetir los `GRANT` de los bloques finales de `0001`, `0003`, `0004` y `0006`.
+
+Una base que ya tenía empresas antes de `0004` registra la más antigua como la de la instalación; eso requiere que el rol que migra sea superusuario o tenga `BYPASSRLS`. Si no lo tiene, insertar la fila en `instalacion` a mano.
 
 ## Ejecutar el servidor
 
@@ -58,6 +61,7 @@ Endpoints disponibles:
 
 - `GET /health` — verificación de estado (`status` y `version`).
 - `GET /me` — requiere `Authorization: Bearer <token>` y devuelve `user_id`, `email` y las empresas asociadas (`companies`); `can_issue` y campos relacionados se calculan por empresa con el rol, la existencia del token del proveedor y la resolución fiscal completa (sin descifrar secretos).
+- `GET /setup`, `POST /companies`, `GET|PUT /companies/{company_id}`, `GET|POST /companies/{company_id}/users`, `PATCH …/users/{user_id}`, `GET|PUT|DELETE …/matias-token`, `GET /platform/companies[/{company_id}]`. Entradas, permisos y códigos de error en [docs/arquitectura-mcp.md](../docs/arquitectura-mcp.md).
 - Facturas bajo `/companies/{company_id}/invoices`: listar, crear, detalle, `PATCH`, `POST …/calculate`, `POST …/{invoice_id}/issue` (cabecera obligatoria `Idempotency-Key`, 1–128 caracteres ASCII visibles), `POST …/{invoice_id}/reconcile`, `GET …/{invoice_id}/documents/{pdf|xml}`, `GET …/provider-history` (paginación y filtros por query).
 
 Emisión:
@@ -69,6 +73,24 @@ Emisión:
 - El PDF se pide con `POST /documents/pdf/{trackId}` usando el CUFE, así que toda factura autorizada con CUFE lo ofrece.
 
 Un fallo al descargar el JWKS responde `503`; un token inválido o expirado responde `401` con `WWW-Authenticate: Bearer`.
+
+## Alta de la empresa, usuarios y super-admin
+
+1. La persona que instala crea su cuenta en el proveedor de autenticación y pone su UUID en `CORAL_BOOTSTRAP_ADMIN_ID`.
+2. Entra a la interfaz, crea la empresa y queda como `admin`.
+3. Cada persona nueva crea su cuenta, entra a Coral, copia el identificador que ve en pantalla y se lo da a un `admin`, que la agrega en «Usuarios».
+4. El `admin` guarda el token de Matías y completa la resolución.
+
+No se vincula por correo y no hay invitaciones. Los usuarios no se borran: se desactivan.
+
+El super-admin es un rol de solo lectura que solo se asigna en la base, con un rol propietario:
+
+```sql
+BEGIN;
+SELECT set_config('app.usuario_id', '00000000-0000-0000-0000-000000000000', true);
+INSERT INTO administradores_plataforma (usuario_id) VALUES ('00000000-0000-0000-0000-000000000000');
+COMMIT;
+```
 
 ## Pruebas y verificación
 
@@ -111,8 +133,8 @@ Dos workflows en `.github/workflows/` corren en cada `push` y `pull_request` sob
 
 ## Datos de empresa y secretos
 
-`empresa.example.toml` documenta los datos declarativos de la empresa (resolución, régimen, contacto, logo y cuenta del proveedor). Solo lleva valores ficticios y no lo lee el servidor: la carga inicial es responsabilidad de quien instala coral.
+`empresa.example.toml` documenta los datos declarativos de la empresa (resolución, régimen, contacto, logo y cuenta del proveedor). Solo lleva valores ficticios y no lo lee el servidor: la carga se hace desde la interfaz o la API.
 
-La clave técnica de la DIAN y el token del proveedor de facturación son secretos: se guardan cifrados en `secretos_empresa` con los tipos `clave_tecnica` y `maticerts_token`, nunca en el TOML ni en columnas de `empresas`.
+La clave técnica de la DIAN y el token del proveedor de facturación son secretos: se guardan cifrados en `secretos_empresa` (tipos `clave_tecnica` y `matias_token`), nunca en el TOML ni en columnas de `empresas`.
 
 La migración `0002_decisiones_dueno.sql` restringe los roles a `admin` y `facturador`, hace único el NIT por instalación y añade las columnas de resolución, contacto y cuenta del proveedor (todas nulables).
