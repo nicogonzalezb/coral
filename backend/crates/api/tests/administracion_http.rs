@@ -639,3 +639,66 @@ async fn el_token_se_guarda_cifrado_y_nunca_se_devuelve_ni_se_registra() {
     assert!(!logs.contains("ficticio"));
     instalacion.bases.eliminar().await;
 }
+
+#[tokio::test]
+async fn el_super_admin_solo_lee_y_cada_acceso_queda_auditado() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let id = empresa_ruta.rsplit('/').next().expect("id").to_owned();
+    let super_admin = Uuid::new_v4();
+    sqlx::query("INSERT INTO administradores_plataforma (usuario_id) VALUES ($1)")
+        .bind(super_admin)
+        .execute(&instalacion.bases.admin)
+        .await
+        .expect("super admin");
+    let detalle = format!("/platform/companies/{id}");
+
+    for ruta in ["/platform/companies", detalle.as_str()] {
+        let (estado, cuerpo) = instalacion
+            .pedir(instalacion.inicial, Method::GET, ruta, None)
+            .await;
+        assert_eq!(estado, StatusCode::FORBIDDEN, "{ruta}");
+        assert_eq!(cuerpo["code"], "forbidden");
+    }
+    assert_eq!(instalacion.acciones_auditadas().await, ["empresa.creada"]);
+
+    let (estado, lista) = instalacion
+        .pedir(super_admin, Method::GET, "/platform/companies", None)
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+    assert_eq!(lista["items"][0]["id"], id.as_str());
+    let (estado, vista) = instalacion
+        .pedir(super_admin, Method::GET, &detalle, None)
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{vista}");
+    assert_eq!(vista["company"]["nit"], "900123456");
+    assert_eq!(vista["matias_token"]["configured"], false);
+    assert_eq!(vista["users"].as_array().map(Vec::len), Some(1));
+    assert_eq!(vista["audit"][0]["action"], "plataforma.empresa_consultada");
+    assert_eq!(vista["audit"][0]["actor_id"], super_admin.to_string());
+    assert_eq!(vista["audit"][0]["actor_type"], "super_admin");
+
+    for (metodo, ruta) in [
+        (Method::GET, empresa_ruta.clone()),
+        (Method::PUT, empresa_ruta.clone()),
+        (Method::DELETE, format!("{empresa_ruta}/matias-token")),
+        (Method::GET, format!("{empresa_ruta}/invoices")),
+    ] {
+        let cuerpo = (metodo == Method::PUT).then(empresa);
+        let (estado, _) = instalacion
+            .pedir(super_admin, metodo.clone(), &ruta, cuerpo)
+            .await;
+        assert_eq!(estado, StatusCode::NOT_FOUND, "{metodo} {ruta}");
+    }
+    assert_eq!(
+        instalacion.acciones_auditadas().await,
+        [
+            "empresa.creada",
+            "plataforma.empresas_listadas",
+            "plataforma.empresa_consultada"
+        ]
+    );
+    instalacion.bases.eliminar().await;
+}

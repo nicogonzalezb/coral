@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -183,6 +184,33 @@ impl EstadoToken {
             updated_at: Some(updated_at),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EmpresaResumen {
+    pub id: Uuid,
+    pub nit: String,
+    pub dv: String,
+    pub legal_name: String,
+    pub environment: AmbientePublico,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RegistroAuditoria {
+    pub actor_id: Uuid,
+    pub actor_type: String,
+    pub action: String,
+    pub detail: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EmpresaPlataforma {
+    pub company: EmpresaDetalle,
+    pub users: Vec<UsuarioEmpresa>,
+    pub matias_token: EstadoToken,
+    pub invoices_by_status: BTreeMap<String, i64>,
+    pub audit: Vec<RegistroAuditoria>,
 }
 
 struct Revision {

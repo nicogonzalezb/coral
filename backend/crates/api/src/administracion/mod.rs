@@ -1,6 +1,7 @@
 mod empresas;
 mod errores;
 mod extractores;
+mod plataforma;
 mod token;
 mod usuarios;
 
@@ -40,6 +41,11 @@ pub fn rutas_administracion(administracion: Administracion) -> Router<AppState> 
             get(token::estado_token)
                 .put(token::guardar_token)
                 .delete(token::eliminar_token),
+        )
+        .route("/platform/companies", get(plataforma::listar_empresas))
+        .route(
+            "/platform/companies/{company_id}",
+            get(plataforma::consultar_empresa),
         )
         .layer(Extension(administracion))
 }

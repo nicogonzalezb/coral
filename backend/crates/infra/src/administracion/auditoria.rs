@@ -28,6 +28,8 @@ pub enum AccionAuditada {
     TokenGuardado,
     TokenReemplazado,
     TokenEliminado,
+    PlataformaEmpresasListadas,
+    PlataformaEmpresaConsultada,
 }
 
 impl AccionAuditada {
@@ -40,6 +42,8 @@ impl AccionAuditada {
             Self::TokenGuardado => "token.guardado",
             Self::TokenReemplazado => "token.reemplazado",
             Self::TokenEliminado => "token.eliminado",
+            Self::PlataformaEmpresasListadas => "plataforma.empresas_listadas",
+            Self::PlataformaEmpresaConsultada => "plataforma.empresa_consultada",
         }
     }
 }

@@ -1,5 +1,6 @@
 mod auditoria;
 mod empresas;
+mod plataforma;
 mod token;
 mod usuarios;
 
