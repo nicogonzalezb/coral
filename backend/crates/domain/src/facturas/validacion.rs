@@ -4,12 +4,25 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::borrador::{Borrador, ClienteBorrador, FormaPago, ItemBorrador};
+use super::iva::{IvaSolicitado, TarifaIva};
 use super::totales::calcular_totales_documento;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ErrorCampo {
     pub loc: Vec<Value>,
     pub msg: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed: Option<Vec<&'static str>>,
+}
+
+impl ErrorCampo {
+    pub fn nuevo(loc: Vec<Value>, msg: impl Into<String>) -> Self {
+        Self {
+            loc,
+            msg: msg.into(),
+            allowed: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +31,7 @@ pub struct ItemValidado {
     pub quantity: Decimal,
     pub unit_price: Decimal,
     pub discount_percent: Decimal,
-    pub tax_percent: Decimal,
+    pub tax_percent: TarifaIva,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,10 +73,7 @@ fn prefijo_body(mut segmentos: Vec<Value>) -> Vec<Value> {
 }
 
 fn push_error(errores: &mut Vec<ErrorCampo>, loc: Vec<Value>, msg: impl Into<String>) {
-    errores.push(ErrorCampo {
-        loc,
-        msg: msg.into(),
-    });
+    errores.push(ErrorCampo::nuevo(loc, msg));
 }
 
 fn validar_moneda(borrador: &Borrador, errores: &mut Vec<ErrorCampo>) {
@@ -347,11 +357,27 @@ fn validar_porcentaje(
     Some(d)
 }
 
+fn validar_tarifa_iva(
+    solicitado: &IvaSolicitado,
+    idx: usize,
+    errores: &mut Vec<ErrorCampo>,
+) -> Option<TarifaIva> {
+    let tarifa = solicitado.tarifa();
+    if tarifa.is_none() {
+        errores.push(ErrorCampo {
+            loc: loc_item(idx, "tax_percent"),
+            msg: "El IVA debe ser 0, 5 o 19.".to_owned(),
+            allowed: Some(TarifaIva::valores_permitidos()),
+        });
+    }
+    tarifa
+}
+
 fn validar_item_porcentajes(
     item: &ItemBorrador,
     idx: usize,
     errores: &mut Vec<ErrorCampo>,
-) -> (Option<Decimal>, Option<Decimal>) {
+) -> (Option<Decimal>, Option<TarifaIva>) {
     let discount_percent = validar_porcentaje(
         &item.discount_percent,
         idx,
@@ -359,13 +385,7 @@ fn validar_item_porcentajes(
         "El descuento debe estar entre 0 y 100.",
         errores,
     );
-    let tax_percent = validar_porcentaje(
-        &item.tax_percent,
-        idx,
-        "tax_percent",
-        "El impuesto debe estar entre 0 y 100.",
-        errores,
-    );
+    let tax_percent = validar_tarifa_iva(&item.tax_percent, idx, errores);
     (discount_percent, tax_percent)
 }
 
@@ -373,7 +393,7 @@ fn validar_item_decimales(
     item: &ItemBorrador,
     idx: usize,
     errores: &mut Vec<ErrorCampo>,
-) -> Option<(Decimal, Decimal, Decimal, Decimal)> {
+) -> Option<(Decimal, Decimal, Decimal, TarifaIva)> {
     let quantity = validar_cantidad(&item.quantity, idx, errores);
     let unit_price = validar_precio_unitario(&item.unit_price, idx, errores);
     let (discount_percent, tax_percent) = validar_item_porcentajes(item, idx, errores);

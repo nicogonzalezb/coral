@@ -67,24 +67,24 @@ fn parsear_i64_query(valor: Option<&str>, nombre: &'static str) -> Result<Option
 }
 
 fn campo_query_numero(nombre: &'static str, msg: &str) -> ErrorApi {
-    ErrorApi::Validacion(vec![ErrorCampo {
-        loc: vec![json!("query"), json!(nombre)],
-        msg: msg.to_owned(),
-    }])
+    ErrorApi::Validacion(vec![ErrorCampo::nuevo(
+        vec![json!("query"), json!(nombre)],
+        msg,
+    )])
 }
 
 pub fn validar_paginacion_lista(limit: i64, offset: i64) -> Result<(), ErrorApi> {
     if !(1..=100).contains(&limit) {
-        return Err(ErrorApi::Validacion(vec![ErrorCampo {
-            loc: vec![json!("query"), json!("limit")],
-            msg: "El límite debe estar entre 1 y 100.".to_owned(),
-        }]));
+        return Err(ErrorApi::Validacion(vec![ErrorCampo::nuevo(
+            vec![json!("query"), json!("limit")],
+            "El límite debe estar entre 1 y 100.",
+        )]));
     }
     if offset < 0 {
-        return Err(ErrorApi::Validacion(vec![ErrorCampo {
-            loc: vec![json!("query"), json!("offset")],
-            msg: "El desplazamiento no puede ser negativo.".to_owned(),
-        }]));
+        return Err(ErrorApi::Validacion(vec![ErrorCampo::nuevo(
+            vec![json!("query"), json!("offset")],
+            "El desplazamiento no puede ser negativo.",
+        )]));
     }
     Ok(())
 }

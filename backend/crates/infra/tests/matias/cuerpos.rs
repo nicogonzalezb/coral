@@ -65,7 +65,7 @@ pub fn solicitud_dos_por_ciento_cinco(factura_id: Uuid, empresa_id: Uuid) -> Sol
             quantity: "2".to_owned(),
             unit_price: "100.05".to_owned(),
             discount_percent: "0".to_owned(),
-            tax_percent: "19".to_owned(),
+            tax_percent: "19".into(),
         }],
         notes: String::new(),
     };

@@ -11,6 +11,7 @@ pub enum MotivoNoEmitible {
     DocumentoNoNumerico,
     TotalEnCero,
     FueraDeVigencia,
+    IvaNoPermitido,
 }
 
 impl MotivoNoEmitible {
@@ -24,6 +25,7 @@ impl MotivoNoEmitible {
             Self::FueraDeVigencia => {
                 "La fecha de emisión está fuera de la vigencia de la resolución de numeración."
             }
+            Self::IvaNoPermitido => "Para emitir, cada línea debe tener IVA 0, 5 o 19.",
         }
     }
 }
@@ -34,6 +36,13 @@ pub fn motivo_no_emitible(
     vigente_desde: NaiveDate,
     vigente_hasta: NaiveDate,
 ) -> Option<MotivoNoEmitible> {
+    if borrador
+        .items
+        .iter()
+        .any(|item| item.tax_percent.tarifa().is_none())
+    {
+        return Some(MotivoNoEmitible::IvaNoPermitido);
+    }
     if !correo_valido(&borrador.customer.email) {
         return Some(MotivoNoEmitible::CorreoInvalido);
     }

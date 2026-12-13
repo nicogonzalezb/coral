@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use super::iva::IvaSolicitado;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FormaPago {
@@ -43,7 +45,7 @@ pub struct ItemBorrador {
     pub quantity: String,
     pub unit_price: String,
     pub discount_percent: String,
-    pub tax_percent: String,
+    pub tax_percent: IvaSolicitado,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

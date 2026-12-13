@@ -36,7 +36,7 @@ export interface Item {
   quantity: string;
   unit_price: string;
   discount_percent: string;
-  tax_percent: string;
+  tax_percent: "0" | "5" | "19";
 }
 export interface Draft {
   issue_date: string;

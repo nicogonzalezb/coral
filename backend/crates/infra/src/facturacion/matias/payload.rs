@@ -289,7 +289,11 @@ fn linea_individual(
         descuento_linea(montos.base, montos.descuento),
         tax_totals,
     );
-    Ok(linea_construida(linea, &montos, item.tax_percent))
+    Ok(linea_construida(
+        linea,
+        &montos,
+        item.tax_percent.porcentaje(),
+    ))
 }
 
 fn emision_linea(
@@ -342,7 +346,8 @@ fn montos_linea(item: &coral_domain::facturas::ItemValidado) -> MontosLinea {
     let base = redondear_a_centavos(item.quantity * item.unit_price);
     let descuento = redondear_a_centavos(base * item.discount_percent / Decimal::ONE_HUNDRED);
     let gravable = base - descuento;
-    let impuesto_monto = redondear_a_centavos(gravable * item.tax_percent / Decimal::ONE_HUNDRED);
+    let impuesto_monto =
+        redondear_a_centavos(gravable * item.tax_percent.porcentaje() / Decimal::ONE_HUNDRED);
     MontosLinea {
         base,
         descuento,
@@ -369,14 +374,14 @@ fn impuesto_linea(
     item: &coral_domain::facturas::ItemValidado,
     montos: &MontosLinea,
 ) -> Result<Option<Vec<ImpuestoLinea>>, ErrorProveedor> {
-    if item.tax_percent <= Decimal::ZERO {
+    if item.tax_percent.porcentaje() <= Decimal::ZERO {
         return Ok(None);
     }
     Ok(Some(vec![ImpuestoLinea {
         tax_id: ID_IMPUESTO_IVA.to_owned(),
         tax_amount: JsonNumero::dos(montos.impuesto_monto)?,
         taxable_amount: JsonNumero::dos(montos.gravable)?,
-        percent: JsonNumero::dos(item.tax_percent)?,
+        percent: JsonNumero::dos(item.tax_percent.porcentaje())?,
     }]))
 }
 
@@ -553,14 +558,14 @@ mod tests {
                     quantity: "2".to_owned(),
                     unit_price: "100.00".to_owned(),
                     discount_percent: "10".to_owned(),
-                    tax_percent: "19".to_owned(),
+                    tax_percent: "19".into(),
                 },
                 ItemBorrador {
                     description: "B".to_owned(),
                     quantity: "1".to_owned(),
                     unit_price: "80.00".to_owned(),
                     discount_percent: "0".to_owned(),
-                    tax_percent: "5".to_owned(),
+                    tax_percent: "5".into(),
                 },
             ],
             notes: String::new(),
@@ -641,14 +646,14 @@ mod tests {
                     quantity: "1".to_owned(),
                     unit_price: "100.00".to_owned(),
                     discount_percent: "0".to_owned(),
-                    tax_percent: "19".to_owned(),
+                    tax_percent: "19".into(),
                 },
                 ItemBorrador {
                     description: "exento".to_owned(),
                     quantity: "1".to_owned(),
                     unit_price: "80.00".to_owned(),
                     discount_percent: "0".to_owned(),
-                    tax_percent: "0".to_owned(),
+                    tax_percent: "0".into(),
                 },
             ],
             notes: String::new(),

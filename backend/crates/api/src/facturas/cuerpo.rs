@@ -36,10 +36,7 @@ where
 fn mapear_error_deserializacion(ruta: &Path) -> ErrorApi {
     let mut loc = vec![Value::String("body".to_owned())];
     loc.extend(ruta.iter().filter_map(segmento_loc));
-    ErrorApi::Validacion(vec![ErrorCampo {
-        loc,
-        msg: "Valor inválido.".to_owned(),
-    }])
+    ErrorApi::Validacion(vec![ErrorCampo::nuevo(loc, "Valor inválido.")])
 }
 
 fn segmento_loc(segmento: &Segment) -> Option<Value> {
@@ -51,10 +48,7 @@ fn segmento_loc(segmento: &Segment) -> Option<Value> {
 }
 
 fn error_body(msg: impl Into<String>) -> ErrorCampo {
-    ErrorCampo {
-        loc: vec![Value::String("body".to_owned())],
-        msg: msg.into(),
-    }
+    ErrorCampo::nuevo(vec![Value::String("body".to_owned())], msg)
 }
 
 impl From<&ErrorApi> for StatusCode {

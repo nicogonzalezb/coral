@@ -205,10 +205,10 @@ fn recortar_opcional(
 }
 
 fn campo_query(nombre: &'static str, msg: &str) -> ErrorApi {
-    ErrorApi::Validacion(vec![ErrorCampo {
-        loc: vec![json!("query"), json!(nombre)],
-        msg: msg.to_owned(),
-    }])
+    ErrorApi::Validacion(vec![ErrorCampo::nuevo(
+        vec![json!("query"), json!(nombre)],
+        msg,
+    )])
 }
 
 fn respuesta_pagina(pagina: &PaginaHistorial) -> Response {

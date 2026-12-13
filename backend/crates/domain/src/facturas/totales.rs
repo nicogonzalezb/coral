@@ -34,7 +34,8 @@ fn calcular_linea(item: &ItemValidado) -> LineaCalculada {
     let base = redondear_a_centavos(item.quantity * item.unit_price);
     let descuento = redondear_a_centavos(base * item.discount_percent / Decimal::ONE_HUNDRED);
     let gravable = base - descuento;
-    let impuesto = redondear_a_centavos(gravable * item.tax_percent / Decimal::ONE_HUNDRED);
+    let impuesto =
+        redondear_a_centavos(gravable * item.tax_percent.porcentaje() / Decimal::ONE_HUNDRED);
     LineaCalculada {
         base,
         descuento,

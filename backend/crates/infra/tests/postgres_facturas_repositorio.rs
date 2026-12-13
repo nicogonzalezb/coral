@@ -69,7 +69,7 @@ fn borrador_minimo() -> Borrador {
             quantity: "1".to_owned(),
             unit_price: "100.00".to_owned(),
             discount_percent: "0".to_owned(),
-            tax_percent: "19".to_owned(),
+            tax_percent: "19".into(),
         }],
         notes: String::new(),
     }

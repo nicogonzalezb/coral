@@ -43,7 +43,7 @@ fn item(qty: &str, price: &str, disc: &str, tax: &str) -> ItemBorrador {
         quantity: qty.to_owned(),
         unit_price: price.to_owned(),
         discount_percent: disc.to_owned(),
-        tax_percent: tax.to_owned(),
+        tax_percent: tax.into(),
     }
 }
 
@@ -133,11 +133,11 @@ fn validacion_items_vacios_y_campos_invalidos() {
     assert!(err.iter().any(|e| e.msg.contains("mayor que cero")));
 
     b.items[0].quantity = "1".to_owned();
-    b.items[0].tax_percent = "101".to_owned();
+    b.items[0].tax_percent = "101".into();
     let err = validar_borrador(&b).expect_err("impuesto fuera de rango");
     assert!(tiene_loc(&err, &["body", "items", "0", "tax_percent"]));
 
-    b.items[0].tax_percent = "0".to_owned();
+    b.items[0].tax_percent = "0".into();
     b.items[0].unit_price = "1.234".to_owned();
     let err = validar_borrador(&b).expect_err("precio tres decimales");
     assert!(tiene_loc(&err, &["body", "items", "0", "unit_price"]));

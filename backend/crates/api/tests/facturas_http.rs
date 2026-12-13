@@ -588,3 +588,47 @@ impl Write for BufWriter {
         Ok(())
     }
 }
+
+#[tokio::test]
+async fn iva_fuera_de_0_5_19_responde_422_con_ruta_y_valores_permitidos() {
+    let Some(escenario) = preparar().await else {
+        return;
+    };
+    let base = format!(
+        "{}/companies/{}/invoices",
+        escenario.base, escenario.empresa_a
+    );
+    for impuesto in ["10", "19.5", "100", ""] {
+        for url in [base.clone(), format!("{base}/calculate")] {
+            let respuesta = escenario
+                .cliente
+                .post(url)
+                .bearer_auth(&escenario.token)
+                .json(&borrador_ejemplo("1", "100", impuesto))
+                .send()
+                .await
+                .expect("respuesta");
+            assert_eq!(respuesta.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let cuerpo: Value = respuesta.json().await.expect("json");
+            assert_eq!(
+                cuerpo["detail"][0]["loc"],
+                serde_json::json!(["body", "items", 0, "tax_percent"])
+            );
+            assert_eq!(
+                cuerpo["detail"][0]["allowed"],
+                serde_json::json!(["0", "5", "19"])
+            );
+        }
+    }
+    for impuesto in ["0", "5", "19"] {
+        let respuesta = escenario
+            .cliente
+            .post(&base)
+            .bearer_auth(&escenario.token)
+            .json(&borrador_ejemplo("1", "100", impuesto))
+            .send()
+            .await
+            .expect("respuesta");
+        assert_eq!(respuesta.status(), StatusCode::CREATED, "{impuesto}");
+    }
+}
