@@ -7,6 +7,7 @@ use coral_api::administracion::Administracion;
 use coral_domain::{ContextoTenant, TipoSecreto};
 use coral_infra::administracion::RepositorioAdministracion;
 use coral_infra::db::iniciar_tx_tenant;
+use coral_infra::facturas::{RepositorioFacturas, RepositorioFacturasPostgres, ResultadoReserva};
 use coral_infra::pruebas::{preparar_base_aislada, BaseAislada};
 use coral_infra::secretos::{AlmacenSecretosPostgres, CifradorSecretos};
 use jsonwebtoken::EncodingKey;
@@ -700,5 +701,57 @@ async fn el_super_admin_solo_lee_y_cada_acceso_queda_auditado() {
             "plataforma.empresa_consultada"
         ]
     );
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn cambiar_de_ambiente_invalida_una_emision_que_ya_leyo_el_borrador() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let inicial = instalacion.inicial;
+    let (estado, factura) = instalacion
+        .pedir(
+            inicial,
+            Method::POST,
+            &format!("{empresa_ruta}/invoices"),
+            Some(borrador_ejemplo("1", "100", "19")),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::CREATED);
+    let factura_id: Uuid = factura["id"].as_str().expect("id").parse().expect("uuid");
+    let empresa_id: Uuid = empresa_ruta
+        .rsplit('/')
+        .next()
+        .expect("id")
+        .parse()
+        .expect("uuid");
+    let facturas = RepositorioFacturasPostgres::nuevo(instalacion.bases.app.clone());
+    let leida = facturas
+        .obtener(empresa_id, inicial, factura_id)
+        .await
+        .expect("consulta")
+        .expect("borrador");
+
+    let mut produccion = empresa();
+    produccion["environment"] = json!("production");
+    let (estado, _) = instalacion
+        .pedir(inicial, Method::PUT, &empresa_ruta, Some(produccion))
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+
+    let reserva = facturas
+        .reservar_emision(
+            empresa_id,
+            inicial,
+            factura_id,
+            "clave-anterior",
+            leida.updated_at,
+        )
+        .await
+        .expect("reserva");
+    assert!(matches!(reserva, ResultadoReserva::Desactualizada));
+    drop(facturas);
     instalacion.bases.eliminar().await;
 }

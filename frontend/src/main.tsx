@@ -268,6 +268,7 @@ function App() {
       setSession(next);
       setAuthReady(true);
       if (!next) {
+        meRequest.current++;
         setMe(null);
         setCompanyId("");
         setInvoices([]);
@@ -277,12 +278,15 @@ function App() {
     });
     return () => data.subscription.unsubscribe();
   }, []);
+  const meRequest = useRef(0);
   const refreshMe = useCallback(async (preferred?: string) => {
+    const request = ++meRequest.current;
     try {
       const value = await api<Me>("/me");
       const setup = value.companies.length
         ? { can_create_company: false }
         : await getSetup().catch(() => ({ can_create_company: false }));
+      if (request !== meRequest.current) return;
       setCanCreateCompany(setup.can_create_company);
       setMe(value);
       setCompanyId((current) => {
@@ -295,12 +299,15 @@ function App() {
         );
       });
     } catch (e) {
-      setError((e as Error).message);
+      if (request === meRequest.current) setError((e as Error).message);
     }
   }, []);
   useEffect(() => {
     if (!session) return;
     void refreshMe();
+    return () => {
+      meRequest.current++;
+    };
   }, [session?.user.id]);
   const reload = useCallback(async () => {
     if (!companyId) return;

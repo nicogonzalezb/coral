@@ -127,6 +127,7 @@ async fn exigir_identidad_editable(
     if !cambia_nit && !cambia_ambiente {
         return Ok(());
     }
+    invalidar_emisiones_en_preparacion(tx, empresa_id).await?;
     let hay_emisiones: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM facturas WHERE empresa_id = $1 AND estado <> 'draft')",
     )
@@ -138,6 +139,19 @@ async fn exigir_identidad_editable(
         (true, true) => Err(ErrorAdministracion::NitBloqueado),
         (true, false) => Err(ErrorAdministracion::AmbienteBloqueado),
     }
+}
+
+async fn invalidar_emisiones_en_preparacion(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+) -> Result<(), ErrorAdministracion> {
+    sqlx::query(
+        "UPDATE facturas SET updated_at = now() WHERE empresa_id = $1 AND estado = 'draft'",
+    )
+    .bind(empresa_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 async fn insertar_empresa(

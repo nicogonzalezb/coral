@@ -21,7 +21,16 @@ impl FromRequestParts<AppState> for Actor {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         match ExtractorUsuario::from_request_parts(parts, state).await {
-            Ok(ExtractorUsuario(usuario)) => Ok(Self(usuario)),
+            Ok(ExtractorUsuario(usuario)) => {
+                tracing::info!(
+                    operacion = "administracion",
+                    actor_id = %usuario.usuario_id,
+                    method = %parts.method,
+                    path = %parts.uri.path(),
+                    "solicitud de administracion"
+                );
+                Ok(Self(usuario))
+            }
             Err(RechazoAuth::NoAutorizado) => Err(CodigoError::Unauthenticated.into()),
             Err(RechazoAuth::ServicioNoDisponible) => Err(CodigoError::AuthUnavailable.into()),
         }
