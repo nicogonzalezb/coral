@@ -1,3 +1,4 @@
+use coral_domain::facturas::EstadoFactura;
 use uuid::Uuid;
 
 use crate::app::AppState;
@@ -23,6 +24,14 @@ pub async fn registrar_evento_pendiente(
         )
         .await
         .map_err(|_| ErrorApi::Interno)?;
+    if actualizacion.estado == EstadoFactura::Authorized {
+        tracing::error!(
+            operacion = "autorizacion_no_aplicada",
+            empresa_id = %empresa_id,
+            factura_id = %factura_id,
+            "el proveedor autorizo un envio que la factura ya no admite; revisar a mano"
+        );
+    }
     tracing::warn!(
         operacion = "resultado_emision_pendiente",
         empresa_id = %empresa_id,

@@ -314,6 +314,28 @@ async fn conciliar_sin_registro_vuelve_a_borrador_editable() {
 }
 
 #[tokio::test]
+async fn un_envio_informado_por_matias_no_se_libera_solo() {
+    let Some(e) = preparar_emision_con_espera(Duration::ZERO).await else {
+        return;
+    };
+    let id = id_de_borrador(&e).await;
+    emitir_con(
+        &e,
+        &id,
+        ResultadoEmision::Desconocida {
+            codigo: "provider_bad_request",
+            motivo: "uuid ya usado",
+            referencia_proveedor: Some("envio-5".to_owned()),
+        },
+    )
+    .await;
+    remoto(&e, Ok(EstadoRemoto::NoEncontrada));
+    let factura = conciliar(&e, &id).await.1;
+    assert_eq!(factura["status"], "unknown");
+    assert_eq!(factura["result_code"], "record_expected");
+}
+
+#[tokio::test]
 async fn sin_respuesta_mantiene_por_confirmar_y_permite_reintentar() {
     let Some(e) = preparar_emision_con_espera(Duration::ZERO).await else {
         return;

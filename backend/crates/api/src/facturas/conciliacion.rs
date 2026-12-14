@@ -32,6 +32,8 @@ const MENSAJE_EN_PROCESO: &str =
     "Matías aún no tiene un resultado definitivo de la DIAN. Vuelve a conciliar más tarde.";
 const MENSAJE_SIN_CONSULTA: &str =
     "No fue posible consultar a Matías. La factura sigue sin confirmar; vuelve a conciliar.";
+const MENSAJE_REGISTRO_ESPERADO: &str =
+    "Matías había informado un envío de esta factura y ahora no lo encuentra. Revísalo en Matías; un administrador puede liberarla.";
 const MENSAJE_NO_REGISTRADA: &str =
     "Matías confirmó que no registró la factura. Puedes corregirla y enviarla de nuevo.";
 const MENSAJE_NO_REGISTRADA_BLOQUEADA: &str =
@@ -210,6 +212,10 @@ impl CasoPendiente {
         ))
     }
 
+    fn hay_indicio_de_registro(&self) -> bool {
+        !self.intento.es_reenvio && self.factura.referencia_proveedor.is_some()
+    }
+
     fn debe_quedar_por_confirmar(&self) -> bool {
         match self.factura.estado {
             EstadoFactura::Unknown => true,
@@ -310,6 +316,15 @@ async fn sin_registro(
     }
     if !caso.espera_cumplida() {
         return esperar_confirmacion(caso).await;
+    }
+    if caso.hay_indicio_de_registro() {
+        return caso
+            .dejar_por_confirmar(
+                "conciliacion_contradictoria",
+                "record_expected",
+                MENSAJE_REGISTRO_ESPERADO,
+            )
+            .await;
     }
     if !emisor_confiable(caso, &proveedor).await? {
         return Err(sin_determinar(caso, ErrorProveedor::NoDisponible).await?);
