@@ -91,7 +91,8 @@ export function TokenScreen({
         <div className="notice">
           <p>
             Abre cada factura «enviando» o «por confirmar» y usa «Consultar resultado del
-            proveedor». Cuando tengan resultado podrás borrar el token.
+            proveedor». Cuando tengan resultado podrás borrar el token. Si Matías no puede dar uno,
+            un administrador puede usar «Liberar factura atascada» desde el detalle.
           </p>
           <button type="button" className="btn btn-secondary" onClick={onReviewInvoices}>
             Ver facturas para conciliar

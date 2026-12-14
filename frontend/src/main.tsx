@@ -29,6 +29,8 @@ import { getSetup } from "./admin-api";
 import { CompanyScreen } from "./admin-company";
 import { TokenScreen } from "./admin-token";
 import { UsersScreen } from "./admin-users";
+import { ReleaseInvoice } from "./invoice-release";
+import { canEdit, canReconcile, canSend, isAwaitingResult, isResend, opensInForm } from "./invoice-state";
 import { ErrorBox } from "./ui";
 import "./modernist.css";
 import "./styles.css";
@@ -40,6 +42,7 @@ const labels: Record<Status, string> = {
   authorized: "Aceptada",
   rejected: "Rechazada",
   unknown: "Resultado por confirmar",
+  validation_error: "Error de validación",
 };
 const environmentName = (environment: Company["environment"]) =>
   environment === "production" ? "Producción" : "Sandbox · pruebas";
@@ -391,7 +394,7 @@ function App() {
       );
       if (current === generation.current) {
         setSelected(invoice);
-        setView(invoice.status === "draft" && company && canWriteInvoices(company) ? "form" : "detail");
+        setView(opensInForm(invoice) && company && canWriteInvoices(company) ? "form" : "detail");
       }
     } catch (e) {
       setError((e as Error).message);
@@ -921,9 +924,11 @@ function InvoiceForm({
           <ArrowLeft size={16} /> Facturas
         </button>
         <span className="muted small">
-          / {invoice ? "Editar borrador" : "Nueva factura"}
+          / {!invoice ? "Nueva factura" : invoice.status === "draft" ? "Editar borrador" : "Corregir factura"}
         </span>
-        <span className="status">Borrador {dirty ? "· sin guardar" : ""}</span>
+        <span className="status">
+          {invoice ? labels[invoice.status] : labels.draft} {dirty ? "· sin guardar" : ""}
+        </span>
         <button className="btn btn-primary" disabled={busy}>
           {busy ? "Guardando…" : "Guardar y revisar"}
           <ArrowRight size={16} />
@@ -1435,8 +1440,16 @@ function InvoiceDetail({
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
   const actionInFlight = useRef(false);
-  const [key] = useState(() => crypto.randomUUID());
-  async function action(kind: "issue" | "reconcile" | "refresh") {
+  const [key, setKey] = useState(() => crypto.randomUUID());
+  const path = `/companies/${company.id}/invoices/${invoice.id}`;
+  async function showCurrentState() {
+    try {
+      onChange(await api<Invoice>(path));
+    } catch {
+      console.warn("invoice_refresh_failed", { invoice_id: invoice.id });
+    }
+  }
+  async function action(kind: "issue" | "reconcile" | "refresh" | "release", reason?: string) {
     if (actionInFlight.current) return;
     actionInFlight.current = true;
     setBusy(true);
@@ -1444,19 +1457,23 @@ function InvoiceDetail({
     try {
       onChange(
         await api<Invoice>(
-          `/companies/${company.id}/invoices/${invoice.id}${kind === "refresh" ? "" : `/${kind}`}`,
+          kind === "refresh" ? path : `${path}/${kind}`,
           kind === "refresh"
             ? {}
             : {
                 method: "POST",
                 headers: kind === "issue" ? { "Idempotency-Key": key } : {},
-                body: "{}",
+                body: JSON.stringify(kind === "release" ? { reason } : {}),
               },
         ),
       );
+      if (kind === "issue") setKey(crypto.randomUUID());
       setConfirm(false);
     } catch (e) {
-      setError((e as Error).message);
+      setError(
+        e instanceof ApiError && e.fields["reason"] ? e.fields["reason"] : (e as Error).message,
+      );
+      if (kind !== "refresh") await showCurrentState();
     } finally {
       actionInFlight.current = false;
       setBusy(false);
@@ -1474,9 +1491,11 @@ function InvoiceDetail({
         ? "El proveedor reportó la aceptación de esta factura en producción."
         : "El proveedor aceptó esta factura de prueba. Este resultado no representa aceptación real de la DIAN.",
     rejected:
-      "El proveedor rechazó la operación. Revisa su respuesta antes de preparar una nueva factura.",
+      "La factura fue rechazada. Corrígela y reenvíala desde aquí: no crees una nueva, así se conserva su numeración.",
+    validation_error:
+      "Matías no aceptó los datos. No es un rechazo de la DIAN: corrige la factura y vuelve a enviarla.",
     unknown:
-      "No se pudo confirmar el resultado del envío. Consulta al proveedor antes de reenviar; esta factura no permite una segunda emisión.",
+      "No se pudo confirmar el resultado del envío. Consulta al proveedor; no se puede reenviar hasta confirmarlo.",
   };
   return (
     <>
@@ -1505,13 +1524,13 @@ function InvoiceDetail({
             {invoice.payload.customer.name} · {invoice.payload.issue_date}
           </p>
         </div>
-        {invoice.status === "draft" && canWriteInvoices(company) && (
+        {canEdit(invoice) && canWriteInvoices(company) && (
           <button className="btn btn-secondary" onClick={onEdit}>
-            Editar borrador
+            {invoice.status === "draft" ? "Editar borrador" : "Corregir factura"}
           </button>
         )}
       </div>
-      {invoice.status === "draft" && !canWriteInvoices(company) && (
+      {canSend(invoice) && !canWriteInvoices(company) && (
         <div className="notice" role="status">
           Esta empresa está en modo de solo consulta. Tu rol no permite editar borradores ni emitir facturas.
         </div>
@@ -1526,6 +1545,20 @@ function InvoiceDetail({
         <div className="notice">
           <strong>Respuesta del proveedor</strong>
           <p>{invoice.provider_message}</p>
+        </div>
+      )}
+      {Boolean(invoice.validation_errors?.length) && (
+        <div className="notice">
+          <strong>Datos por corregir</strong>
+          <ul>
+            {invoice.validation_errors?.map((message) => <li key={message}>{message}</li>)}
+          </ul>
+        </div>
+      )}
+      {invoice.content_locked && invoice.status !== "authorized" && (
+        <div className="notice" role="status">
+          Esta factura fue liberada sin confirmación de Matías: su contenido no se puede editar.
+          Concíliala o reenvíala sin cambios.
         </div>
       )}
       <div className="detail-meta">
@@ -1626,11 +1659,11 @@ function InvoiceDetail({
         </div>
         <div>
           <TotalsView totals={invoice.totals} />
-          {invoice.status === "draft" && canWriteInvoices(company) && (
+          {canSend(invoice) && canWriteInvoices(company) && (
             <>
               {confirm ? (
                 <div className={`notice ${company.environment === "production" ? "production-notice" : ""}`}>
-                  <strong>{company.environment === "production" ? "Confirma la emisión en producción" : "¿Emitir esta factura de prueba?"}</strong>
+                  <strong>{company.environment === "production" ? "Confirma la emisión en producción" : isResend(invoice) ? "¿Reenviar esta factura de prueba?" : "¿Emitir esta factura de prueba?"}</strong>
                   <p>
                     Empresa: {company.legal_name}. Cliente: {invoice.payload.customer.name}. Total: {money(invoice.totals.total)}.
                   </p>
@@ -1663,7 +1696,9 @@ function InvoiceDetail({
                   className="btn btn-primary btn-block"
                   onClick={() => setConfirm(true)}
                 >
-                  {company.environment === "production" ? "Revisar emisión en producción" : "Emitir factura de prueba"}
+                  {company.environment === "production"
+                    ? isResend(invoice) ? "Revisar reenvío en producción" : "Revisar emisión en producción"
+                    : isResend(invoice) ? "Reenviar factura de prueba" : "Emitir factura de prueba"}
                   <ArrowRight size={17} />
                 </button> : <div className="notice" role="status">
                   <strong>Emisión no disponible</strong>
@@ -1673,7 +1708,7 @@ function InvoiceDetail({
               )}
             </>
           )}
-          {["unknown", "submitting"].includes(invoice.status) && canWriteInvoices(company) && (
+          {canReconcile(invoice) && canWriteInvoices(company) && (
             <button
               className="btn btn-primary btn-block"
               disabled={busy}
@@ -1682,6 +1717,9 @@ function InvoiceDetail({
               {busy ? "Consultando…" : "Consultar resultado del proveedor"}
               <RefreshCw size={17} />
             </button>
+          )}
+          {isAwaitingResult(invoice) && canAdminister(company) && (
+            <ReleaseInvoice busy={busy} onRelease={(reason) => void action("release", reason)} />
           )}
         </div>
       </div>

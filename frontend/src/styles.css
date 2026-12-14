@@ -140,7 +140,8 @@ small {
   background: var(--color-neutral-100);
 }
 .status-unknown,
-.status-rejected {
+.status-rejected,
+.status-validation_error {
   background: var(--color-accent-100);
   border-color: var(--color-accent-700);
   color: var(--color-accent-700);

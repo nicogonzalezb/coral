@@ -65,7 +65,13 @@ export interface Totals {
   total: string;
 }
 export type Status =
-  "draft" | "queued" | "submitting" | "authorized" | "rejected" | "unknown";
+  | "draft"
+  | "queued"
+  | "submitting"
+  | "authorized"
+  | "rejected"
+  | "unknown"
+  | "validation_error";
 export interface Invoice {
   id: string;
   status: Status;
@@ -75,6 +81,9 @@ export interface Invoice {
   totals: Totals;
   provider_message?: string | null;
   documents?: { pdf: boolean; xml: boolean };
+  result_code?: string | null;
+  validation_errors?: string[];
+  content_locked?: boolean;
 }
 export interface ProviderHistoryRecord {
   provider_reference?: string | null;

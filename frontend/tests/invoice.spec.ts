@@ -416,3 +416,192 @@ test("shows why production issue was refused when the token cannot be verified",
   await expect(page.getByText(detail)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Revisa tu factura." })).toBeVisible();
 });
+
+type Factura = Invoice;
+
+async function abrirConFactura(
+  page: import("@playwright/test").Page,
+  role: string,
+  inicial: Factura,
+  responder: (path: string, factura: Factura) => { status?: number; factura?: Factura; error?: object },
+) {
+  let factura = inicial;
+  const llamadas: { path: string; key: string; body: unknown }[] = [];
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "sb-coral-ui-test-auth-token",
+      JSON.stringify({
+        access_token: "test-token",
+        refresh_token: "test-refresh",
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        expires_in: 3600,
+        token_type: "bearer",
+        user: {
+          id: "user-test",
+          aud: "authenticated",
+          email: "test@example.com",
+          app_metadata: {},
+          user_metadata: {},
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      }),
+    ),
+  );
+  await page.route("https://coral-ui-test.supabase.co/**", (route) =>
+    route.fulfill({ json: {} }),
+  );
+  await page.route("http://127.0.0.1:8000/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === "/me")
+      return route.fulfill({
+        json: {
+          user_id: "user-test",
+          email: "test@example.com",
+          companies: [
+            {
+              id: "a",
+              nit: "900123456",
+              dv: "7",
+              legal_name: "Empresa A",
+              environment: "sandbox",
+              role,
+              can_issue: true,
+              can_view_provider_history: true,
+            },
+          ],
+        },
+      });
+    if (path.endsWith("/calculate")) return route.fulfill({ json: factura.totals });
+    if (request.method() === "POST") {
+      llamadas.push({
+        path,
+        key: request.headers()["idempotency-key"] ?? "",
+        body: request.postDataJSON(),
+      });
+      const respuesta = responder(path, factura);
+      factura = respuesta.factura ?? factura;
+      return route.fulfill({
+        status: respuesta.status ?? 200,
+        json: respuesta.error ?? factura,
+      });
+    }
+    if (path.endsWith("/inv-r")) return route.fulfill({ json: factura });
+    return route.fulfill({ json: { items: [factura] } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Abrir factura inv-r" }).click();
+  return llamadas;
+}
+
+const facturaBase: Factura = {
+  id: "inv-r",
+  status: "draft",
+  created_at: "2026-12-14",
+  totals: { subtotal: "100.00", discount: "0.00", tax: "19.00", total: "119.00" },
+  payload: {
+    issue_date: "2026-12-14",
+    due_date: null,
+    currency: "COP",
+    payment_form: "cash",
+    payment_method: "bank_transfer",
+    customer: {
+      document_type: "NIT",
+      document_number: "900111222",
+      name: "Cliente de prueba",
+      email: "cliente@example.com",
+      address: "Calle 10",
+      city: "149",
+      phone: "3001234567",
+      dv: "1",
+      type_organization: "company",
+    },
+    items: [
+      { description: "Servicio", quantity: "1", unit_price: "100", discount_percent: "0", tax_percent: "19" },
+    ],
+    notes: "",
+  },
+};
+
+test("shows provider validation errors, allows correction and resends with a new key", async ({ page }) => {
+  let intentos = 0;
+  const llamadas = await abrirConFactura(
+    page,
+    "facturador",
+    {
+      ...facturaBase,
+      status: "validation_error",
+      result_code: "provider_validation_failed",
+      provider_message: "Matías no aceptó los datos de la factura.",
+      validation_errors: ["customer.email: correo inválido"],
+    },
+    (_, factura) => {
+      intentos++;
+      return {
+        status: 202,
+        factura:
+          intentos === 1
+            ? { ...factura, status: "draft", validation_errors: [], result_code: "provider_auth_failed", provider_message: "Matías rechazó el token (401). La factura no se envió." }
+            : { ...factura, status: "authorized", number: "SETT9", result_code: null, provider_message: null },
+      };
+    },
+  );
+  await expect(page.getByText("Error de validación")).toBeVisible();
+  await expect(page.getByText("customer.email: correo inválido")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Corregir factura" })).toBeVisible();
+  await page.screenshot({ path: "test-results/invoice-validation-error.png", fullPage: true });
+  await page.getByRole("button", { name: "Reenviar factura de prueba" }).click();
+  await page.getByRole("button", { name: "Confirmar emisión sandbox" }).click();
+  await expect(page.getByText("Matías rechazó el token (401)")).toBeVisible();
+  await page.getByRole("button", { name: "Emitir factura de prueba" }).click();
+  await page.getByRole("button", { name: "Confirmar emisión sandbox" }).click();
+  await expect(page.getByRole("heading", { name: "SETT9." })).toBeVisible();
+  expect(llamadas).toHaveLength(2);
+  expect(llamadas[0].key).not.toBe(llamadas[1].key);
+});
+
+test("lets an admin release a stuck invoice with a reason and keeps it read only", async ({ page }) => {
+  const llamadas = await abrirConFactura(
+    page,
+    "admin",
+    { ...facturaBase, status: "unknown", result_code: "provider_processing" },
+    (path, factura) =>
+      path.endsWith("/release")
+        ? {
+            factura: {
+              ...factura,
+              status: "draft",
+              content_locked: true,
+              result_code: "released_by_admin",
+              provider_message: "Un administrador liberó esta factura.",
+            },
+          }
+        : { status: 502, error: { code: "provider_unavailable", detail: "El proveedor de facturación no está disponible." } },
+  );
+  await page.getByRole("button", { name: "Consultar resultado del proveedor" }).click();
+  await expect(page.getByText("El proveedor de facturación no está disponible.")).toBeVisible();
+  await page.getByRole("button", { name: "Liberar factura atascada" }).click();
+  const confirmar = page.getByRole("button", { name: "Confirmar liberación" });
+  await expect(confirmar).toBeDisabled();
+  await page.getByRole("textbox", { name: "Motivo de la liberación" }).fill("Revisado en Matías, no aparece");
+  await confirmar.click();
+  await expect(page.getByText("su contenido no se puede editar")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Editar borrador" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reenviar factura de prueba" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Consultar resultado del proveedor" })).toBeVisible();
+  expect(llamadas[1].body).toEqual({ reason: "Revisado en Matías, no aparece" });
+  await page.screenshot({ path: "test-results/invoice-released.png", fullPage: true });
+});
+
+test("offers correction of a rejected invoice and hides release from a billing user", async ({ page }) => {
+  await abrirConFactura(
+    page,
+    "facturador",
+    { ...facturaBase, status: "rejected", result_code: "dian_rejected", provider_message: "Regla FAD04" },
+    () => ({}),
+  );
+  await expect(page.getByText("Regla FAD04")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Liberar factura atascada" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Corregir factura" }).click();
+  await expect(page.getByText("/ Corregir factura")).toBeVisible();
+});
