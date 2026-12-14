@@ -546,7 +546,8 @@ test("shows provider validation errors, allows correction and resends with a new
       };
     },
   );
-  await expect(page.getByRole("table").getByText("Error de validación")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Revisa tu factura." })).toBeVisible();
+  await expect(page.getByText("Error de validación", { exact: true })).toBeVisible();
   await expect(page.getByText("customer.email: correo inválido")).toBeVisible();
   await expect(page.getByRole("button", { name: "Corregir factura" })).toBeVisible();
   await page.screenshot({ path: "test-results/invoice-validation-error.png", fullPage: true });
