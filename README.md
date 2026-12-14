@@ -208,6 +208,7 @@ El detalle está en [docs/arquitectura-mcp.md](docs/arquitectura-mcp.md#estados-
 - [docs/architecture.md](docs/architecture.md): decisiones de arquitectura.
 - [docs/arquitectura-mcp.md](docs/arquitectura-mcp.md): endpoints, permisos, estados de factura y errores.
 - [docs/matias/](docs/matias/): documentación del proveedor Matías por área.
+- [docs/dian/marco-legal.md](docs/dian/marco-legal.md): normas DIAN vigentes y rutas de habilitación.
 - [backend/README.md](backend/README.md): detalle del backend, RLS, migraciones y súper admin.
 - [frontend/README.md](frontend/README.md): detalle del frontend y su contrato HTTP.
 
