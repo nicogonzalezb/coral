@@ -45,7 +45,7 @@ El servidor no ejecuta migraciones al arrancar. Se aplican con el rol propietari
 DATABASE_URL=postgres://propietario@127.0.0.1:5432/coral sqlx migrate run --source migrations
 ```
 
-Si `coral_app` se crea después de migrar, repetir los `GRANT` de los bloques finales de `0001`, `0003`, `0004` y `0006`.
+Si `coral_app` se crea después de migrar, repetir los `GRANT` de los bloques finales de `0001`, `0003`, `0004`, `0006` y `0007`.
 
 Una base que ya tenía empresas antes de `0004` registra la más antigua como la de la instalación; eso requiere que el rol que migra sea superusuario o tenga `BYPASSRLS`. Si no lo tiene, insertar la fila en `instalacion` a mano.
 
@@ -62,14 +62,16 @@ Endpoints disponibles:
 - `GET /health` — verificación de estado (`status` y `version`).
 - `GET /me` — requiere `Authorization: Bearer <token>` y devuelve `user_id`, `email` y las empresas asociadas (`companies`); `can_issue` y campos relacionados se calculan por empresa con el rol, la existencia del token del proveedor y la resolución fiscal completa (sin descifrar secretos).
 - `GET /setup`, `POST /companies`, `GET|PUT /companies/{company_id}`, `GET|POST /companies/{company_id}/users`, `PATCH …/users/{user_id}`, `GET|PUT|DELETE …/matias-token`, `GET /platform/companies[/{company_id}]`. Entradas, permisos y códigos de error en [docs/arquitectura-mcp.md](../docs/arquitectura-mcp.md).
-- Facturas bajo `/companies/{company_id}/invoices`: listar, crear, detalle, `PATCH`, `POST …/calculate`, `POST …/{invoice_id}/issue` (cabecera obligatoria `Idempotency-Key`, 1–128 caracteres ASCII visibles), `POST …/{invoice_id}/reconcile`, `GET …/{invoice_id}/documents/{pdf|xml}`, `GET …/provider-history` (paginación y filtros por query).
+- Facturas bajo `/companies/{company_id}/invoices`: listar, crear, detalle, `PATCH`, `POST …/calculate`, `POST …/{invoice_id}/issue` (cabecera obligatoria `Idempotency-Key`, 1–128 caracteres ASCII visibles), `POST …/{invoice_id}/reconcile`, `POST …/{invoice_id}/release` (solo admin), `GET …/{invoice_id}/documents/{pdf|xml}`, `GET …/provider-history` (paginación y filtros por query).
 
 Emisión:
 
 - Antes de reservar la factura se exige correo del cliente, documento solo con dígitos (NIT, CC y TI), total mayor que cero y fecha de emisión dentro de la vigencia de la resolución. Si falta algo responde `422` y la factura sigue en borrador.
 - El `POST` de emisión nunca se reintenta. Termina y se registra aunque el cliente HTTP se desconecte.
-- Un resultado incierto deja la factura en `unknown` (o `submitting` si el proceso se detuvo); solo se resuelve con `reconcile`, que consulta y no vuelve a emitir.
-- Un `401` o `422` del proveedor deja la factura `rejected` y requiere un borrador nuevo, aunque `docs/matias/facturas/errores-y-reintentos.md` indica que un `422` no es rechazo fiscal.
+- Un `422` deja la factura en `validation_error` y un rechazo de la DIAN en `rejected`; ambas se corrigen y reenvían sobre la misma factura.
+- `401`, `402`, `403`, `404` y `429` no envían: la factura vuelve a su estado anterior y se puede reintentar.
+- Un resultado incierto deja la factura en `unknown` (o `submitting` si el proceso se detuvo). Se resuelve con `reconcile` o, como último recurso, con `release`.
+- Estados, códigos, reenvío y consecutivos: [docs/arquitectura-mcp.md](../docs/arquitectura-mcp.md#estados-de-factura).
 - El PDF se pide con `POST /documents/pdf/{trackId}` usando el CUFE, así que toda factura autorizada con CUFE lo ofrece.
 
 Un fallo al descargar el JWKS responde `503`; un token inválido o expirado responde `401` con `WWW-Authenticate: Bearer`.

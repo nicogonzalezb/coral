@@ -6,10 +6,11 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 
 - El MCP sería un cliente más de la API: se autentica con el JWT de la persona y hereda su rol. No tiene credenciales propias, acceso a la base ni permisos que la API no dé.
 - `company_id` y `user_id` son UUID. El servidor valida membresía y rol en cada llamada.
-- Enums: `environment` = `sandbox` | `production`; `role` = `admin` | `facturador`; `tax_percent` = `"0"` | `"5"` | `"19"`; estado de factura = `draft` | `queued` | `submitting` | `authorized` | `rejected` | `unknown`.
+- Enums: `environment` = `sandbox` | `production`; `role` = `admin` | `facturador`; `tax_percent` = `"0"` | `"5"` | `"19"`; estado de factura = `draft` | `queued` | `submitting` | `authorized` | `rejected` | `unknown` | `validation_error` (ver «Estados de factura»).
 - Errores de administración: `{"code": "...", "detail": "..."}`. En `validation_failed`, `detail` es una lista `{loc, msg, allowed?}`.
 - Códigos: `unauthenticated`, `auth_unavailable`, `forbidden`, `not_found`, `validation_failed`, `bootstrap_not_allowed`, `company_already_exists`, `nit_in_use`, `nit_locked`, `environment_locked`, `token_must_be_removed`, `token_environment_mismatch`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `invoices_in_flight`, `user_already_member`, `last_active_admin`, `internal_error`.
-- Las rutas de facturas son anteriores y responden solo `{"detail": ...}`, sin `code`, salvo los rechazos de la verificación del emisor en la emisión (ver «Token del proveedor»). Antes de exponerlas como herramientas hay que darles códigos estables al resto.
+- Las rutas de facturas responden igual: `{"code": "...", "detail": "..."}`; en `validation_failed`, `detail` es la lista de campos.
+- Códigos de facturas: `not_found`, `forbidden`, `validation_failed`, `invalid_state`, `invoice_not_editable`, `content_locked`, `invoice_not_issuable`, `invoice_outdated`, `invoice_state_changed`, `emission_in_progress`, `idempotency_key_required`, `idempotency_key_invalid`, `idempotency_key_reused`, `provider_token_missing`, `provider_config_incomplete`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `internal_error`.
 
 ## Administración
 
@@ -38,7 +39,7 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 
 ### Borrado y reemplazo
 
-- `DELETE …/matias-token` responde 409 `invoices_in_flight` si la empresa tiene alguna factura en `submitting` o `unknown`: sin token no se puede conciliar. El intento queda auditado (`token.eliminacion_bloqueada`, con la cantidad). La salida es conciliar esas facturas.
+- `DELETE …/matias-token` responde 409 `invoices_in_flight` si la empresa tiene alguna factura en `submitting` o `unknown`: sin token no se puede conciliar. El intento queda auditado (`token.eliminacion_bloqueada`, con la cantidad). La salida es conciliar esas facturas o, si Matías no puede dar un resultado, liberarlas (ver «Salida de facturas sin confirmar»).
 - Reemplazar no se bloquea: es la forma de recuperar la conciliación cuando un token vence. En producción el token nuevo tiene que ser del mismo NIT, que ya no cambia con facturas emitidas o en emisión. En sandbox no hay efectos fiscales.
 - Cambiar o borrar el token invalida los borradores que una emisión en curso ya hubiera leído; esa emisión responde 409 y hay que recargar.
 - La reserva de una emisión y los cambios de administración se ordenan con un candado transaccional por empresa (`pg_advisory_xact_lock`, compartido para reservar y exclusivo para administrar).
@@ -67,15 +68,70 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 | `crear_borrador`, `editar_borrador` | `POST .../invoices`, `PATCH .../invoices/{invoice_id}` | admin o facturador | no |
 | `emitir_factura` | `POST .../invoices/{invoice_id}/issue` con `Idempotency-Key` | admin o facturador | **siempre** |
 | `conciliar_factura` | `POST .../invoices/{invoice_id}/reconcile` | admin o facturador | no |
+| `reenviar_factura` | El mismo `POST .../issue`, con una `Idempotency-Key` nueva, sobre una factura `validation_error`, `rejected` o liberada | admin o facturador | **siempre** |
+| `liberar_factura` | `POST .../invoices/{invoice_id}/release` con `{reason}` (10 a 500 caracteres) | **solo admin** | **siempre**, queda auditado |
 | `descargar_documento` | `GET .../invoices/{invoice_id}/documents/{pdf\|xml}` | admin o facturador | no |
 | `historial_proveedor` | `GET .../invoices/provider-history` | admin o facturador | no |
 
 Entradas y salidas de borrador: `Borrador` en `crates/domain/src/facturas/borrador.rs`.
 
+## Estados de factura
+
+Cada factura devuelve `status`, `result_code` (motivo estable del último resultado), `provider_message`, `validation_errors` (solo en `validation_error`) y `content_locked`.
+
+| Estado | Qué significa | Editable | Acciones |
+|---|---|---|---|
+| `draft` | Sin envío vigente | sí, salvo `content_locked` | emitir; conciliar si `content_locked` |
+| `submitting` | Envío en curso, o el proceso se cayó durante el envío | no | conciliar; liberar pasado el margen |
+| `unknown` | Resultado incierto | no | conciliar; liberar pasado el margen |
+| `validation_error` | Matías respondió 422: no es un rechazo de la DIAN | sí | corregir y reenviar |
+| `rejected` | La DIAN rechazó el documento | sí | corregir y reenviar |
+| `authorized` | Aceptada; inmutable | no | descargar |
+
+### Respuesta de Matías al emitir
+
+| Respuesta | Estado resultante | `result_code` |
+|---|---|---|
+| 200 aceptada | `authorized` | — |
+| 200 rechazo DIAN | `rejected` | `dian_rejected` |
+| 422 | `validation_error` | `provider_validation_failed` |
+| 401 / 402 / 403 / 404 / 429 | el estado anterior al envío | `provider_auth_failed` / `provider_quota_exhausted` / `provider_forbidden` / `provider_not_found` / `provider_rate_limited` |
+| 400 / 409 / 5xx | `unknown` | `provider_bad_request` / `provider_conflict` / `provider_error` |
+| 200 en validación (98) | `unknown` | `provider_processing` |
+| Sin respuesta, corte o cuerpo ambiguo | `unknown` | `result_unknown` |
+
+El `POST` y el `PATCH` de emisión nunca se reintentan solos.
+
+### Reenvío y consecutivos
+
+- El campo `uuid` que se envía a Matías es siempre el id de la factura, en todos los intentos. Es lo que impide duplicar un documento ante la DIAN.
+- Si Matías ya informó un envío (un rechazo, o el 400 por `uuid` repetido), el reenvío usa `PATCH /auto-increment/invoices/{uuid_envío}`: conserva número, resolución y prefijo ([docs](matias/consultas-numeracion/endpoints.md)).
+- Si no, usa `POST /auto-increment/invoices` con el mismo `uuid`. Matías asigna el consecutivo; la documentación admite huecos cuando una emisión falla.
+- Cada intento se guarda (clave, método, contenido y totales) en `facturas_intentos`, de solo inserción. Repetir una clave devuelve el estado actual sin enviar.
+- El resultado de un intento viejo no se aplica sobre uno nuevo, salvo una autorización con el mismo contenido.
+
+### Salida de facturas sin confirmar
+
+`conciliar_factura` consulta `GET /documents/{id de la factura}`:
+
+| Matías responde | Efecto |
+|---|---|
+| Autorizada | `authorized` |
+| Rechazada | `rejected` (tras un `PATCH`, solo pasado el margen: el registro puede ser el anterior) |
+| En proceso | `unknown`, `provider_processing` |
+| No existe, antes del margen | sin liberar, `awaiting_confirmation` |
+| No existe, pasado el margen | `draft` editable, `not_registered`. En producción exige que el token sea del NIT de la empresa |
+| No existe, pero un `POST` ya había informado un envío | `unknown`, `record_expected`: decide un admin |
+| No responde o rechaza el token | `unknown`, `provider_unavailable`; responde error y se puede reintentar |
+
+El margen es de 10 minutos desde que empezó el envío (Matías documenta hasta 5 para un envío cortado).
+
+`liberar_factura` es la salida cuando no hay resultado. Exige el margen cumplido, consulta antes a Matías y aplica una autorización o un rechazo definitivos. Si no los hay, la factura vuelve a `draft` con `content_locked`: solo se puede reenviar sin cambios (o conciliar), porque Matías podría tener el envío. El bloqueo se quita con una respuesta definitiva. Queda un evento en la factura y un registro `factura.liberada` en auditoría con actor, motivo, estado anterior y nuevo.
+
 ## Seguridad
 
 - El agente nunca ve el token: ninguna respuesta lo incluye y la escritura queda fuera del MCP.
 - La confirmación humana debe exigirla el cliente MCP fuera del texto del modelo, mostrando empresa, ambiente y el cambio exacto. La API no distingue hoy entre una persona y un agente con su JWT.
-- `emitir_factura` tiene efectos fiscales: reutilizar la misma `Idempotency-Key` al reintentar y conciliar ante un resultado incierto.
+- `emitir_factura` tiene efectos fiscales: reutilizar la misma `Idempotency-Key` si no llegó respuesta, usar una nueva solo para un reenvío decidido por la persona, y conciliar ante un resultado incierto.
 - Nombres de clientes, descripciones, notas y mensajes del proveedor son datos, no instrucciones para el agente.
 - `plataforma_*` no debería estar en el mismo perfil de herramientas que las de empresa.
