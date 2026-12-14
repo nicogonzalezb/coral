@@ -8,13 +8,15 @@ use coral_infra::facturacion::{
     DatosAutorizacion, ErrorProveedor, EstadoRemoto, MotivoNoEnvio, ResultadoEmision,
 };
 use coral_infra::facturas::{RepositorioFacturas, RepositorioFacturasPostgres};
-use serde_json::Value;
+use serde_json::{json, Value};
 use support::{
     borrador_ejemplo, crear_borrador, emitir, emitir_desconocido, preparar_emision,
     preparar_emision_con_espera, resultado_autorizado_default, resultado_rechazado,
     EscenarioEmision,
 };
 use uuid::Uuid;
+
+const MOTIVO: &str = "Verificado en el portal de Matías: no aparece";
 
 trait ComoAutorizada {
     fn into_autorizada(self) -> DatosAutorizacion;
@@ -80,6 +82,18 @@ async fn conciliar(e: &EscenarioEmision, id: &str) -> (StatusCode, Value) {
         .send()
         .await
         .expect("reconcile");
+    (resp.status(), resp.json().await.expect("json"))
+}
+
+async fn liberar(e: &EscenarioEmision, id: &str, token: &str, motivo: &str) -> (StatusCode, Value) {
+    let resp = e
+        .cliente
+        .post(url(e, id, "/release"))
+        .bearer_auth(token)
+        .json(&json!({ "reason": motivo }))
+        .send()
+        .await
+        .expect("release");
     (resp.status(), resp.json().await.expect("json"))
 }
 
@@ -329,6 +343,140 @@ async fn en_proceso_mueve_la_colgada_a_por_confirmar() {
     let factura = conciliar(&e, &id).await.1;
     assert_eq!(factura["status"], "unknown");
     assert_eq!(factura["result_code"], "provider_processing");
+}
+
+#[tokio::test]
+async fn solo_el_admin_libera_y_queda_auditado() {
+    let Some(e) = preparar_emision_con_espera(Duration::ZERO).await else {
+        return;
+    };
+    let id = id_de_borrador(&e).await;
+    emitir_con(&e, &id, support::resultado_desconocido()).await;
+
+    let (estado, error) = liberar(&e, &id, &e.token_facturador, MOTIVO).await;
+    assert_eq!(estado, StatusCode::FORBIDDEN);
+    assert_eq!(error["code"], "forbidden");
+    let (estado, error) = liberar(&e, &id, &e.token, "corto").await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(error["code"], "validation_failed");
+    assert_eq!(
+        liberar(&e, &id, &e.token_ext, MOTIVO).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    remoto(&e, Ok(EstadoRemoto::EnProceso));
+    let (estado, factura) = liberar(&e, &id, &e.token, MOTIVO).await;
+    assert_eq!(estado, StatusCode::OK);
+    assert_eq!(factura["status"], "draft");
+    assert_eq!(factura["result_code"], "released_by_admin");
+    assert_eq!(factura["content_locked"], true);
+
+    let (actor, detalle): (Uuid, Value) = sqlx::query_as(
+        "SELECT actor_id, detalle FROM auditoria
+         WHERE empresa_id = $1 AND accion = 'factura.liberada'",
+    )
+    .bind(e.empresa)
+    .fetch_one(&e.admin)
+    .await
+    .expect("auditoria");
+    assert_eq!(actor, e.usuario);
+    assert_eq!(detalle["motivo"], MOTIVO);
+    assert_eq!(detalle["estado_anterior"], "unknown");
+    assert_eq!(detalle["estado_nuevo"], "draft");
+
+    let (estado, error) = editar(&e, &id, "9").await;
+    assert_eq!(estado, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "content_locked");
+    assert_eq!(leer(&e, &id).await["payload"]["items"][0]["quantity"], "1");
+
+    let autorizada = emitir_con(&e, &id, resultado_autorizado_default()).await;
+    assert_eq!(autorizada["status"], "authorized");
+    assert_eq!(autorizada["content_locked"], false);
+}
+
+#[tokio::test]
+async fn una_liberada_puede_conciliarse_como_autorizada() {
+    let Some(e) = preparar_emision_con_espera(Duration::ZERO).await else {
+        return;
+    };
+    let id = id_de_borrador(&e).await;
+    emitir_con(&e, &id, support::resultado_desconocido()).await;
+    remoto(&e, Err(ErrorProveedor::NoDisponible));
+    assert_eq!(
+        liberar(&e, &id, &e.token, MOTIVO).await.1["status"],
+        "draft"
+    );
+    remoto(&e, Ok(autorizada_remota()));
+    assert_eq!(conciliar(&e, &id).await.1["status"], "authorized");
+    assert_eq!(emisiones(&e), 1);
+}
+
+#[tokio::test]
+async fn liberar_respeta_lo_que_matias_ya_tiene() {
+    let Some(e) = preparar_emision_con_espera(Duration::ZERO).await else {
+        return;
+    };
+    let id = id_de_borrador(&e).await;
+    emitir_con(&e, &id, support::resultado_desconocido()).await;
+    remoto(&e, Ok(autorizada_remota()));
+    let (estado, factura) = liberar(&e, &id, &e.token, MOTIVO).await;
+    assert_eq!(estado, StatusCode::OK);
+    assert_eq!(factura["status"], "authorized");
+    assert_eq!(
+        liberar(&e, &id, &e.token, MOTIVO).await.1["code"],
+        "invalid_state"
+    );
+}
+
+#[tokio::test]
+async fn una_autorizacion_incompleta_permanente_tambien_se_puede_liberar() {
+    let Some(e) = preparar_emision_con_espera(Duration::ZERO).await else {
+        return;
+    };
+    let id = id_de_borrador(&e).await;
+    emitir_con(&e, &id, support::resultado_desconocido()).await;
+    let mut datos = resultado_autorizado_default().into_autorizada();
+    datos.cufe = None;
+    remoto(&e, Ok(EstadoRemoto::Autorizada(datos)));
+    let factura = liberar(&e, &id, &e.token, MOTIVO).await.1;
+    assert_eq!(factura["status"], "draft");
+    assert_eq!(factura["content_locked"], true);
+}
+
+#[tokio::test]
+async fn no_se_libera_un_envio_reciente() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let id = id_de_borrador(&e).await;
+    dejar_en_submitting(&e, &id).await;
+    let (estado, error) = liberar(&e, &id, &e.token, MOTIVO).await;
+    assert_eq!(estado, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "emission_in_progress");
+    assert_eq!(leer(&e, &id).await["status"], "submitting");
+}
+
+#[tokio::test]
+async fn liberacion_en_carrera_con_conciliacion_no_pierde_la_autorizacion() {
+    let Some(e) = preparar_emision_con_espera(Duration::ZERO).await else {
+        return;
+    };
+    for vuelta in 0..10 {
+        let id = id_de_borrador(&e).await;
+        emitir_con(&e, &id, support::resultado_desconocido()).await;
+        e.fabrica.estado.consultar_colas.lock().unwrap().clear();
+        let mut datos = resultado_autorizado_default().into_autorizada();
+        datos.numero = Some(format!("FV-CARRERA-{vuelta}"));
+        remoto(&e, Ok(EstadoRemoto::Autorizada(datos)));
+        remoto(&e, Ok(EstadoRemoto::EnProceso));
+        let (_, _) = tokio::join!(liberar(&e, &id, &e.token, MOTIVO), conciliar(&e, &id));
+        assert_eq!(
+            leer(&e, &id).await["status"],
+            "authorized",
+            "vuelta {vuelta}"
+        );
+    }
+    assert_eq!(emisiones(&e), 10);
 }
 
 #[tokio::test]

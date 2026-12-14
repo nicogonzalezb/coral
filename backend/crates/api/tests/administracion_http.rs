@@ -87,6 +87,10 @@ struct Instalacion {
 
 impl Instalacion {
     async fn nueva() -> Option<Self> {
+        Self::nueva_con_espera(coral_api::app::ESPERA_LIBERACION).await
+    }
+
+    async fn nueva_con_espera(espera: Duration) -> Option<Self> {
         let database_url = url_base_de_pruebas()?;
         let bases = preparar_base_aislada(&database_url).await;
         let (verificador, clave) = crear_verificador_y_clave();
@@ -101,6 +105,7 @@ impl Instalacion {
             )),
             bootstrap_admin_id: Some(inicial),
         });
+        estado.espera_liberacion = espera;
         let (base, _servidor) = servir(estado, Vec::new()).await;
         Some(Self {
             base,
@@ -893,6 +898,32 @@ async fn no_se_borra_el_token_con_facturas_en_envio_o_por_confirmar() {
     .expect("detalle");
     assert_eq!(en_curso, "1");
     assert!(!registros.texto().contains("ficticio"));
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn liberar_la_factura_atascada_desbloquea_el_borrado_del_token() {
+    let Some(instalacion) = Instalacion::nueva_con_espera(Duration::ZERO).await else {
+        return;
+    };
+    let (empresa_ruta, empresa_id, factura_id) = instalacion.con_token_y_borrador().await;
+    let leida_en = instalacion.leida_en(factura_id).await;
+    let reserva = instalacion.reservar(empresa_id, factura_id, leida_en).await;
+    assert!(matches!(reserva, ResultadoReserva::Reservada(_)));
+    let (estado, cuerpo) = instalacion.borrar_token(&empresa_ruta).await;
+    assert_eq!(estado, StatusCode::CONFLICT, "{cuerpo}");
+
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::POST,
+            &format!("{empresa_ruta}/invoices/{factura_id}/release"),
+            Some(json!({ "reason": "El envío quedó atascado tras una caída" })),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    let (estado, cuerpo) = instalacion.borrar_token(&empresa_ruta).await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
     instalacion.bases.eliminar().await;
 }
 

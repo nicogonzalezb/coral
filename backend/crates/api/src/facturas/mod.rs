@@ -11,6 +11,7 @@ mod errores;
 mod evento_pendiente;
 mod historial;
 mod idempotencia;
+mod liberacion;
 mod proveedor_api;
 mod respuesta_factura;
 mod respuestas;
@@ -27,6 +28,7 @@ use conciliacion::conciliar_factura;
 use documentos::descargar_documento;
 use emision::emitir_factura;
 use historial::historial_proveedor;
+use liberacion::liberar_factura;
 
 pub fn rutas_facturas() -> Router<AppState> {
     Router::new()
@@ -49,6 +51,10 @@ pub fn rutas_facturas() -> Router<AppState> {
         .route(
             "/companies/{company_id}/invoices/{invoice_id}/reconcile",
             post(conciliar_factura),
+        )
+        .route(
+            "/companies/{company_id}/invoices/{invoice_id}/release",
+            post(liberar_factura),
         )
         .route(
             "/companies/{company_id}/invoices/{invoice_id}/documents/{kind}",
