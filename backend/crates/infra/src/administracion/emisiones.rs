@@ -8,7 +8,8 @@ pub(super) async fn invalidar_emisiones_en_preparacion(
     empresa_id: Uuid,
 ) -> Result<(), ErrorAdministracion> {
     sqlx::query(
-        "UPDATE facturas SET updated_at = now() WHERE empresa_id = $1 AND estado = 'draft'",
+        "UPDATE facturas SET updated_at = now()
+         WHERE empresa_id = $1 AND estado IN ('draft', 'validation_error', 'rejected')",
     )
     .bind(empresa_id)
     .execute(&mut **tx)

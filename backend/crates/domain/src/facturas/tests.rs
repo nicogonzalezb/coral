@@ -173,7 +173,9 @@ fn estado_factura_ayudantes() {
     assert!(EstadoFactura::Draft.admite_edicion());
     assert!(!EstadoFactura::Authorized.admite_edicion());
     assert!(EstadoFactura::Draft.admite_emision());
-    assert!(!EstadoFactura::Rejected.admite_emision());
+    assert!(EstadoFactura::Rejected.admite_emision());
+    assert!(EstadoFactura::ValidationError.admite_emision());
+    assert!(!EstadoFactura::Unknown.admite_emision());
     assert!(EstadoFactura::Unknown.admite_conciliacion());
     assert!(EstadoFactura::Submitting.admite_conciliacion());
     assert!(!EstadoFactura::Draft.admite_conciliacion());

@@ -130,7 +130,9 @@ async fn exigir_identidad_editable(
     }
     invalidar_emisiones_en_preparacion(tx, empresa_id).await?;
     let hay_emisiones: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM facturas WHERE empresa_id = $1 AND estado <> 'draft')",
+        "SELECT EXISTS (SELECT 1 FROM facturas WHERE empresa_id = $1
+         AND (estado NOT IN ('draft', 'validation_error')
+              OR referencia_proveedor IS NOT NULL OR contenido_bloqueado))",
     )
     .bind(empresa_id)
     .fetch_one(&mut **tx)

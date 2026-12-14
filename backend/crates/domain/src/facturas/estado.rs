@@ -13,6 +13,7 @@ pub enum EstadoFactura {
     Authorized,
     Rejected,
     Unknown,
+    ValidationError,
 }
 
 impl EstadoFactura {
@@ -24,15 +25,16 @@ impl EstadoFactura {
             Self::Authorized => "authorized",
             Self::Rejected => "rejected",
             Self::Unknown => "unknown",
+            Self::ValidationError => "validation_error",
         }
     }
 
     pub fn admite_edicion(&self) -> bool {
-        matches!(self, Self::Draft)
+        matches!(self, Self::Draft | Self::ValidationError | Self::Rejected)
     }
 
     pub fn admite_emision(&self) -> bool {
-        matches!(self, Self::Draft)
+        self.admite_edicion()
     }
 
     pub fn admite_conciliacion(&self) -> bool {
@@ -51,6 +53,7 @@ impl FromStr for EstadoFactura {
             "authorized" => Ok(Self::Authorized),
             "rejected" => Ok(Self::Rejected),
             "unknown" => Ok(Self::Unknown),
+            "validation_error" => Ok(Self::ValidationError),
             _ => Err(DomainError::EstadoFacturaInvalido(valor.to_owned())),
         }
     }

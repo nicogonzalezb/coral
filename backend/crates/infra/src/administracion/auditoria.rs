@@ -29,6 +29,7 @@ pub enum AccionAuditada {
     TokenReemplazado,
     TokenEliminado,
     TokenEliminacionBloqueada,
+    FacturaLiberada,
     PlataformaEmpresasListadas,
     PlataformaEmpresaConsultada,
 }
@@ -44,6 +45,7 @@ impl AccionAuditada {
             Self::TokenReemplazado => "token.reemplazado",
             Self::TokenEliminado => "token.eliminado",
             Self::TokenEliminacionBloqueada => "token.eliminacion_bloqueada",
+            Self::FacturaLiberada => "factura.liberada",
             Self::PlataformaEmpresasListadas => "plataforma.empresas_listadas",
             Self::PlataformaEmpresaConsultada => "plataforma.empresa_consultada",
         }
@@ -79,6 +81,33 @@ pub(super) async fn registrar(
         actor_id = %registro.actor_id,
         actor_tipo = registro.actor.como_str(),
         accion = registro.accion.como_str(),
+        "accion auditada"
+    );
+    Ok(())
+}
+
+pub(crate) async fn registrar_liberacion_en_auditoria(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+    actor_id: Uuid,
+    detalle: Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO auditoria (empresa_id, actor_id, actor_tipo, accion, detalle)
+         VALUES ($1, $2, $3, $4, $5::jsonb)",
+    )
+    .bind(empresa_id)
+    .bind(actor_id)
+    .bind(TipoActor::Usuario.como_str())
+    .bind(AccionAuditada::FacturaLiberada.como_str())
+    .bind(detalle.to_string())
+    .execute(&mut **tx)
+    .await?;
+    tracing::info!(
+        operacion = "auditoria",
+        empresa_id = %empresa_id,
+        actor_id = %actor_id,
+        accion = AccionAuditada::FacturaLiberada.como_str(),
         "accion auditada"
     );
     Ok(())

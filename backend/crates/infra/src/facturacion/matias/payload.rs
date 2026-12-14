@@ -585,6 +585,7 @@ mod tests {
                 fecha_desde: chrono::NaiveDate::from_ymd_opt(2019, 1, 19).unwrap(),
                 fecha_hasta: chrono::NaiveDate::from_ymd_opt(2030, 1, 19).unwrap(),
             },
+            envio_anterior: None,
         }
     }
 
@@ -674,6 +675,7 @@ mod tests {
                 fecha_desde: chrono::NaiveDate::from_ymd_opt(2019, 1, 19).unwrap(),
                 fecha_hasta: chrono::NaiveDate::from_ymd_opt(2030, 1, 19).unwrap(),
             },
+            envio_anterior: None,
         };
         let bytes = construir_cuerpo_emision(&solicitud, "272", "1").unwrap();
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();

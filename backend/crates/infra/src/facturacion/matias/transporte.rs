@@ -56,6 +56,22 @@ impl Peticion {
         }
     }
 
+    pub(super) fn patch_json(
+        operacion: &'static str,
+        plantilla: &'static str,
+        ruta: impl Into<String>,
+        cuerpo: Vec<u8>,
+    ) -> Self {
+        Self {
+            metodo: Method::PATCH,
+            operacion,
+            plantilla,
+            ruta: ruta.into(),
+            cuerpo: Some(cuerpo),
+            reintentar_conexion: false,
+        }
+    }
+
     pub(super) fn post_vacio(
         operacion: &'static str,
         plantilla: &'static str,

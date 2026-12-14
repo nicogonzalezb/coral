@@ -12,22 +12,28 @@ pub fn leer_clave_idempotencia(mapa: &HeaderMap) -> Result<String, ErrorApi> {
     let limpio = cabecera
         .map(|valor| valor.to_str())
         .transpose()
-        .map_err(|_| ErrorApi::Detalle(StatusCode::BAD_REQUEST, DETALLE_CLAVE_INVALIDA))?
+        .map_err(|_| clave_invalida())?
         .unwrap_or("")
         .trim();
     if limpio.is_empty() {
-        return Err(ErrorApi::Detalle(
+        return Err(ErrorApi::ConCodigo(
             StatusCode::BAD_REQUEST,
+            "idempotency_key_required",
             DETALLE_FALTA_CLAVE,
         ));
     }
     if !(MIN_CLAVE..=MAX_CLAVE).contains(&limpio.len()) || !limpio.chars().all(es_ascii_visible) {
-        return Err(ErrorApi::Detalle(
-            StatusCode::BAD_REQUEST,
-            DETALLE_CLAVE_INVALIDA,
-        ));
+        return Err(clave_invalida());
     }
     Ok(limpio.to_owned())
+}
+
+fn clave_invalida() -> ErrorApi {
+    ErrorApi::ConCodigo(
+        StatusCode::BAD_REQUEST,
+        "idempotency_key_invalid",
+        DETALLE_CLAVE_INVALIDA,
+    )
 }
 
 fn es_ascii_visible(ch: char) -> bool {
@@ -51,7 +57,10 @@ mod tests {
             header::HeaderValue::from_bytes("clave-ñ".as_bytes()).expect("cabecera"),
         );
         let err = leer_clave_idempotencia(&mapa).expect_err("debe fallar");
-        assert!(matches!(err, ErrorApi::Detalle(_, DETALLE_CLAVE_INVALIDA)));
+        assert!(matches!(
+            err,
+            ErrorApi::ConCodigo(_, _, DETALLE_CLAVE_INVALIDA)
+        ));
     }
 
     #[test]
@@ -63,7 +72,7 @@ mod tests {
         );
         let err = leer_clave_idempotencia(&mapa).expect_err("debe fallar");
         match err {
-            ErrorApi::Detalle(status, detalle) => {
+            ErrorApi::ConCodigo(status, _, detalle) => {
                 assert_eq!(status, StatusCode::BAD_REQUEST);
                 assert_eq!(detalle, DETALLE_CLAVE_INVALIDA);
             }

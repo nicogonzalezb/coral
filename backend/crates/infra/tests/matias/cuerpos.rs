@@ -84,5 +84,6 @@ pub fn solicitud_dos_por_ciento_cinco(factura_id: Uuid, empresa_id: Uuid) -> Sol
             fecha_desde: chrono::NaiveDate::from_ymd_opt(2019, 1, 19).unwrap(),
             fecha_hasta: chrono::NaiveDate::from_ymd_opt(2030, 1, 19).unwrap(),
         },
+        envio_anterior: None,
     }
 }

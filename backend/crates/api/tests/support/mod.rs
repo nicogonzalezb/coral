@@ -6,13 +6,14 @@ mod proveedor_falso;
 
 pub use escenario::{
     crear_borrador, emitir, emitir_desconocido, emitir_rechazado, preparar_emision,
-    EscenarioEmision,
+    preparar_emision_con_espera, EscenarioEmision,
 };
 
 pub use emision_seed::{sembrar_resolucion_y_token, sembrar_solo_resolucion};
 pub use proveedor_falso::{
-    documento_pdf, emitir_autorizada_sin_cufe, resultado_autorizado_default, resultado_iva_vacio,
-    ContadoresProveedor, EstadoProveedorFalso, FabricaProveedorFalsa,
+    documento_pdf, emitir_autorizada_sin_cufe, resultado_autorizado_default, resultado_desconocido,
+    resultado_iva_vacio, resultado_rechazado, ContadoresProveedor, EstadoProveedorFalso,
+    FabricaProveedorFalsa,
 };
 
 use std::collections::HashMap;
@@ -34,8 +35,8 @@ use coral_infra::configuracion_emision::{
 };
 use coral_infra::error::InfraError;
 use coral_infra::facturas::{
-    ActualizacionEmision, FacturaRegistro, RepositorioFacturas, RepositorioFacturasPostgres,
-    ResultadoActualizacion, ResultadoEdicion, ResultadoReserva,
+    ActualizacionEmision, FacturaRegistro, IntentoVigente, RepositorioFacturas,
+    RepositorioFacturasPostgres, ResultadoActualizacion, ResultadoEdicion, ResultadoReserva,
 };
 use coral_infra::membresias::{PostgresRepositorioMembresias, RepositorioMembresias};
 use coral_infra::pruebas::preparar_pool_app as preparar_pool_app_pruebas;
@@ -146,6 +147,7 @@ pub fn estado_con_postgres(
         fabrica_proveedor: fabrica,
         configuracion_emision: Arc::new(PostgresRepositorioConfiguracionEmision::nuevo(pool)),
         administracion: None,
+        espera_liberacion: coral_api::app::ESPERA_LIBERACION,
     }
 }
 
@@ -244,6 +246,36 @@ pub fn estado_falso_membresias(
         ) -> Result<(), InfraError> {
             Err(InfraError::PayloadInvalido)
         }
+
+        async fn clave_ya_usada(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<bool, InfraError> {
+            Ok(false)
+        }
+
+        async fn intento_vigente(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<IntentoVigente>, InfraError> {
+            Ok(None)
+        }
+
+        async fn liberar_por_administrador(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<ResultadoActualizacion, InfraError> {
+            Ok(ResultadoActualizacion::NoEncontrada)
+        }
     }
     struct ConfigVacia;
     #[async_trait]
@@ -263,6 +295,7 @@ pub fn estado_falso_membresias(
         fabrica_proveedor: FabricaProveedorFalsa::nueva(),
         configuracion_emision: Arc::new(ConfigVacia),
         administracion: None,
+        espera_liberacion: coral_api::app::ESPERA_LIBERACION,
     }
 }
 
@@ -343,4 +376,4 @@ pub fn borrador_ejemplo(cantidad: &str, precio: &str, impuesto: &str) -> serde_j
     })
 }
 
-pub const CUERPO_NO_ENCONTRADO: &str = r#"{"detail":"No encontrado."}"#;
+pub const CUERPO_NO_ENCONTRADO: &str = r#"{"code":"not_found","detail":"No encontrado."}"#;

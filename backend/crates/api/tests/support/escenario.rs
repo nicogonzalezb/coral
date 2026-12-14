@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::header;
 use coral_infra::db::crear_pool;
@@ -19,6 +20,7 @@ pub struct EscenarioEmision {
     pub cliente: reqwest::Client,
     pub token: String,
     pub token_ext: String,
+    pub token_facturador: String,
     pub empresa: Uuid,
     pub usuario: Uuid,
     pub externo: Uuid,
@@ -27,6 +29,10 @@ pub struct EscenarioEmision {
 }
 
 pub async fn preparar_emision() -> Option<EscenarioEmision> {
+    preparar_emision_con_espera(coral_api::app::ESPERA_LIBERACION).await
+}
+
+pub async fn preparar_emision_con_espera(espera: Duration) -> Option<EscenarioEmision> {
     let database_url = url_base_de_pruebas()?;
     let admin = crear_pool(&database_url).await.expect("admin");
     let app_pool = preparar_pool_app(&admin, &database_url).await;
@@ -43,14 +49,25 @@ pub async fn preparar_emision() -> Option<EscenarioEmision> {
     )
     .await;
     sembrar_resolucion_y_token(&admin, empresa).await;
+    let facturador = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO usuarios_empresa (empresa_id, usuario_id, rol) VALUES ($1, $2, 'facturador')",
+    )
+    .bind(empresa)
+    .bind(facturador)
+    .execute(&admin)
+    .await
+    .expect("facturador");
     let fabrica = FabricaProveedorFalsa::nueva();
-    let estado = super::estado_con_postgres(verificador, app_pool, Arc::clone(&fabrica));
+    let mut estado = super::estado_con_postgres(verificador, app_pool, Arc::clone(&fabrica));
+    estado.espera_liberacion = espera;
     let (base, servidor) = servir(
         estado,
         vec![header::HeaderValue::from_static(ORIGEN_PERMITIDO)],
     )
     .await;
     let token = firmar_token(&clave, usuario, Some("emi@coral.test"), ahora_unix() + 600);
+    let token_facturador = firmar_token(&clave, facturador, None, ahora_unix() + 600);
     let token_ext = firmar_token(&clave, externo, None, ahora_unix() + 600);
     Some(EscenarioEmision {
         base,
@@ -58,6 +75,7 @@ pub async fn preparar_emision() -> Option<EscenarioEmision> {
         cliente: reqwest::Client::new(),
         token,
         token_ext,
+        token_facturador,
         empresa,
         usuario,
         externo,
@@ -98,11 +116,9 @@ pub async fn emitir(e: &EscenarioEmision, id: &str, clave: &str) -> reqwest::Res
 }
 
 pub fn emitir_rechazado() -> Vec<ResultadoEmision> {
-    vec![ResultadoEmision::Rechazada("rechazo proveedor".to_owned())]
+    vec![super::resultado_rechazado("envio-1")]
 }
 
 pub fn emitir_desconocido() -> Vec<ResultadoEmision> {
-    vec![ResultadoEmision::Desconocida {
-        motivo: "resultado incierto",
-    }]
+    vec![super::resultado_desconocido()]
 }

@@ -29,6 +29,7 @@ pub struct EstadoProveedorFalso {
     pub tokens_candidatos: Mutex<Vec<Vec<u8>>>,
     pub demora_emitir: Mutex<Option<Duration>>,
     pub ultima_cantidad_emitida: Mutex<Option<String>>,
+    pub envios_anteriores: Mutex<Vec<Option<String>>>,
     pub emitir_colas: Mutex<Vec<ResultadoEmision>>,
     pub consultar_colas: Mutex<Vec<Result<EstadoRemoto, ErrorProveedor>>>,
     pub descargar_respuesta: Mutex<Option<Documento>>,
@@ -45,6 +46,7 @@ impl EstadoProveedorFalso {
             tokens_candidatos: Mutex::new(Vec::new()),
             demora_emitir: Mutex::new(None),
             ultima_cantidad_emitida: Mutex::new(None),
+            envios_anteriores: Mutex::new(Vec::new()),
             emitir_colas: Mutex::new(vec![resultado_autorizado_default()]),
             consultar_colas: Mutex::new(Vec::new()),
             descargar_respuesta: Mutex::new(Some(documento_pdf())),
@@ -136,6 +138,11 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
         if let Some(err) = self.estado.preparar_error.lock().unwrap().take() {
             return Err(err);
         }
+        self.estado
+            .envios_anteriores
+            .lock()
+            .unwrap()
+            .push(solicitud.envio_anterior.clone());
         let cantidad = solicitud.borrador.items.first().map(|i| i.quantity.clone());
         *self.estado.ultima_cantidad_emitida.lock().unwrap() = cantidad;
         Ok(EmisionPreparada::para_pruebas(
@@ -153,9 +160,7 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
         }
         let mut cola = self.estado.emitir_colas.lock().unwrap();
         if cola.is_empty() {
-            return ResultadoEmision::Desconocida {
-                motivo: "cola de emision vacia en prueba",
-            };
+            return resultado_desconocido();
         }
         cola.remove(0)
     }
@@ -193,6 +198,21 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
             .historial
             .fetch_add(1, Ordering::SeqCst);
         clone_resultado_historial(&self.estado.historial_respuesta.lock().unwrap())
+    }
+}
+
+pub fn resultado_desconocido() -> ResultadoEmision {
+    ResultadoEmision::Desconocida {
+        codigo: "result_unknown",
+        motivo: "resultado incierto",
+        referencia_proveedor: None,
+    }
+}
+
+pub fn resultado_rechazado(envio: &str) -> ResultadoEmision {
+    ResultadoEmision::Rechazada {
+        mensaje: "rechazo proveedor".to_owned(),
+        referencia_proveedor: Some(envio.to_owned()),
     }
 }
 

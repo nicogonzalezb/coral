@@ -357,6 +357,7 @@ async fn conciliar_rechazada_actualiza_estado() {
         .lock()
         .unwrap()
         .push(Ok(EstadoRemoto::Rechazada {
+            referencia_proveedor: None,
             mensaje: "rechazo remoto".to_owned(),
         }));
     let resp = conciliar(&e, &id).await;

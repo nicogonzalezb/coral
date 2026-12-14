@@ -19,5 +19,6 @@ pub use cache_catalogo::CacheCatalogosMatias;
 pub use cliente::ClienteMatias;
 #[cfg(any(test, feature = "pruebas"))]
 pub use limite::LimitadorMatias;
+pub use respuestas::parece_secreto;
 #[cfg(any(test, feature = "pruebas"))]
 pub use token::TokenMatias;

@@ -28,17 +28,13 @@ pub fn error_proveedor_emision(err: ErrorProveedor) -> ErrorApi {
         ErrorProveedor::NoDisponible
         | ErrorProveedor::RespuestaInvalida
         | ErrorProveedor::Limite => ErrorApi::Proveedor,
-        ErrorProveedor::TokenFaltante => ErrorApi::Detalle(
+        ErrorProveedor::TokenFaltante => token_faltante(),
+        ErrorProveedor::TokenInvalido => token_invalido(),
+        ErrorProveedor::ConfiguracionIncompleta(detalle) => ErrorApi::ConCodigo(
             StatusCode::CONFLICT,
-            "Falta configurar el token del proveedor de facturación.",
+            "provider_config_incomplete",
+            detalle_configuracion(detalle),
         ),
-        ErrorProveedor::TokenInvalido => ErrorApi::Detalle(
-            StatusCode::CONFLICT,
-            "El token del proveedor de facturación no es válido.",
-        ),
-        ErrorProveedor::ConfiguracionIncompleta(detalle) => {
-            ErrorApi::Detalle(StatusCode::CONFLICT, detalle_configuracion(detalle))
-        }
     }
 }
 
@@ -64,16 +60,29 @@ pub fn error_titular_emision(fallo: FalloTitular) -> ErrorApi {
 
 pub fn error_proveedor_consulta(err: ErrorProveedor) -> ErrorApi {
     match err {
-        ErrorProveedor::TokenFaltante => ErrorApi::Detalle(
-            StatusCode::CONFLICT,
-            "Falta configurar el token del proveedor de facturación.",
-        ),
+        ErrorProveedor::TokenFaltante => token_faltante(),
+        ErrorProveedor::TokenInvalido => token_invalido(),
         ErrorProveedor::NoDisponible
         | ErrorProveedor::RespuestaInvalida
         | ErrorProveedor::Limite
-        | ErrorProveedor::TokenInvalido
         | ErrorProveedor::ConfiguracionIncompleta(_) => ErrorApi::Proveedor,
     }
+}
+
+fn token_faltante() -> ErrorApi {
+    ErrorApi::ConCodigo(
+        StatusCode::CONFLICT,
+        "provider_token_missing",
+        "Falta configurar el token del proveedor de facturación.",
+    )
+}
+
+fn token_invalido() -> ErrorApi {
+    ErrorApi::ConCodigo(
+        StatusCode::CONFLICT,
+        "token_invalid",
+        "El token del proveedor de facturación no es válido.",
+    )
 }
 
 fn detalle_configuracion(detalle: &'static str) -> &'static str {

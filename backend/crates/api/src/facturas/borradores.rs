@@ -278,6 +278,11 @@ fn mapear_edicion(resultado: ResultadoEdicion) -> Result<(StatusCode, Response),
         }
         ResultadoEdicion::NoEncontrada => Err(ErrorApi::no_encontrado()),
         ResultadoEdicion::NoEditable => Err(ErrorApi::ConflictoEditable),
+        ResultadoEdicion::ContenidoBloqueado => Err(ErrorApi::ConCodigo(
+            StatusCode::CONFLICT,
+            "content_locked",
+            "La factura fue liberada sin confirmación de Matías: reenvíala sin cambios o concíliala.",
+        )),
     }
 }
 

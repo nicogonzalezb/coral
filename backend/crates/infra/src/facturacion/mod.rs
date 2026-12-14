@@ -21,6 +21,7 @@ pub struct SolicitudEmision {
     pub borrador: Borrador,
     pub totales: Totales,
     pub resolucion: ResolucionEmpresa,
+    pub envio_anterior: Option<String>,
 }
 
 impl fmt::Debug for SolicitudEmision {
@@ -38,6 +39,7 @@ pub struct EmisionPreparada {
     pub(crate) empresa_id: Uuid,
     pub(crate) impuesto_calculado: rust_decimal::Decimal,
     pub(crate) cuerpo_json: Vec<u8>,
+    pub(crate) envio_anterior: Option<String>,
 }
 
 impl fmt::Debug for EmisionPreparada {
@@ -67,6 +69,7 @@ impl EmisionPreparada {
             empresa_id,
             impuesto_calculado,
             cuerpo_json: br#"{"prueba":true}"#.to_vec(),
+            envio_anterior: None,
         }
     }
 }
@@ -81,11 +84,63 @@ pub struct DatosAutorizacion {
     pub impuestos_reportados_vacios: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotivoNoEnvio {
+    Autenticacion,
+    SinCupo,
+    Prohibido,
+    SinResolucion,
+    Limite,
+}
+
+impl MotivoNoEnvio {
+    pub fn codigo(self) -> &'static str {
+        match self {
+            Self::Autenticacion => "provider_auth_failed",
+            Self::SinCupo => "provider_quota_exhausted",
+            Self::Prohibido => "provider_forbidden",
+            Self::SinResolucion => "provider_not_found",
+            Self::Limite => "provider_rate_limited",
+        }
+    }
+
+    pub fn mensaje(self) -> &'static str {
+        match self {
+            Self::Autenticacion => {
+                "Matías rechazó el token (401). La factura no se envió; un administrador debe reemplazar el token y volver a intentar."
+            }
+            Self::SinCupo => {
+                "La cuenta de Matías no tiene plan o folios disponibles (402). La factura no se envió."
+            }
+            Self::Prohibido => {
+                "La cuenta de Matías no tiene permiso para emitir (403). La factura no se envió."
+            }
+            Self::SinResolucion => {
+                "Matías no encontró una resolución activa (404). La factura no se envió; revisa la resolución y el prefijo."
+            }
+            Self::Limite => {
+                "Matías limitó las solicitudes (429). La factura no se envió; espera un minuto y vuelve a intentar."
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultadoEmision {
     Autorizada(DatosAutorizacion),
-    Rechazada(String),
-    Desconocida { motivo: &'static str },
+    Rechazada {
+        mensaje: String,
+        referencia_proveedor: Option<String>,
+    },
+    ErrorValidacion {
+        errores: Vec<String>,
+    },
+    NoEnviada(MotivoNoEnvio),
+    Desconocida {
+        codigo: &'static str,
+        motivo: &'static str,
+        referencia_proveedor: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +148,10 @@ pub enum EstadoRemoto {
     NoEncontrada,
     EnProceso,
     Autorizada(DatosAutorizacion),
-    Rechazada { mensaje: String },
+    Rechazada {
+        mensaje: String,
+        referencia_proveedor: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,4 +250,4 @@ pub trait FabricaProveedor: Send + Sync {
     ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor>;
 }
 
-pub use matias::FabricaProveedorMatias;
+pub use matias::{parece_secreto, FabricaProveedorMatias};

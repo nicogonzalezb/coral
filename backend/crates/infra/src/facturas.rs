@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use coral_domain::facturas::{Borrador, EstadoFactura, Totales};
@@ -6,17 +8,19 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::administracion::registrar_liberacion_en_auditoria;
 use crate::db::{compartir_bloqueo_de_emision, iniciar_tx_tenant};
 use crate::error::InfraError;
 
 const COLS_FACTURA: &str =
     "id, empresa_id, estado, numero, payload, subtotal, descuento, impuesto, total,
     clave_idempotencia, referencia_proveedor, cufe, mensaje_proveedor, tiene_pdf, tiene_xml,
-    created_at, updated_at, created_by";
+    created_at, updated_at, created_by, contenido_bloqueado, codigo_resultado, detalle_validacion";
 const SEL_FACTURA: &str =
     "f.id, f.empresa_id, f.estado, f.numero, f.payload, f.subtotal, f.descuento,
     f.impuesto, f.total, f.clave_idempotencia, f.referencia_proveedor, f.cufe, f.mensaje_proveedor,
-    f.tiene_pdf, f.tiene_xml, f.created_at, f.updated_at, f.created_by";
+    f.tiene_pdf, f.tiene_xml, f.created_at, f.updated_at, f.created_by, f.contenido_bloqueado,
+    f.codigo_resultado, f.detalle_validacion";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FacturaRegistro {
@@ -35,6 +39,19 @@ pub struct FacturaRegistro {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub created_by: Uuid,
+    pub contenido_bloqueado: bool,
+    pub codigo_resultado: Option<String>,
+    pub errores_validacion: Vec<String>,
+}
+
+impl FacturaRegistro {
+    pub fn admite_conciliacion(&self) -> bool {
+        self.estado.admite_conciliacion() || self.esta_liberada()
+    }
+
+    pub fn esta_liberada(&self) -> bool {
+        self.estado == EstadoFactura::Draft && self.contenido_bloqueado
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +59,7 @@ pub enum ResultadoEdicion {
     Actualizada(Box<FacturaRegistro>),
     NoEncontrada,
     NoEditable,
+    ContenidoBloqueado,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +83,43 @@ pub struct ActualizacionEmision {
     pub tiene_xml: Option<bool>,
     pub evento: String,
     pub detalle: String,
+    pub codigo: Option<&'static str>,
+    pub errores_validacion: Vec<String>,
+    pub clave_intento: Option<String>,
+    pub modo: ModoResultado,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModoResultado {
+    Aplicar,
+    RestaurarEstadoPrevio,
+    Liberar,
+}
+
+impl ActualizacionEmision {
+    pub fn nueva(estado: EstadoFactura, evento: &str, detalle: &str) -> Self {
+        Self {
+            estado,
+            numero: None,
+            cufe: None,
+            referencia_proveedor: None,
+            mensaje_proveedor: None,
+            tiene_pdf: None,
+            tiene_xml: None,
+            evento: evento.to_owned(),
+            detalle: detalle.to_owned(),
+            codigo: None,
+            errores_validacion: Vec::new(),
+            clave_intento: None,
+            modo: ModoResultado::Aplicar,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntentoVigente {
+    pub es_reenvio: bool,
+    pub antiguedad: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +188,30 @@ pub trait RepositorioFacturas: Send + Sync {
         evento: &str,
         detalle: &str,
     ) -> Result<(), InfraError>;
+
+    async fn clave_ya_usada(
+        &self,
+        empresa_id: Uuid,
+        usuario_id: Uuid,
+        factura_id: Uuid,
+        clave: &str,
+    ) -> Result<bool, InfraError>;
+
+    async fn intento_vigente(
+        &self,
+        empresa_id: Uuid,
+        usuario_id: Uuid,
+        factura_id: Uuid,
+    ) -> Result<Option<IntentoVigente>, InfraError>;
+
+    async fn liberar_por_administrador(
+        &self,
+        empresa_id: Uuid,
+        usuario_id: Uuid,
+        factura_id: Uuid,
+        clave_esperada: Option<&str>,
+        motivo: &str,
+    ) -> Result<ResultadoActualizacion, InfraError>;
 }
 
 #[derive(Clone)]
@@ -286,6 +365,7 @@ impl RepositorioFacturas for RepositorioFacturasPostgres {
         detalle: &str,
     ) -> Result<(), InfraError> {
         let mut tx = tx_tenant(&self.pool, empresa_id, usuario_id).await?;
+        bloqueo_compartido(&mut tx, empresa_id, factura_id).await?;
         insertar_evento(&mut tx, empresa_id, factura_id, evento, detalle).await?;
         tx.commit().await.map_err(log_db(
             "registrar_evento_commit",
@@ -301,6 +381,201 @@ impl RepositorioFacturas for RepositorioFacturasPostgres {
         );
         Ok(())
     }
+
+    async fn clave_ya_usada(
+        &self,
+        empresa_id: Uuid,
+        usuario_id: Uuid,
+        factura_id: Uuid,
+        clave: &str,
+    ) -> Result<bool, InfraError> {
+        let mut tx = tx_tenant(&self.pool, empresa_id, usuario_id).await?;
+        let factura_de_la_clave = factura_de_clave(&mut tx, empresa_id, clave).await?;
+        tx.commit().await.map_err(log_db(
+            "clave_ya_usada_commit",
+            empresa_id,
+            Some(factura_id),
+        ))?;
+        Ok(factura_de_la_clave == Some(factura_id))
+    }
+
+    async fn intento_vigente(
+        &self,
+        empresa_id: Uuid,
+        usuario_id: Uuid,
+        factura_id: Uuid,
+    ) -> Result<Option<IntentoVigente>, InfraError> {
+        let mut tx = tx_tenant(&self.pool, empresa_id, usuario_id).await?;
+        let intento = leer_intento_vigente(&mut tx, empresa_id, factura_id).await?;
+        tx.commit().await.map_err(log_db(
+            "intento_vigente_commit",
+            empresa_id,
+            Some(factura_id),
+        ))?;
+        Ok(intento)
+    }
+
+    async fn liberar_por_administrador(
+        &self,
+        empresa_id: Uuid,
+        usuario_id: Uuid,
+        factura_id: Uuid,
+        clave_esperada: Option<&str>,
+        motivo: &str,
+    ) -> Result<ResultadoActualizacion, InfraError> {
+        let mut tx = tx_tenant(&self.pool, empresa_id, usuario_id).await?;
+        let liberacion = Liberacion {
+            empresa_id,
+            usuario_id,
+            factura_id,
+            clave_esperada,
+            motivo,
+        };
+        let resultado = liberar_tx(&mut tx, liberacion).await?;
+        tx.commit().await.map_err(log_db(
+            "liberar_factura_commit",
+            empresa_id,
+            Some(factura_id),
+        ))?;
+        log_actualizacion("liberar_factura", empresa_id, factura_id, &resultado);
+        Ok(resultado)
+    }
+}
+
+async fn bloqueo_compartido(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: Uuid,
+    factura_id: Uuid,
+) -> Result<(), InfraError> {
+    compartir_bloqueo_de_emision(tx, empresa_id)
+        .await
+        .map_err(log_db("bloqueo_emision", empresa_id, Some(factura_id)))
+}
+
+async fn factura_de_clave(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: Uuid,
+    clave: &str,
+) -> Result<Option<Uuid>, InfraError> {
+    sqlx::query_scalar(
+        "SELECT factura_id FROM facturas_intentos
+         WHERE empresa_id = $1 AND clave_idempotencia = $2
+         UNION
+         SELECT id FROM facturas WHERE empresa_id = $1 AND clave_idempotencia = $2
+         LIMIT 1",
+    )
+    .bind(empresa_id)
+    .bind(clave)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(log_db("factura_de_clave", empresa_id, None))
+}
+
+async fn leer_intento_vigente(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: Uuid,
+    factura_id: Uuid,
+) -> Result<Option<IntentoVigente>, InfraError> {
+    let fila = sqlx::query(
+        "SELECT COALESCE(i.metodo = 'patch', f.referencia_proveedor IS NOT NULL) AS es_reenvio,
+            GREATEST(EXTRACT(EPOCH FROM now() - COALESCE(i.created_at, f.updated_at)), 0)::bigint AS segundos
+         FROM facturas f
+         LEFT JOIN facturas_intentos i ON i.empresa_id = f.empresa_id AND i.factura_id = f.id
+            AND i.clave_idempotencia = f.clave_idempotencia
+         WHERE f.id = $1 AND f.empresa_id = $2",
+    )
+    .bind(factura_id)
+    .bind(empresa_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(log_db("intento_vigente", empresa_id, Some(factura_id)))?;
+    fila.map(|fila| {
+        let segundos: i64 = fila.try_get("segundos")?;
+        Ok(IntentoVigente {
+            es_reenvio: fila.try_get("es_reenvio")?,
+            antiguedad: Duration::from_secs(u64::try_from(segundos).unwrap_or_default()),
+        })
+    })
+    .transpose()
+}
+
+struct Liberacion<'a> {
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+    factura_id: Uuid,
+    clave_esperada: Option<&'a str>,
+    motivo: &'a str,
+}
+
+const MENSAJE_LIBERADA: &str =
+    "Un administrador liberó esta factura. Reenvíala sin cambios o concíliala de nuevo.";
+
+async fn liberar_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    liberacion: Liberacion<'_>,
+) -> Result<ResultadoActualizacion, InfraError> {
+    let Liberacion {
+        empresa_id,
+        factura_id,
+        ..
+    } = liberacion;
+    bloqueo_compartido(tx, empresa_id, factura_id).await?;
+    let Some(actual) = bloquear_factura(tx, empresa_id, factura_id).await? else {
+        return Ok(ResultadoActualizacion::NoEncontrada);
+    };
+    if !actual.estado.admite_conciliacion()
+        || actual.clave_idempotencia.as_deref() != liberacion.clave_esperada
+    {
+        return Ok(ResultadoActualizacion::EstadoNoAdmitido);
+    }
+    let fila = sqlx::query(&format!(
+        "UPDATE facturas f SET estado = 'draft', contenido_bloqueado = TRUE,
+         codigo_resultado = 'released_by_admin', mensaje_proveedor = $3, detalle_validacion = NULL
+         WHERE f.id = $1 AND f.empresa_id = $2 RETURNING {COLS_FACTURA}"
+    ))
+    .bind(factura_id)
+    .bind(empresa_id)
+    .bind(MENSAJE_LIBERADA)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(log_db("liberar_factura", empresa_id, Some(factura_id)))?;
+    registrar_rastro_de_liberacion(tx, &liberacion, actual.estado).await?;
+    Ok(ResultadoActualizacion::Actualizada(Box::new(
+        mapear_factura(&fila)?,
+    )))
+}
+
+async fn registrar_rastro_de_liberacion(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    liberacion: &Liberacion<'_>,
+    anterior: EstadoFactura,
+) -> Result<(), InfraError> {
+    let detalle = format!(
+        "estado anterior {}; estado nuevo draft; motivo: {}",
+        anterior.as_str(),
+        liberacion.motivo
+    );
+    insertar_evento(
+        tx,
+        liberacion.empresa_id,
+        liberacion.factura_id,
+        "liberacion_administrativa",
+        &detalle,
+    )
+    .await?;
+    let registro = serde_json::json!({
+        "factura_id": liberacion.factura_id,
+        "motivo": liberacion.motivo,
+        "estado_anterior": anterior.as_str(),
+        "estado_nuevo": EstadoFactura::Draft.as_str(),
+    });
+    registrar_liberacion_en_auditoria(tx, liberacion.empresa_id, liberacion.usuario_id, registro)
+        .await
+        .map_err(log_db(
+            "auditar_liberacion",
+            liberacion.empresa_id,
+            Some(liberacion.factura_id),
+        ))
 }
 
 async fn cerrar_tx_reserva(
@@ -395,11 +670,18 @@ fn log_crear_borrador(empresa_id: Uuid, factura_id: Uuid) {
     );
 }
 
-fn estado_resultado_admite(estado: EstadoFactura) -> bool {
-    matches!(
-        estado,
-        EstadoFactura::Authorized | EstadoFactura::Rejected | EstadoFactura::Unknown
-    )
+fn estado_resultado_admite(estado: EstadoFactura, modo: ModoResultado) -> bool {
+    match modo {
+        ModoResultado::Aplicar => matches!(
+            estado,
+            EstadoFactura::Authorized
+                | EstadoFactura::Rejected
+                | EstadoFactura::Unknown
+                | EstadoFactura::ValidationError
+        ),
+        ModoResultado::Liberar => estado == EstadoFactura::Draft,
+        ModoResultado::RestaurarEstadoPrevio => true,
+    }
 }
 
 fn mapear_factura(fila: &sqlx::postgres::PgRow) -> Result<FacturaRegistro, InfraError> {
@@ -421,7 +703,17 @@ fn mapear_factura(fila: &sqlx::postgres::PgRow) -> Result<FacturaRegistro, Infra
         created_at: fila.try_get("created_at")?,
         updated_at: fila.try_get("updated_at")?,
         created_by: fila.try_get("created_by")?,
+        contenido_bloqueado: fila.try_get("contenido_bloqueado")?,
+        codigo_resultado: fila.try_get("codigo_resultado")?,
+        errores_validacion: mapear_errores_validacion(fila)?,
     })
+}
+
+fn mapear_errores_validacion(fila: &sqlx::postgres::PgRow) -> Result<Vec<String>, InfraError> {
+    let detalle: Option<Value> = fila.try_get("detalle_validacion")?;
+    Ok(detalle
+        .and_then(|valor| serde_json::from_value(valor).ok())
+        .unwrap_or_default())
 }
 
 fn deserializar_payload(payload_val: Value) -> Result<Borrador, InfraError> {
@@ -559,15 +851,16 @@ async fn reemplazar_borrador_tx(
     payload: Value,
     totales: &Totales,
 ) -> Result<ResultadoEdicion, InfraError> {
-    compartir_bloqueo_de_emision(tx, empresa_id)
-        .await
-        .map_err(log_db("bloqueo_emision", empresa_id, Some(factura_id)))?;
+    bloqueo_compartido(tx, empresa_id, factura_id).await?;
     let actual = match bloquear_factura(tx, empresa_id, factura_id).await? {
         None => return Ok(ResultadoEdicion::NoEncontrada),
         Some(f) => f,
     };
-    if actual.estado != EstadoFactura::Draft {
+    if !actual.estado.admite_edicion() {
         return Ok(ResultadoEdicion::NoEditable);
+    }
+    if actual.contenido_bloqueado {
+        return Ok(ResultadoEdicion::ContenidoBloqueado);
     }
     completar_reemplazo_borrador(tx, empresa_id, factura_id, payload, totales).await
 }
@@ -630,7 +923,8 @@ async fn actualizar_borrador_sql(
 fn sql_reemplazo_borrador() -> String {
     format!(
         "UPDATE facturas f SET payload = $3, subtotal = $4, descuento = $5, impuesto = $6, total = $7
-         WHERE f.id = $1 AND f.empresa_id = $2 AND f.estado = 'draft'
+         WHERE f.id = $1 AND f.empresa_id = $2
+           AND f.estado IN ('draft', 'validation_error', 'rejected')
          RETURNING {COLS_FACTURA}"
     )
 }
@@ -642,56 +936,104 @@ async fn reservar_emision_tx(
     clave: &str,
     updated_at_esperado: DateTime<Utc>,
 ) -> Result<ResultadoReserva, InfraError> {
-    compartir_bloqueo_de_emision(tx, empresa_id)
-        .await
-        .map_err(log_db("bloqueo_emision", empresa_id, Some(factura_id)))?;
+    bloqueo_compartido(tx, empresa_id, factura_id).await?;
     let actual = match bloquear_factura(tx, empresa_id, factura_id).await? {
         None => return Ok(ResultadoReserva::NoEncontrada),
         Some(f) => f,
     };
-    if actual.clave_idempotencia.as_deref() == Some(clave) {
-        return Ok(ResultadoReserva::YaSolicitada(Box::new(actual)));
+    match factura_de_clave(tx, empresa_id, clave).await? {
+        Some(id) if id == factura_id => {
+            return Ok(ResultadoReserva::YaSolicitada(Box::new(actual)))
+        }
+        Some(_) => return Ok(ResultadoReserva::ClaveEnOtraFactura),
+        None => {}
     }
-    if actual.estado != EstadoFactura::Draft || actual.clave_idempotencia.is_some() {
+    if !actual.estado.admite_emision() {
         return Ok(ResultadoReserva::Conflicto);
     }
-    intentar_primera_reserva(tx, empresa_id, factura_id, clave, updated_at_esperado).await
+    intentar_reserva(tx, &actual, clave, updated_at_esperado).await
 }
 
-async fn intentar_primera_reserva(
+async fn intentar_reserva(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    empresa_id: Uuid,
-    factura_id: Uuid,
+    anterior: &FacturaRegistro,
     clave: &str,
     updated_at_esperado: DateTime<Utc>,
 ) -> Result<ResultadoReserva, InfraError> {
+    let empresa_id = anterior.empresa_id;
+    let factura_id = anterior.id;
     match actualizar_reserva(tx, empresa_id, factura_id, clave, updated_at_esperado).await {
-        Ok(Some(registro)) => completar_reserva_emision(tx, empresa_id, factura_id, registro).await,
+        Ok(Some(registro)) => completar_reserva_emision(tx, anterior, clave, registro).await,
         Ok(None) => Ok(ResultadoReserva::Desactualizada),
-        Err(InfraError::BaseDeDatos(sqlx::Error::Database(db)))
-            if db.code().as_deref() == Some("23505") =>
-        {
-            Ok(ResultadoReserva::ClaveEnOtraFactura)
-        }
+        Err(err) if es_clave_repetida(&err) => Ok(ResultadoReserva::ClaveEnOtraFactura),
         Err(err) => Err(err),
     }
 }
 
+fn es_clave_repetida(err: &InfraError) -> bool {
+    matches!(
+        err,
+        InfraError::BaseDeDatos(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505")
+    )
+}
+
 async fn completar_reserva_emision(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    empresa_id: Uuid,
-    factura_id: Uuid,
+    anterior: &FacturaRegistro,
+    clave: &str,
     registro: FacturaRegistro,
 ) -> Result<ResultadoReserva, InfraError> {
+    let metodo = if anterior.referencia_proveedor.is_some() {
+        "patch"
+    } else {
+        "post"
+    };
+    match insertar_intento(tx, anterior, clave, metodo).await {
+        Ok(()) => {}
+        Err(err) if es_clave_repetida(&err) => return Ok(ResultadoReserva::ClaveEnOtraFactura),
+        Err(err) => return Err(err),
+    }
+    let detalle = format!(
+        "emision iniciada ({metodo}) desde {}",
+        anterior.estado.as_str()
+    );
     insertar_evento(
         tx,
-        empresa_id,
-        factura_id,
+        anterior.empresa_id,
+        anterior.id,
         "emision_iniciada",
-        "emision iniciada",
+        &detalle,
     )
     .await?;
     Ok(ResultadoReserva::Reservada(Box::new(registro)))
+}
+
+async fn insertar_intento(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    anterior: &FacturaRegistro,
+    clave: &str,
+    metodo: &'static str,
+) -> Result<(), InfraError> {
+    sqlx::query(
+        "INSERT INTO facturas_intentos (empresa_id, factura_id, clave_idempotencia, metodo,
+            estado_previo, payload, subtotal, descuento, impuesto, total, created_by)
+         SELECT empresa_id, id, $3, $4, $5, payload, subtotal, descuento, impuesto, total,
+            NULLIF(current_setting('app.usuario_id', true), '')::uuid
+         FROM facturas WHERE id = $1 AND empresa_id = $2",
+    )
+    .bind(anterior.id)
+    .bind(anterior.empresa_id)
+    .bind(clave)
+    .bind(metodo)
+    .bind(anterior.estado.as_str())
+    .execute(&mut **tx)
+    .await
+    .map_err(log_db(
+        "insertar_intento",
+        anterior.empresa_id,
+        Some(anterior.id),
+    ))?;
+    Ok(())
 }
 
 async fn actualizar_reserva(
@@ -702,9 +1044,10 @@ async fn actualizar_reserva(
     updated_at_esperado: DateTime<Utc>,
 ) -> Result<Option<FacturaRegistro>, InfraError> {
     let fila = sqlx::query(&format!(
-        "UPDATE facturas f SET estado = 'submitting', clave_idempotencia = $3
-         WHERE f.id = $1 AND f.empresa_id = $2 AND f.estado = 'draft'
-           AND f.clave_idempotencia IS NULL AND f.updated_at = $4
+        "UPDATE facturas f SET estado = 'submitting', clave_idempotencia = $3,
+           codigo_resultado = NULL, mensaje_proveedor = NULL
+         WHERE f.id = $1 AND f.empresa_id = $2
+           AND f.estado IN ('draft', 'validation_error', 'rejected') AND f.updated_at = $4
          RETURNING {COLS_FACTURA}"
     ))
     .bind(factura_id)
@@ -723,41 +1066,99 @@ async fn registrar_resultado_tx(
     factura_id: Uuid,
     actualizacion: &ActualizacionEmision,
 ) -> Result<ResultadoActualizacion, InfraError> {
+    bloqueo_compartido(tx, empresa_id, factura_id).await?;
     let actual = match bloquear_factura(tx, empresa_id, factura_id).await? {
         None => return Ok(ResultadoActualizacion::NoEncontrada),
         Some(f) => f,
     };
-    if let Some(resultado) =
-        validar_registro_resultado(empresa_id, factura_id, &actual, actualizacion)
+    if !resultado_admisible(&actual, actualizacion)
+        || !intento_vigente_o_mismo_contenido(tx, &actual, actualizacion).await?
     {
-        return Ok(resultado);
+        tracing::warn!(
+            operacion = "registrar_resultado_tx",
+            empresa_id = %empresa_id,
+            factura_id = %factura_id,
+            estado_actual = actual.estado.as_str(),
+            estado_solicitado = actualizacion.estado.as_str(),
+            "resultado no admitido para el estado o el intento actual"
+        );
+        return Ok(ResultadoActualizacion::EstadoNoAdmitido);
     }
-    aplicar_resultado_emision(tx, empresa_id, factura_id, actualizacion).await
+    let actualizacion = resolver_estado_previo(tx, &actual, actualizacion).await?;
+    aplicar_resultado_emision(tx, empresa_id, factura_id, &actualizacion).await
 }
 
-fn validar_registro_resultado(
-    empresa_id: Uuid,
-    factura_id: Uuid,
+fn resultado_admisible(actual: &FacturaRegistro, actualizacion: &ActualizacionEmision) -> bool {
+    let definitivo = matches!(
+        actualizacion.estado,
+        EstadoFactura::Authorized | EstadoFactura::Rejected
+    );
+    let estado_abierto =
+        actual.estado.admite_conciliacion() || (actual.esta_liberada() && definitivo);
+    estado_abierto && estado_resultado_admite(actualizacion.estado, actualizacion.modo)
+}
+
+async fn intento_vigente_o_mismo_contenido(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     actual: &FacturaRegistro,
     actualizacion: &ActualizacionEmision,
-) -> Option<ResultadoActualizacion> {
-    if !matches!(
-        actual.estado,
-        EstadoFactura::Submitting | EstadoFactura::Unknown
-    ) {
-        return Some(ResultadoActualizacion::EstadoNoAdmitido);
+) -> Result<bool, InfraError> {
+    let Some(clave) = actualizacion.clave_intento.as_deref() else {
+        return Ok(true);
+    };
+    if actual.clave_idempotencia.as_deref() == Some(clave) {
+        return Ok(true);
     }
-    if estado_resultado_admite(actualizacion.estado) {
-        return None;
+    if actualizacion.estado != EstadoFactura::Authorized {
+        return Ok(false);
     }
-    tracing::warn!(
-        operacion = "registrar_resultado_tx",
-        empresa_id = %empresa_id,
-        factura_id = %factura_id,
-        estado_solicitado = actualizacion.estado.as_str(),
-        "estado de resultado no admitido"
-    );
-    Some(ResultadoActualizacion::EstadoNoAdmitido)
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM facturas f
+            JOIN facturas_intentos i ON i.empresa_id = f.empresa_id AND i.factura_id = f.id
+            WHERE f.id = $1 AND f.empresa_id = $2 AND i.clave_idempotencia = $3
+              AND i.payload = f.payload AND i.total = f.total AND i.impuesto = f.impuesto)",
+    )
+    .bind(actual.id)
+    .bind(actual.empresa_id)
+    .bind(clave)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(log_db(
+        "comparar_contenido_de_intento",
+        actual.empresa_id,
+        Some(actual.id),
+    ))
+}
+
+async fn resolver_estado_previo(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actual: &FacturaRegistro,
+    actualizacion: &ActualizacionEmision,
+) -> Result<ActualizacionEmision, InfraError> {
+    let mut resuelta = actualizacion.clone();
+    if resuelta.modo != ModoResultado::RestaurarEstadoPrevio {
+        return Ok(resuelta);
+    }
+    let previo: Option<String> = sqlx::query_scalar(
+        "SELECT estado_previo FROM facturas_intentos
+         WHERE empresa_id = $1 AND factura_id = $2 AND clave_idempotencia = $3",
+    )
+    .bind(actual.empresa_id)
+    .bind(actual.id)
+    .bind(actual.clave_idempotencia.as_deref())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(log_db(
+        "leer_estado_previo",
+        actual.empresa_id,
+        Some(actual.id),
+    ))?;
+    resuelta.estado = match previo {
+        Some(estado) => estado.parse()?,
+        None => EstadoFactura::Draft,
+    };
+    Ok(resuelta)
 }
 
 async fn aplicar_resultado_emision(
@@ -808,6 +1209,10 @@ async fn ejecutar_sql_actualizacion_resultado(
         .bind(actualizacion.mensaje_proveedor.as_deref())
         .bind(actualizacion.tiene_pdf)
         .bind(actualizacion.tiene_xml)
+        .bind(actualizacion.modo == ModoResultado::Liberar)
+        .bind(actualizacion.codigo)
+        .bind(errores_a_json(&actualizacion.errores_validacion))
+        .bind(actualizacion.modo == ModoResultado::RestaurarEstadoPrevio)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|err| {
@@ -833,12 +1238,19 @@ fn registrar_log_numero_duplicado(empresa_id: Uuid, factura_id: Uuid, err: &sqlx
     }
 }
 
+fn errores_a_json(errores: &[String]) -> Option<Value> {
+    (!errores.is_empty()).then(|| Value::from(errores.to_vec()))
+}
+
 fn sql_actualizar_resultado_emision() -> String {
     format!(
         "UPDATE facturas f SET estado = $3, numero = COALESCE($4, f.numero), cufe = COALESCE($5, f.cufe),
-         referencia_proveedor = COALESCE($6, f.referencia_proveedor), mensaje_proveedor = COALESCE($7, f.mensaje_proveedor),
-         tiene_pdf = COALESCE($8, f.tiene_pdf), tiene_xml = COALESCE($9, f.tiene_xml)
-         WHERE f.id = $1 AND f.empresa_id = $2 AND f.estado IN ('submitting', 'unknown') RETURNING {COLS_FACTURA}"
+         referencia_proveedor = CASE WHEN $10 THEN NULL ELSE COALESCE($6, f.referencia_proveedor) END,
+         mensaje_proveedor = $7, tiene_pdf = COALESCE($8, f.tiene_pdf), tiene_xml = COALESCE($9, f.tiene_xml),
+         codigo_resultado = $11,
+         detalle_validacion = CASE WHEN $13 THEN f.detalle_validacion ELSE $12 END,
+         contenido_bloqueado = f.contenido_bloqueado AND $3 NOT IN ('validation_error', 'rejected', 'authorized')
+         WHERE f.id = $1 AND f.empresa_id = $2 AND f.estado <> 'authorized' RETURNING {COLS_FACTURA}"
     )
 }
 
@@ -869,6 +1281,7 @@ fn log_edicion(
         ResultadoEdicion::Actualizada(_) => "borrador reemplazado",
         ResultadoEdicion::NoEncontrada => "factura no encontrada al reemplazar",
         ResultadoEdicion::NoEditable => "factura no editable",
+        ResultadoEdicion::ContenidoBloqueado => "contenido bloqueado por liberacion",
     };
     log_factura_op(
         operacion,

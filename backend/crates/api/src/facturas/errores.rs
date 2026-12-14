@@ -10,7 +10,6 @@ pub enum ErrorApi {
     Prohibido,
     ConflictoEditable,
     Validacion(Vec<ErrorCampo>),
-    Detalle(StatusCode, &'static str),
     ConCodigo(StatusCode, &'static str, &'static str),
     Interno,
     Proveedor,
@@ -23,35 +22,44 @@ impl ErrorApi {
 
     fn estado_y_detalle(self) -> (StatusCode, Value) {
         match self {
-            Self::NoEncontrado => detalle_fijo(StatusCode::NOT_FOUND, "No encontrado."),
-            Self::Prohibido => {
-                detalle_fijo(StatusCode::FORBIDDEN, "Tu rol no permite esta acción.")
+            Self::NoEncontrado => {
+                detalle_fijo(StatusCode::NOT_FOUND, "not_found", "No encontrado.")
             }
-            Self::ConflictoEditable => {
-                detalle_fijo(StatusCode::CONFLICT, "La factura ya no es editable.")
-            }
+            Self::Prohibido => detalle_fijo(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "Tu rol no permite esta acción.",
+            ),
+            Self::ConflictoEditable => detalle_fijo(
+                StatusCode::CONFLICT,
+                "invoice_not_editable",
+                "La factura ya no es editable.",
+            ),
             Self::Validacion(errores) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                json!({ "detail": errores }),
+                json!({ "code": "validation_failed", "detail": errores }),
             ),
-            Self::Detalle(status, texto) => (status, json!({ "detail": texto })),
-            Self::ConCodigo(status, codigo, texto) => {
-                (status, json!({ "code": codigo, "detail": texto }))
-            }
+            Self::ConCodigo(status, codigo, texto) => detalle_fijo(status, codigo, texto),
             Self::Interno => detalle_fijo(
                 StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
                 "Error interno del servidor.",
             ),
             Self::Proveedor => detalle_fijo(
                 StatusCode::BAD_GATEWAY,
+                "provider_unavailable",
                 "El proveedor de facturación no está disponible.",
             ),
         }
     }
 }
 
-fn detalle_fijo(status: StatusCode, texto: &'static str) -> (StatusCode, Value) {
-    (status, json!({ "detail": texto }))
+fn detalle_fijo(
+    status: StatusCode,
+    codigo: &'static str,
+    texto: &'static str,
+) -> (StatusCode, Value) {
+    (status, json!({ "code": codigo, "detail": texto }))
 }
 
 impl IntoResponse for ErrorApi {

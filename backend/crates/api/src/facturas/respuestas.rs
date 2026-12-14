@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use coral_domain::facturas::{totales_a_front, Borrador, TotalesFront};
+use coral_domain::facturas::{totales_a_front, Borrador, EstadoFactura, TotalesFront};
 use coral_infra::facturas::FacturaRegistro;
 use serde::Serialize;
 use uuid::Uuid;
@@ -22,6 +22,11 @@ pub struct FacturaRespuesta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_message: Option<String>,
     pub documents: DocumentosFactura,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_code: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub validation_errors: Vec<String>,
+    pub content_locked: bool,
 }
 
 #[derive(Serialize)]
@@ -42,7 +47,17 @@ pub fn factura_a_respuesta(registro: &FacturaRegistro) -> FacturaRespuesta {
             pdf: registro.tiene_pdf,
             xml: registro.tiene_xml,
         },
+        result_code: registro.codigo_resultado.clone(),
+        validation_errors: errores_visibles(registro),
+        content_locked: registro.contenido_bloqueado,
     }
+}
+
+fn errores_visibles(registro: &FacturaRegistro) -> Vec<String> {
+    if registro.estado != EstadoFactura::ValidationError {
+        return Vec::new();
+    }
+    registro.errores_validacion.clone()
 }
 
 fn formatear_rfc3339(valor: DateTime<Utc>) -> String {

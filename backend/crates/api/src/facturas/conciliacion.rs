@@ -1,13 +1,19 @@
+use std::sync::Arc;
+
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use coral_infra::facturacion::{EstadoRemoto, ProveedorFacturacion};
-use coral_infra::facturas::{FacturaRegistro, ResultadoActualizacion};
-use std::sync::Arc;
+use coral_domain::facturas::EstadoFactura;
+use coral_domain::Ambiente;
+use coral_infra::facturacion::{ErrorProveedor, EstadoRemoto, ProveedorFacturacion};
+use coral_infra::facturas::{
+    ActualizacionEmision, FacturaRegistro, IntentoVigente, ModoResultado, ResultadoActualizacion,
+};
 use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::titular::verificar_titular;
 
 use super::acceso::{contexto_factura, membresia_escritura, parsear_uuid_segmento};
 use super::errores::ErrorApi;
@@ -18,8 +24,18 @@ use super::resultado_emision::{mapear_autorizacion_conciliacion, mapear_rechazo_
 use super::solicitud::responder_resultado_ctx;
 
 const DETALLE_ESTADO_CONCILIACION: &str = "La factura no se puede conciliar en su estado actual.";
-const DETALLE_ESTADO_CAMBIADO: &str =
+pub const DETALLE_ESTADO_CAMBIADO: &str =
     "La factura cambió de estado; concilie antes de volver a intentar.";
+const MENSAJE_SIN_CONFIRMAR: &str =
+    "Matías todavía no confirma el envío. Vuelve a conciliar en unos minutos.";
+const MENSAJE_EN_PROCESO: &str =
+    "Matías aún no tiene un resultado definitivo de la DIAN. Vuelve a conciliar más tarde.";
+const MENSAJE_SIN_CONSULTA: &str =
+    "No fue posible consultar a Matías. La factura sigue sin confirmar; vuelve a conciliar.";
+const MENSAJE_NO_REGISTRADA: &str =
+    "Matías confirmó que no registró la factura. Puedes corregirla y enviarla de nuevo.";
+const MENSAJE_NO_REGISTRADA_BLOQUEADA: &str =
+    "Matías no tiene registro de la factura. Reenvíala sin cambios.";
 
 pub async fn conciliar_factura(
     State(estado): State<AppState>,
@@ -53,201 +69,301 @@ async fn conciliar_factura_interno(
     company_id: &str,
     invoice_id: &str,
 ) -> Result<(StatusCode, Response), ErrorApi> {
-    let (empresa_id, factura_id) = parsear_par(company_id, invoice_id)?;
-    ejecutar_conciliacion(estado, empresa_id, usuario_id, factura_id).await
-}
-
-fn parsear_par(company_id: &str, invoice_id: &str) -> Result<(Uuid, Uuid), ErrorApi> {
-    Ok((
-        parsear_uuid_segmento(company_id)?,
-        parsear_uuid_segmento(invoice_id)?,
-    ))
-}
-
-async fn ejecutar_conciliacion(
-    estado: AppState,
-    empresa_id: Uuid,
-    usuario_id: Uuid,
-    factura_id: Uuid,
-) -> Result<(StatusCode, Response), ErrorApi> {
+    let empresa_id = parsear_uuid_segmento(company_id)?;
+    let factura_id = parsear_uuid_segmento(invoice_id)?;
     membresia_escritura(&estado, usuario_id, empresa_id).await?;
-    let factura = obtener_factura(&estado, empresa_id, usuario_id, factura_id).await?;
-    if !factura.estado.admite_conciliacion() {
-        return Err(ErrorApi::Detalle(
-            StatusCode::CONFLICT,
-            DETALLE_ESTADO_CONCILIACION,
-        ));
+    let caso = CasoPendiente::cargar(estado, empresa_id, usuario_id, factura_id).await?;
+    conciliar(caso).await
+}
+
+pub struct CasoPendiente {
+    pub estado: AppState,
+    pub empresa_id: Uuid,
+    pub usuario_id: Uuid,
+    pub factura: FacturaRegistro,
+    pub intento: IntentoVigente,
+}
+
+impl CasoPendiente {
+    pub async fn cargar(
+        estado: AppState,
+        empresa_id: Uuid,
+        usuario_id: Uuid,
+        factura_id: Uuid,
+    ) -> Result<Self, ErrorApi> {
+        let factura = estado
+            .facturas
+            .obtener(empresa_id, usuario_id, factura_id)
+            .await
+            .map_err(|_| ErrorApi::Interno)?
+            .ok_or_else(ErrorApi::no_encontrado)?;
+        if !factura.admite_conciliacion() {
+            return Err(ErrorApi::ConCodigo(
+                StatusCode::CONFLICT,
+                "invalid_state",
+                DETALLE_ESTADO_CONCILIACION,
+            ));
+        }
+        let intento = estado
+            .facturas
+            .intento_vigente(empresa_id, usuario_id, factura_id)
+            .await
+            .map_err(|_| ErrorApi::Interno)?
+            .ok_or_else(ErrorApi::no_encontrado)?;
+        Ok(Self {
+            estado,
+            empresa_id,
+            usuario_id,
+            factura,
+            intento,
+        })
     }
-    let proveedor = obtener_proveedor(&estado, empresa_id, usuario_id).await?;
-    let referencia = referencia_desde_factura(&factura);
-    let remoto = proveedor
-        .consultar_estado(&referencia)
-        .await
-        .map_err(error_proveedor_consulta)?;
-    aplicar_estado_remoto(estado, empresa_id, usuario_id, &factura, remoto).await
-}
 
-async fn obtener_factura(
-    estado: &AppState,
-    empresa_id: Uuid,
-    usuario_id: Uuid,
-    factura_id: Uuid,
-) -> Result<FacturaRegistro, ErrorApi> {
-    match estado
-        .facturas
-        .obtener(empresa_id, usuario_id, factura_id)
+    pub fn espera_cumplida(&self) -> bool {
+        self.intento.antiguedad >= self.estado.espera_liberacion
+    }
+
+    pub async fn consultar_proveedor(
+        &self,
+    ) -> Result<(Arc<dyn ProveedorFacturacion>, EstadoRemoto), ErrorProveedor> {
+        let proveedor = self
+            .estado
+            .fabrica_proveedor
+            .para_empresa(self.empresa_id, self.usuario_id)
+            .await?;
+        let remoto = proveedor
+            .consultar_estado(&referencia_desde_factura(&self.factura))
+            .await?;
+        Ok((proveedor, remoto))
+    }
+
+    pub async fn aplicar(
+        &self,
+        mut actualizacion: ActualizacionEmision,
+    ) -> Result<(StatusCode, Response), ErrorApi> {
+        actualizacion.clave_intento = self.factura.clave_idempotencia.clone();
+        let resultado = self
+            .estado
+            .facturas
+            .registrar_resultado_emision(
+                self.empresa_id,
+                self.usuario_id,
+                self.factura.id,
+                &actualizacion,
+            )
+            .await
+            .map_err(|_| ErrorApi::Interno)?;
+        self.responder(resultado, &actualizacion).await
+    }
+
+    pub async fn responder(
+        &self,
+        resultado: ResultadoActualizacion,
+        actualizacion: &ActualizacionEmision,
+    ) -> Result<(StatusCode, Response), ErrorApi> {
+        match resultado {
+            ResultadoActualizacion::Actualizada(registro) => {
+                Ok((StatusCode::OK, respuesta_factura(StatusCode::OK, &registro)))
+            }
+            ResultadoActualizacion::NoEncontrada => Err(ErrorApi::no_encontrado()),
+            ResultadoActualizacion::EstadoNoAdmitido => {
+                registrar_evento_pendiente(
+                    &self.estado,
+                    self.empresa_id,
+                    self.usuario_id,
+                    self.factura.id,
+                    actualizacion,
+                )
+                .await?;
+                Err(ErrorApi::ConCodigo(
+                    StatusCode::CONFLICT,
+                    "invoice_state_changed",
+                    DETALLE_ESTADO_CAMBIADO,
+                ))
+            }
+        }
+    }
+
+    async fn anotar(&self, evento: &str, detalle: &str) -> Result<(), ErrorApi> {
+        self.estado
+            .facturas
+            .registrar_evento(
+                self.empresa_id,
+                self.usuario_id,
+                self.factura.id,
+                evento,
+                detalle,
+            )
+            .await
+            .map_err(|_| ErrorApi::Interno)
+    }
+
+    async fn sin_cambios(
+        &self,
+        evento: &str,
+        detalle: &str,
+    ) -> Result<(StatusCode, Response), ErrorApi> {
+        self.anotar(evento, detalle).await?;
+        Ok((
+            StatusCode::OK,
+            respuesta_factura(StatusCode::OK, &self.factura),
+        ))
+    }
+
+    fn debe_quedar_por_confirmar(&self) -> bool {
+        match self.factura.estado {
+            EstadoFactura::Unknown => true,
+            EstadoFactura::Submitting => self.espera_cumplida(),
+            _ => false,
+        }
+    }
+
+    async fn dejar_por_confirmar(
+        &self,
+        evento: &str,
+        codigo: &'static str,
+        mensaje: &str,
+    ) -> Result<(StatusCode, Response), ErrorApi> {
+        if !self.debe_quedar_por_confirmar() {
+            return self.sin_cambios(evento, codigo).await;
+        }
+        self.aplicar(ActualizacionEmision {
+            mensaje_proveedor: Some(mensaje.to_owned()),
+            codigo: Some(codigo),
+            ..ActualizacionEmision::nueva(EstadoFactura::Unknown, evento, codigo)
+        })
         .await
-    {
-        Ok(Some(f)) => Ok(f),
-        Ok(None) => Err(ErrorApi::no_encontrado()),
-        Err(_) => Err(ErrorApi::Interno),
     }
 }
 
-async fn obtener_proveedor(
-    estado: &AppState,
-    empresa_id: Uuid,
-    usuario_id: Uuid,
-) -> Result<Arc<dyn ProveedorFacturacion>, ErrorApi> {
-    estado
-        .fabrica_proveedor
-        .para_empresa(empresa_id, usuario_id)
-        .await
-        .map_err(error_proveedor_consulta)
-}
-
-async fn aplicar_estado_remoto(
-    estado: AppState,
-    empresa_id: Uuid,
-    usuario_id: Uuid,
-    factura: &FacturaRegistro,
-    remoto: EstadoRemoto,
-) -> Result<(StatusCode, Response), ErrorApi> {
+async fn conciliar(caso: CasoPendiente) -> Result<(StatusCode, Response), ErrorApi> {
+    tracing::info!(
+        operacion = "conciliar_factura",
+        empresa_id = %caso.empresa_id,
+        factura_id = %caso.factura.id,
+        estado = caso.factura.estado.as_str(),
+        antiguedad_segundos = caso.intento.antiguedad.as_secs(),
+        "consultando al proveedor"
+    );
+    let (proveedor, remoto) = match caso.consultar_proveedor().await {
+        Ok(consulta) => consulta,
+        Err(error) => return Err(sin_determinar(&caso, error).await?),
+    };
     match remoto {
-        EstadoRemoto::NoEncontrada => {
-            conciliar_evento(estado, empresa_id, usuario_id, factura, SIN_REGISTRO).await
+        EstadoRemoto::Autorizada(datos) => {
+            let actualizacion = mapear_autorizacion_conciliacion(
+                caso.empresa_id,
+                caso.factura.id,
+                &datos,
+                &caso.factura.totales,
+            );
+            caso.aplicar(actualizacion).await
+        }
+        EstadoRemoto::Rechazada {
+            mensaje,
+            referencia_proveedor,
+        } => {
+            if caso.intento.es_reenvio && !caso.espera_cumplida() {
+                return esperar_confirmacion(&caso).await;
+            }
+            caso.aplicar(mapear_rechazo_conciliacion(&mensaje, referencia_proveedor))
+                .await
         }
         EstadoRemoto::EnProceso => {
-            advertir_conciliacion_en_proceso(factura);
-            conciliar_evento(estado, empresa_id, usuario_id, factura, EN_PROCESO).await
+            caso.dejar_por_confirmar(
+                "conciliacion_en_proceso",
+                "provider_processing",
+                MENSAJE_EN_PROCESO,
+            )
+            .await
         }
-        EstadoRemoto::Autorizada(datos) => {
-            conciliar_autorizada(estado, empresa_id, usuario_id, factura, datos).await
-        }
-        EstadoRemoto::Rechazada { mensaje } => {
-            conciliar_rechazada(estado, empresa_id, usuario_id, factura.id, mensaje).await
-        }
+        EstadoRemoto::NoEncontrada => sin_registro(&caso, proveedor).await,
     }
 }
 
-fn advertir_conciliacion_en_proceso(factura: &FacturaRegistro) {
-    if factura.estado != coral_domain::facturas::EstadoFactura::Submitting {
-        return;
+async fn esperar_confirmacion(caso: &CasoPendiente) -> Result<(StatusCode, Response), ErrorApi> {
+    if caso.factura.estado != EstadoFactura::Unknown {
+        return caso
+            .sin_cambios("conciliacion_sin_registro", "awaiting_confirmation")
+            .await;
     }
-    tracing::warn!(
-        operacion = "conciliar_factura",
-        empresa_id = %factura.empresa_id,
-        factura_id = %factura.id,
-        estado = factura.estado.as_str(),
-        "conciliacion con emision aun en submitting"
-    );
-}
-
-struct EventoConciliacion {
-    evento: &'static str,
-    detalle: &'static str,
-}
-
-const SIN_REGISTRO: EventoConciliacion = EventoConciliacion {
-    evento: "conciliacion_sin_registro",
-    detalle: "sin registro remoto",
-};
-
-const EN_PROCESO: EventoConciliacion = EventoConciliacion {
-    evento: "conciliacion_en_proceso",
-    detalle: "emision en proceso",
-};
-
-async fn conciliar_evento(
-    estado: AppState,
-    empresa_id: Uuid,
-    usuario_id: Uuid,
-    factura: &FacturaRegistro,
-    meta: EventoConciliacion,
-) -> Result<(StatusCode, Response), ErrorApi> {
-    evento_y_respuesta(
-        &estado,
-        empresa_id,
-        usuario_id,
-        factura,
-        meta.evento,
-        meta.detalle,
-    )
+    caso.aplicar(ActualizacionEmision {
+        mensaje_proveedor: Some(MENSAJE_SIN_CONFIRMAR.to_owned()),
+        codigo: Some("awaiting_confirmation"),
+        ..ActualizacionEmision::nueva(
+            EstadoFactura::Unknown,
+            "conciliacion_sin_registro",
+            "awaiting_confirmation",
+        )
+    })
     .await
 }
 
-async fn conciliar_autorizada(
-    estado: AppState,
-    empresa_id: Uuid,
-    usuario_id: Uuid,
-    factura: &FacturaRegistro,
-    datos: coral_infra::facturacion::DatosAutorizacion,
+async fn sin_registro(
+    caso: &CasoPendiente,
+    proveedor: Arc<dyn ProveedorFacturacion>,
 ) -> Result<(StatusCode, Response), ErrorApi> {
-    let act = mapear_autorizacion_conciliacion(empresa_id, factura.id, &datos, &factura.totales);
-    registrar_y_responder(estado, empresa_id, usuario_id, factura.id, act).await
-}
-
-async fn conciliar_rechazada(
-    estado: AppState,
-    empresa_id: Uuid,
-    usuario_id: Uuid,
-    factura_id: Uuid,
-    mensaje: String,
-) -> Result<(StatusCode, Response), ErrorApi> {
-    let act = mapear_rechazo_conciliacion(mensaje);
-    registrar_y_responder(estado, empresa_id, usuario_id, factura_id, act).await
-}
-
-async fn evento_y_respuesta(
-    estado: &AppState,
-    empresa_id: Uuid,
-    usuario_id: Uuid,
-    factura: &FacturaRegistro,
-    evento: &str,
-    detalle: &str,
-) -> Result<(StatusCode, Response), ErrorApi> {
-    estado
-        .facturas
-        .registrar_evento(empresa_id, usuario_id, factura.id, evento, detalle)
-        .await
-        .map_err(|_| ErrorApi::Interno)?;
-    Ok((StatusCode::OK, respuesta_factura(StatusCode::OK, factura)))
-}
-
-async fn registrar_y_responder(
-    estado: AppState,
-    empresa_id: Uuid,
-    usuario_id: Uuid,
-    factura_id: Uuid,
-    actualizacion: coral_infra::facturas::ActualizacionEmision,
-) -> Result<(StatusCode, Response), ErrorApi> {
-    match estado
-        .facturas
-        .registrar_resultado_emision(empresa_id, usuario_id, factura_id, &actualizacion)
-        .await
-    {
-        Ok(ResultadoActualizacion::Actualizada(registro)) => {
-            Ok((StatusCode::OK, respuesta_factura(StatusCode::OK, &registro)))
-        }
-        Ok(ResultadoActualizacion::NoEncontrada) => Err(ErrorApi::no_encontrado()),
-        Ok(ResultadoActualizacion::EstadoNoAdmitido) => {
-            registrar_evento_pendiente(&estado, empresa_id, usuario_id, factura_id, &actualizacion)
-                .await?;
-            Err(ErrorApi::Detalle(
-                StatusCode::CONFLICT,
-                DETALLE_ESTADO_CAMBIADO,
-            ))
-        }
-        Err(_) => Err(ErrorApi::Interno),
+    if caso.factura.esta_liberada() {
+        return caso
+            .sin_cambios("conciliacion_sin_registro", "sin registro remoto")
+            .await;
     }
+    if !caso.espera_cumplida() {
+        return esperar_confirmacion(caso).await;
+    }
+    if !emisor_confiable(caso, &proveedor).await? {
+        return Err(sin_determinar(caso, ErrorProveedor::NoDisponible).await?);
+    }
+    let mensaje = if caso.factura.contenido_bloqueado {
+        MENSAJE_NO_REGISTRADA_BLOQUEADA
+    } else {
+        MENSAJE_NO_REGISTRADA
+    };
+    caso.aplicar(ActualizacionEmision {
+        mensaje_proveedor: Some(mensaje.to_owned()),
+        codigo: Some("not_registered"),
+        modo: ModoResultado::Liberar,
+        ..ActualizacionEmision::nueva(
+            EstadoFactura::Draft,
+            "conciliacion_no_registrada",
+            "el proveedor confirma que no registro el documento; vuelve a borrador",
+        )
+    })
+    .await
+}
+
+async fn emisor_confiable(
+    caso: &CasoPendiente,
+    proveedor: &Arc<dyn ProveedorFacturacion>,
+) -> Result<bool, ErrorApi> {
+    let config = caso
+        .estado
+        .configuracion_emision
+        .cargar(caso.empresa_id, caso.usuario_id)
+        .await
+        .map_err(|_| ErrorApi::Interno)?
+        .ok_or_else(ErrorApi::no_encontrado)?;
+    if config.ambiente != Ambiente::Produccion {
+        return Ok(true);
+    }
+    Ok(verificar_titular(proveedor, config.empresa_id, &config.nit)
+        .await
+        .is_ok())
+}
+
+async fn sin_determinar(caso: &CasoPendiente, error: ErrorProveedor) -> Result<ErrorApi, ErrorApi> {
+    tracing::warn!(
+        operacion = "conciliar_factura",
+        empresa_id = %caso.empresa_id,
+        factura_id = %caso.factura.id,
+        error = %error,
+        "no fue posible determinar el estado en el proveedor"
+    );
+    caso.dejar_por_confirmar(
+        "conciliacion_sin_respuesta",
+        "provider_unavailable",
+        MENSAJE_SIN_CONSULTA,
+    )
+    .await?;
+    Ok(error_proveedor_consulta(error))
 }

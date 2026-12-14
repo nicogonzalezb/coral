@@ -1,8 +1,15 @@
 use coral_domain::facturas::Totales;
 use coral_domain::facturas::{totales_a_front, EstadoFactura};
-use coral_infra::facturacion::{DatosAutorizacion, ResultadoEmision};
-use coral_infra::facturas::ActualizacionEmision;
+use coral_infra::facturacion::{DatosAutorizacion, MotivoNoEnvio, ResultadoEmision};
+use coral_infra::facturas::{ActualizacionEmision, ModoResultado};
 use uuid::Uuid;
+
+const MENSAJE_INCIERTO: &str =
+    "Resultado de emisión incierto; use Conciliar para consultar el estado.";
+const MENSAJE_AUTORIZACION_INCOMPLETA: &str =
+    "El proveedor autorizó sin número o CUFE; use Conciliar más tarde.";
+const MENSAJE_VALIDACION: &str =
+    "Matías no aceptó los datos de la factura. Corrígelos y vuelve a enviarla.";
 
 pub fn mapear_resultado_emision(
     empresa_id: Uuid,
@@ -12,8 +19,17 @@ pub fn mapear_resultado_emision(
 ) -> ActualizacionEmision {
     match resultado {
         ResultadoEmision::Autorizada(datos) => autorizada(empresa_id, factura_id, datos, totales),
-        ResultadoEmision::Rechazada(mensaje) => rechazada(mensaje.clone()),
-        ResultadoEmision::Desconocida { motivo } => desconocida(motivo),
+        ResultadoEmision::Rechazada {
+            mensaje,
+            referencia_proveedor,
+        } => rechazada(mensaje, referencia_proveedor.clone()),
+        ResultadoEmision::ErrorValidacion { errores } => error_de_validacion(errores),
+        ResultadoEmision::NoEnviada(motivo) => no_enviada(*motivo),
+        ResultadoEmision::Desconocida {
+            codigo,
+            motivo,
+            referencia_proveedor,
+        } => desconocida(codigo, motivo, referencia_proveedor.clone()),
     }
 }
 
@@ -26,17 +42,15 @@ fn autorizada(
     if !identidad_autorizacion_completa(datos) {
         return autorizacion_incompleta(empresa_id, factura_id, datos);
     }
-    let (mensaje, detalle_evento) = nota_iva_si_aplica(empresa_id, factura_id, datos, totales);
+    let (mensaje, detalle) = nota_iva_si_aplica(empresa_id, factura_id, datos, totales);
     ActualizacionEmision {
-        estado: EstadoFactura::Authorized,
         numero: datos.numero.clone(),
         cufe: datos.cufe.clone(),
         referencia_proveedor: datos.referencia_proveedor.clone(),
         mensaje_proveedor: mensaje,
         tiene_pdf: Some(datos.tiene_pdf),
         tiene_xml: Some(datos.tiene_xml),
-        evento: "emision_autorizada".to_owned(),
-        detalle: detalle_evento,
+        ..ActualizacionEmision::nueva(EstadoFactura::Authorized, "emision_autorizada", &detalle)
     }
 }
 
@@ -61,17 +75,14 @@ fn autorizacion_incompleta(
         "proveedor autorizo sin numero o cufe"
     );
     ActualizacionEmision {
-        estado: EstadoFactura::Unknown,
-        numero: None,
-        cufe: None,
         referencia_proveedor: datos.referencia_proveedor.clone(),
-        mensaje_proveedor: Some(
-            "El proveedor autorizó sin número o CUFE; use Conciliar más tarde.".to_owned(),
-        ),
-        tiene_pdf: None,
-        tiene_xml: None,
-        evento: "autorizacion_incompleta".to_owned(),
-        detalle: "autorizacion incompleta sin numero o cufe".to_owned(),
+        mensaje_proveedor: Some(MENSAJE_AUTORIZACION_INCOMPLETA.to_owned()),
+        codigo: Some("incomplete_authorization"),
+        ..ActualizacionEmision::nueva(
+            EstadoFactura::Unknown,
+            "autorizacion_incompleta",
+            "autorizacion incompleta sin numero o cufe",
+        )
     }
 }
 
@@ -96,33 +107,59 @@ fn nota_iva_si_aplica(
     (Some(nota.clone()), nota)
 }
 
-fn rechazada(mensaje: String) -> ActualizacionEmision {
+fn rechazada(mensaje: &str, referencia_proveedor: Option<String>) -> ActualizacionEmision {
     ActualizacionEmision {
-        estado: EstadoFactura::Rejected,
-        numero: None,
-        cufe: None,
-        referencia_proveedor: None,
-        mensaje_proveedor: Some(mensaje),
-        tiene_pdf: None,
-        tiene_xml: None,
-        evento: "emision_rechazada".to_owned(),
-        detalle: "emision rechazada".to_owned(),
+        referencia_proveedor,
+        mensaje_proveedor: Some(mensaje.to_owned()),
+        codigo: Some("dian_rejected"),
+        ..ActualizacionEmision::nueva(
+            EstadoFactura::Rejected,
+            "emision_rechazada",
+            &format!("emision rechazada: {mensaje}"),
+        )
     }
 }
 
-fn desconocida(motivo: &'static str) -> ActualizacionEmision {
+fn error_de_validacion(errores: &[String]) -> ActualizacionEmision {
     ActualizacionEmision {
-        estado: EstadoFactura::Unknown,
-        numero: None,
-        cufe: None,
-        referencia_proveedor: None,
-        mensaje_proveedor: Some(
-            "Resultado de emisión incierto; use Conciliar para consultar el estado.".to_owned(),
-        ),
-        tiene_pdf: None,
-        tiene_xml: None,
-        evento: "emision_desconocida".to_owned(),
-        detalle: motivo.to_owned(),
+        mensaje_proveedor: Some(MENSAJE_VALIDACION.to_owned()),
+        codigo: Some("provider_validation_failed"),
+        errores_validacion: errores.to_vec(),
+        ..ActualizacionEmision::nueva(
+            EstadoFactura::ValidationError,
+            "emision_error_validacion",
+            &format!("error de validacion: {}", errores.join("; ")),
+        )
+    }
+}
+
+fn no_enviada(motivo: MotivoNoEnvio) -> ActualizacionEmision {
+    ActualizacionEmision {
+        mensaje_proveedor: Some(motivo.mensaje().to_owned()),
+        codigo: Some(motivo.codigo()),
+        modo: ModoResultado::RestaurarEstadoPrevio,
+        ..ActualizacionEmision::nueva(
+            EstadoFactura::Draft,
+            "emision_no_enviada",
+            &format!("documento no enviado: {}", motivo.codigo()),
+        )
+    }
+}
+
+fn desconocida(
+    codigo: &'static str,
+    motivo: &str,
+    referencia_proveedor: Option<String>,
+) -> ActualizacionEmision {
+    ActualizacionEmision {
+        referencia_proveedor,
+        mensaje_proveedor: Some(MENSAJE_INCIERTO.to_owned()),
+        codigo: Some(codigo),
+        ..ActualizacionEmision::nueva(
+            EstadoFactura::Unknown,
+            "emision_desconocida",
+            &format!("{codigo}: {motivo}"),
+        )
     }
 }
 
@@ -143,9 +180,12 @@ pub fn mapear_autorizacion_conciliacion(
     act
 }
 
-pub fn mapear_rechazo_conciliacion(mensaje: String) -> ActualizacionEmision {
-    let mut act = rechazada(mensaje);
+pub fn mapear_rechazo_conciliacion(
+    mensaje: &str,
+    referencia_proveedor: Option<String>,
+) -> ActualizacionEmision {
+    let mut act = rechazada(mensaje, referencia_proveedor);
     act.evento = "conciliacion_rechazada".to_owned();
-    act.detalle = "conciliacion rechazada".to_owned();
+    act.detalle = format!("conciliacion rechazada: {mensaje}");
     act
 }

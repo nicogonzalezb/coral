@@ -59,7 +59,7 @@ impl From<&ErrorApi> for StatusCode {
             ErrorApi::Prohibido => StatusCode::FORBIDDEN,
             ErrorApi::ConflictoEditable => StatusCode::CONFLICT,
             ErrorApi::Validacion(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            ErrorApi::Detalle(status, _) | ErrorApi::ConCodigo(status, _, _) => *status,
+            ErrorApi::ConCodigo(status, _, _) => *status,
             ErrorApi::Interno => StatusCode::INTERNAL_SERVER_ERROR,
             ErrorApi::Proveedor => StatusCode::BAD_GATEWAY,
         }

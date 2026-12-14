@@ -2,7 +2,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use coral_api::administracion::Administracion;
-use coral_api::app::{construir_router, AppState};
+use coral_api::app::{construir_router, AppState, ESPERA_LIBERACION};
 use coral_api::auth::{ProveedorJwksHttp, VerificadorJwt};
 use coral_api::config::Configuracion;
 use coral_infra::administracion::RepositorioAdministracion;
@@ -71,6 +71,7 @@ async fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
         fabrica_proveedor,
         configuracion_emision,
         administracion: Some(administracion),
+        espera_liberacion: ESPERA_LIBERACION,
     };
     let router = construir_router(estado, config.cors_origins.clone());
     let listener = TcpListener::bind(config.bind_addr).await?;

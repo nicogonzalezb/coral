@@ -1,4 +1,5 @@
 mod auditoria;
+pub(crate) use auditoria::registrar_liberacion_en_auditoria;
 mod emisiones;
 mod empresas;
 mod plataforma;

@@ -569,3 +569,170 @@ async fn rls_facturas_maquina_estados_insert_y_transiciones() {
     )
     .await;
 }
+
+async fn ejecutar_como(app_pool: &PgPool, empresa_id: Uuid, factura_id: Uuid, sql: &str) {
+    let mut tx = iniciar_tx_tenant(app_pool, ContextoTenant::solo_empresa(empresa_id))
+        .await
+        .expect("tx ejecutar");
+    sqlx::query(sql)
+        .bind(factura_id)
+        .execute(&mut *tx)
+        .await
+        .expect("sentencia permitida");
+    tx.commit().await.expect("commit ejecutar");
+}
+
+#[tokio::test]
+async fn una_liberada_no_cambia_contenido_ni_se_desbloquea_sin_respuesta_definitiva() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let id = Uuid::new_v4();
+    insertar_factura(
+        &e.app_pool,
+        e.empresa_a,
+        id,
+        e.usuario_a,
+        "submitting",
+        Some("clave-liberada"),
+    )
+    .await;
+    ejecutar_como(
+        &e.app_pool,
+        e.empresa_a,
+        id,
+        "UPDATE facturas SET estado = 'draft', contenido_bloqueado = TRUE WHERE id = $1",
+    )
+    .await;
+    for (sql, mensaje) in [
+        (
+            "UPDATE facturas SET total = 1 WHERE id = $1",
+            "solo borradores permiten cambiar contenido o totales",
+        ),
+        (
+            "UPDATE facturas SET contenido_bloqueado = FALSE WHERE id = $1",
+            "el contenido bloqueado solo se libera con una respuesta definitiva",
+        ),
+        (
+            "UPDATE facturas SET estado = 'validation_error' WHERE id = $1",
+            "transicion de estado de factura no permitida",
+        ),
+    ] {
+        assert_update_factura_falla(&e.app_pool, e.empresa_a, id, sql, mensaje).await;
+    }
+    assert_update_factura_falla(
+        &e.app_pool,
+        e.empresa_a,
+        e.factura_a,
+        "UPDATE facturas SET contenido_bloqueado = TRUE WHERE id = $1",
+        "el contenido solo se bloquea al liberar un envio sin confirmar",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn una_rechazada_se_edita_y_solo_sale_por_un_nuevo_envio() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let id = Uuid::new_v4();
+    insertar_factura(
+        &e.app_pool,
+        e.empresa_a,
+        id,
+        e.usuario_a,
+        "submitting",
+        Some("clave-rechazo"),
+    )
+    .await;
+    ejecutar_como(
+        &e.app_pool,
+        e.empresa_a,
+        id,
+        "UPDATE facturas SET estado = 'rejected' WHERE id = $1",
+    )
+    .await;
+    for (sql, mensaje) in [
+        (
+            "UPDATE facturas SET estado = 'authorized', numero = 'F9', cufe = 'c9' WHERE id = $1",
+            "transicion de estado de factura no permitida",
+        ),
+        (
+            "UPDATE facturas SET clave_idempotencia = 'otra' WHERE id = $1",
+            "clave de idempotencia ya fijada no se puede cambiar",
+        ),
+        (
+            "UPDATE facturas SET mensaje_proveedor = 'x' WHERE id = $1",
+            "datos de proveedor no editables en este estado",
+        ),
+    ] {
+        assert_update_factura_falla(&e.app_pool, e.empresa_a, id, sql, mensaje).await;
+    }
+    ejecutar_como(
+        &e.app_pool,
+        e.empresa_a,
+        id,
+        "UPDATE facturas SET total = 5 WHERE id = $1",
+    )
+    .await;
+    ejecutar_como(
+        &e.app_pool,
+        e.empresa_a,
+        id,
+        "UPDATE facturas SET estado = 'submitting', clave_idempotencia = 'nueva' WHERE id = $1",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn los_intentos_son_de_solo_insercion_y_por_empresa() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let insertar = "INSERT INTO facturas_intentos (empresa_id, factura_id, clave_idempotencia,
+            metodo, estado_previo, payload, subtotal, descuento, impuesto, total, created_by)
+         VALUES ($1, $2, $3, 'post', 'draft', '{}', 0, 0, 0, 0, $4)";
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx intento");
+    sqlx::query(insertar)
+        .bind(e.empresa_a)
+        .bind(e.factura_a)
+        .bind("intento-a")
+        .bind(e.usuario_a)
+        .execute(&mut *tx)
+        .await
+        .expect("intento propio");
+    tx.commit().await.expect("commit intento");
+
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_b))
+        .await
+        .expect("tx ajena");
+    let visibles: i64 = sqlx::query_scalar("SELECT count(*) FROM facturas_intentos")
+        .fetch_one(&mut *tx)
+        .await
+        .expect("conteo");
+    assert_eq!(visibles, 0);
+    let err = sqlx::query(insertar)
+        .bind(e.empresa_a)
+        .bind(e.factura_a)
+        .bind("intento-ajeno")
+        .bind(e.usuario_b)
+        .execute(&mut *tx)
+        .await
+        .expect_err("insert cruzado");
+    assert_eq!(codigo_error(&err).as_deref(), Some("42501"));
+    tx.rollback().await.expect("rollback");
+
+    for sql in [
+        "UPDATE facturas_intentos SET total = 1 WHERE factura_id = $1",
+        "DELETE FROM facturas_intentos WHERE factura_id = $1",
+    ] {
+        let err = sqlx::query(sql)
+            .bind(e.factura_a)
+            .execute(&e.admin_pool)
+            .await
+            .expect_err("intento inmutable");
+        assert_eq!(codigo_error(&err).as_deref(), Some("23514"));
+    }
+}

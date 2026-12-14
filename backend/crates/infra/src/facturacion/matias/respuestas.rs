@@ -2,7 +2,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::super::{DatosAutorizacion, ResultadoEmision};
+use super::super::{DatosAutorizacion, MotivoNoEnvio, ResultadoEmision};
 
 #[derive(Debug, Deserialize)]
 pub struct RespuestaEmisionCruda {
@@ -53,13 +53,48 @@ pub fn clasificar_emision_http(
     impuesto_calculado: Decimal,
 ) -> ResultadoEmision {
     match estado {
-        401 => ResultadoEmision::Rechazada("token del proveedor inválido".to_owned()),
-        422 => ResultadoEmision::Rechazada(mensaje_validacion_422(cuerpo)),
         200 => clasificar_cuerpo_emision(cuerpo, impuesto_calculado, factura_id, empresa_id),
-        400 | 409 | 429 | 500..=599 => desconocida_emision(),
-        300..=399 => desconocida_emision(),
+        400 => desconocida(
+            "provider_bad_request",
+            "el proveedor respondió 400; el documento puede existir",
+            referencia_de_envio(cuerpo),
+        ),
+        401 => ResultadoEmision::NoEnviada(MotivoNoEnvio::Autenticacion),
+        402 => ResultadoEmision::NoEnviada(MotivoNoEnvio::SinCupo),
+        403 => ResultadoEmision::NoEnviada(MotivoNoEnvio::Prohibido),
+        404 => ResultadoEmision::NoEnviada(MotivoNoEnvio::SinResolucion),
+        409 => desconocida(
+            "provider_conflict",
+            "el proveedor respondió 409; hay otro envío o conflicto",
+            None,
+        ),
+        422 => ResultadoEmision::ErrorValidacion {
+            errores: errores_validacion_422(cuerpo),
+        },
+        429 => ResultadoEmision::NoEnviada(MotivoNoEnvio::Limite),
+        500..=599 => desconocida(
+            "provider_error",
+            "el proveedor falló; el documento pudo haberse enviado",
+            None,
+        ),
         _ => desconocida_emision(),
     }
+}
+
+fn referencia_de_envio(cuerpo: &[u8]) -> Option<String> {
+    let valor: Value = serde_json::from_slice(cuerpo).ok()?;
+    valor
+        .pointer("/data/shipping_history_uuid")
+        .or_else(|| valor.get("shipping_history_uuid"))
+        .and_then(Value::as_str)
+        .and_then(referencia_segura)
+}
+
+pub fn referencia_segura(valor: &str) -> Option<String> {
+    let admitida = !valor.is_empty()
+        && valor.len() <= 100
+        && valor.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    admitida.then(|| valor.to_owned())
 }
 
 fn clasificar_cuerpo_emision(
@@ -84,19 +119,22 @@ fn clasificar_respuesta_emision(
         return desconocida_emision();
     }
     if codigo_es_98(&parsed) {
-        return ResultadoEmision::Desconocida {
-            motivo: "documento en validación ante la DIAN",
-        };
+        return desconocida(
+            "provider_processing",
+            "documento en validación ante la DIAN",
+            None,
+        );
     }
     if es_autorizado_emision(&parsed) {
         return autorizada_desde_emision(parsed, impuesto_calculado, factura_id, empresa_id);
     }
     if es_rechazo_explicito_emision(&parsed) {
-        return ResultadoEmision::Rechazada(mensaje_rechazo_dian(&parsed));
+        return ResultadoEmision::Rechazada {
+            mensaje: mensaje_rechazo_dian(&parsed),
+            referencia_proveedor: parsed.uuid.as_deref().and_then(referencia_segura),
+        };
     }
-    ResultadoEmision::Desconocida {
-        motivo: "resultado de emisión incierto",
-    }
+    desconocida_emision()
 }
 
 fn texto_valido(valor: Option<&str>) -> bool {
@@ -280,7 +318,7 @@ fn contiene_jwt(texto: &str) -> bool {
         .any(|palabra| palabra.starts_with("eyJ") && palabra.len() >= 32)
 }
 
-fn parece_secreto(texto: &str) -> bool {
+pub fn parece_secreto(texto: &str) -> bool {
     if contiene_jwt(texto) {
         return true;
     }
@@ -291,27 +329,53 @@ fn parece_secreto(texto: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
-fn mensaje_validacion_422(cuerpo: &[u8]) -> String {
+const MAX_ERRORES_VALIDACION: usize = 20;
+
+fn errores_validacion_422(cuerpo: &[u8]) -> Vec<String> {
     let valor: Value = serde_json::from_slice(cuerpo).unwrap_or(Value::Null);
-    let mut partes = Vec::new();
-    if let Some(msg) = valor.get("message").and_then(|m| m.as_str()) {
-        partes.push(mensaje_seguro(msg));
-    }
-    if let Some(errs) = valor.get("errors").and_then(|e| e.as_object()) {
-        for (_, v) in errs {
-            if let Some(arr) = v.as_array() {
-                for item in arr {
-                    if let Some(s) = item.as_str() {
-                        partes.push(mensaje_seguro(s));
-                    }
-                }
-            }
-        }
+    let mut partes = errores_por_campo(&valor);
+    if partes.is_empty() {
+        partes.extend(
+            valor
+                .get("message")
+                .and_then(Value::as_str)
+                .map(mensaje_de_validacion),
+        );
     }
     if partes.is_empty() {
-        "datos rechazados por el proveedor".to_owned()
+        partes.push("datos rechazados por el proveedor".to_owned());
+    }
+    partes.truncate(MAX_ERRORES_VALIDACION);
+    partes
+}
+
+fn errores_por_campo(valor: &Value) -> Vec<String> {
+    let Some(errores) = valor.get("errors").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    errores
+        .iter()
+        .flat_map(|(campo, textos)| textos_de_campo(campo, textos))
+        .collect()
+}
+
+fn textos_de_campo(campo: &str, textos: &Value) -> Vec<String> {
+    let lista = match textos {
+        Value::Array(arr) => arr.iter().filter_map(Value::as_str).collect(),
+        Value::String(texto) => vec![texto.as_str()],
+        _ => Vec::new(),
+    };
+    lista
+        .into_iter()
+        .map(|texto| mensaje_de_validacion(&format!("{campo}: {texto}")))
+        .collect()
+}
+
+fn mensaje_de_validacion(texto: &str) -> String {
+    if parece_secreto(texto) {
+        "el proveedor rechazó un dato".to_owned()
     } else {
-        sanitizar_mensaje(&partes.join("; "))
+        sanitizar_mensaje(texto)
     }
 }
 
@@ -327,10 +391,20 @@ pub fn sanitizar_mensaje(entra: &str) -> String {
     }
 }
 
-fn desconocida_emision() -> ResultadoEmision {
+fn desconocida(
+    codigo: &'static str,
+    motivo: &'static str,
+    referencia_proveedor: Option<String>,
+) -> ResultadoEmision {
     ResultadoEmision::Desconocida {
-        motivo: "resultado de emisión incierto",
+        codigo,
+        motivo,
+        referencia_proveedor,
     }
+}
+
+pub fn desconocida_emision() -> ResultadoEmision {
+    desconocida("result_unknown", "resultado de emisión incierto", None)
 }
 
 pub struct RegistroConsulta {
@@ -412,6 +486,10 @@ pub fn estado_desde_registro(
     if es_rechazo_explicito_registro(registro) {
         return super::super::EstadoRemoto::Rechazada {
             mensaje: mensaje_registro(registro),
+            referencia_proveedor: referencia_extra
+                .or_else(|| texto_campo(registro, "uuid"))
+                .as_deref()
+                .and_then(referencia_segura),
         };
     }
     super::super::EstadoRemoto::EnProceso
@@ -562,7 +640,7 @@ mod tests {
             br#"{"response":{"StatusCode":"99","IsValid":"false","message":"fallo"},"uuid":"u"}"#;
         let r =
             clasificar_cuerpo_emision(json, Decimal::ZERO, uuid::Uuid::nil(), uuid::Uuid::nil());
-        assert!(matches!(r, ResultadoEmision::Rechazada(_)));
+        assert!(matches!(r, ResultadoEmision::Rechazada { .. }));
     }
 
     #[test]
@@ -589,7 +667,7 @@ mod tests {
         let json = br#"{"response":{"IsValid":"false"}}"#;
         let r =
             clasificar_cuerpo_emision(json, Decimal::ZERO, uuid::Uuid::nil(), uuid::Uuid::nil());
-        assert!(matches!(r, ResultadoEmision::Rechazada(_)));
+        assert!(matches!(r, ResultadoEmision::Rechazada { .. }));
     }
 
     #[test]
@@ -639,21 +717,83 @@ mod tests {
         }
     }
 
+    fn clasificar(estado: u16, cuerpo: &[u8]) -> ResultadoEmision {
+        clasificar_emision_http(
+            estado,
+            cuerpo,
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+            Decimal::ZERO,
+        )
+    }
+
     #[test]
     fn http_422_filtra_secreto_en_mensaje() {
         let secreto = "a".repeat(48);
         let cuerpo = format!(r#"{{"message":"{secreto}"}}"#);
-        let r = clasificar_emision_http(
-            422,
-            cuerpo.as_bytes(),
-            uuid::Uuid::nil(),
-            uuid::Uuid::nil(),
-            Decimal::ZERO,
-        );
-        match r {
-            ResultadoEmision::Rechazada(m) => assert!(m.contains("rechazo fiscal")),
-            _ => panic!("rechazada"),
+        match clasificar(422, cuerpo.as_bytes()) {
+            ResultadoEmision::ErrorValidacion { errores } => {
+                assert_eq!(errores, vec!["el proveedor rechazó un dato".to_owned()]);
+            }
+            otro => panic!("error de validacion: {otro:?}"),
         }
+    }
+
+    #[test]
+    fn http_422_conserva_campo_y_mensaje() {
+        let cuerpo = br#"{"message":"x","errors":{"customer.email":["El correo no es valido."]}}"#;
+        assert_eq!(
+            clasificar(422, cuerpo),
+            ResultadoEmision::ErrorValidacion {
+                errores: vec!["customer.email: El correo no es valido.".to_owned()]
+            }
+        );
+    }
+
+    #[test]
+    fn codigos_que_no_envian_son_explicitos() {
+        for (estado, motivo) in [
+            (401, MotivoNoEnvio::Autenticacion),
+            (402, MotivoNoEnvio::SinCupo),
+            (403, MotivoNoEnvio::Prohibido),
+            (404, MotivoNoEnvio::SinResolucion),
+            (429, MotivoNoEnvio::Limite),
+        ] {
+            assert_eq!(
+                clasificar(estado, b"{}"),
+                ResultadoEmision::NoEnviada(motivo)
+            );
+        }
+    }
+
+    #[test]
+    fn codigos_ambiguos_quedan_desconocidos_con_motivo() {
+        for (estado, esperado) in [
+            (302, "result_unknown"),
+            (400, "provider_bad_request"),
+            (409, "provider_conflict"),
+            (500, "provider_error"),
+            (503, "provider_error"),
+            (504, "provider_error"),
+        ] {
+            match clasificar(estado, b"{}") {
+                ResultadoEmision::Desconocida { codigo, .. } => assert_eq!(codigo, esperado),
+                otro => panic!("desconocida {estado}: {otro:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn http_400_uuid_repetido_conserva_el_envio() {
+        let cuerpo = br#"{"success":false,"data":{"shipping_history_uuid":"abc-123"}}"#;
+        match clasificar(400, cuerpo) {
+            ResultadoEmision::Desconocida {
+                referencia_proveedor,
+                ..
+            } => assert_eq!(referencia_proveedor.as_deref(), Some("abc-123")),
+            otro => panic!("desconocida: {otro:?}"),
+        }
+        assert_eq!(referencia_segura("../../x"), None);
     }
 
     #[test]
@@ -669,7 +809,7 @@ mod tests {
         let r =
             clasificar_cuerpo_emision(json, Decimal::ZERO, uuid::Uuid::nil(), uuid::Uuid::nil());
         match r {
-            ResultadoEmision::Rechazada(m) => assert!(!m.starts_with('{')),
+            ResultadoEmision::Rechazada { mensaje, .. } => assert!(!mensaje.starts_with('{')),
             _ => panic!("rechazada"),
         }
     }
@@ -707,42 +847,6 @@ mod tests {
         let json = r#"{"tax_totals":[]}"#;
         let v: Value = serde_json::from_str(json).unwrap();
         assert!(impuestos_array_presente_vacio_en_valor(&v));
-    }
-
-    #[test]
-    fn http_401_rechaza_token() {
-        let r = clasificar_emision_http(
-            401,
-            b"{}",
-            uuid::Uuid::nil(),
-            uuid::Uuid::nil(),
-            Decimal::ZERO,
-        );
-        assert!(matches!(r, ResultadoEmision::Rechazada(ref m) if m.contains("inválido")));
-    }
-
-    #[test]
-    fn http_400_desconocida() {
-        let r = clasificar_emision_http(
-            400,
-            br#"{"success":false,"message":"uuid usado"}"#,
-            uuid::Uuid::nil(),
-            uuid::Uuid::nil(),
-            Decimal::ZERO,
-        );
-        assert!(matches!(r, ResultadoEmision::Desconocida { .. }));
-    }
-
-    #[test]
-    fn http_5xx_desconocida() {
-        let r = clasificar_emision_http(
-            503,
-            b"{}",
-            uuid::Uuid::nil(),
-            uuid::Uuid::nil(),
-            Decimal::ZERO,
-        );
-        assert!(matches!(r, ResultadoEmision::Desconocida { .. }));
     }
 
     #[test]

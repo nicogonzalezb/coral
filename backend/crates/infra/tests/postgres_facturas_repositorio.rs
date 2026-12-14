@@ -467,15 +467,7 @@ async fn repositorio_resultado_emision_estado_destino_no_admitido() {
     assert_eq!(antes.estado, EstadoFactura::Submitting);
     for estado in [EstadoFactura::Draft, EstadoFactura::Submitting] {
         let act = ActualizacionEmision {
-            estado,
-            numero: None,
-            cufe: None,
-            referencia_proveedor: None,
-            mensaje_proveedor: None,
-            tiene_pdf: None,
-            tiene_xml: None,
-            evento: "intento_invalido".to_owned(),
-            detalle: "prueba estado destino".to_owned(),
+            ..ActualizacionEmision::nueva(estado, "intento_invalido", "prueba estado destino")
         };
         assert!(matches!(
             r.registrar_resultado_emision(e.empresa_a, e.usuario_a, f.id, &act)
@@ -517,15 +509,16 @@ async fn repositorio_autorizada_bloquea_cambios() {
         .await
         .expect("reservar");
     let act = ActualizacionEmision {
-        estado: EstadoFactura::Authorized,
         numero: Some("FAC-1".to_owned()),
         cufe: Some("cufe-demo".to_owned()),
         referencia_proveedor: Some(Uuid::new_v4().to_string()),
-        mensaje_proveedor: None,
         tiene_pdf: Some(true),
         tiene_xml: Some(true),
-        evento: "emision_autorizada".to_owned(),
-        detalle: "autorizada en prueba".to_owned(),
+        ..ActualizacionEmision::nueva(
+            EstadoFactura::Authorized,
+            "emision_autorizada",
+            "autorizada en prueba",
+        )
     };
     assert!(matches!(
         r.registrar_resultado_emision(e.empresa_a, e.usuario_a, f.id, &act)
@@ -728,15 +721,12 @@ async fn repositorio_numero_duplicado_no_autoriza() {
         .expect("reservar2");
     let numero = "FAC-NUM-DUP".to_owned();
     let act = ActualizacionEmision {
-        estado: EstadoFactura::Authorized,
         numero: Some(numero.clone()),
         cufe: Some("cufe-a".to_owned()),
         referencia_proveedor: Some(Uuid::new_v4().to_string()),
-        mensaje_proveedor: None,
         tiene_pdf: Some(true),
         tiene_xml: Some(true),
-        evento: "emision_autorizada".to_owned(),
-        detalle: "primera".to_owned(),
+        ..ActualizacionEmision::nueva(EstadoFactura::Authorized, "emision_autorizada", "primera")
     };
     r.registrar_resultado_emision(e.empresa_a, e.usuario_a, f1.id, &act)
         .await

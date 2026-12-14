@@ -163,6 +163,10 @@ async fn otorgar_permisos(admin_pool: &PgPool) {
         .execute(&mut *tx)
         .await
         .expect("grant facturas_eventos a coral_app");
+    sqlx::query("GRANT SELECT, INSERT ON TABLE facturas_intentos TO coral_app")
+        .execute(admin_pool)
+        .await
+        .expect("grant facturas_intentos a coral_app");
     sqlx::query("GRANT SELECT, INSERT ON TABLE instalacion, auditoria TO coral_app")
         .execute(&mut *tx)
         .await

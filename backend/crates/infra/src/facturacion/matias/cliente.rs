@@ -17,8 +17,8 @@ use url::Host;
 use uuid::Uuid;
 
 use super::super::{
-    EmisionPreparada, ErrorProveedor, EstadoRemoto, ProveedorFacturacion, ReferenciaDocumento,
-    ResultadoEmision, SolicitudEmision, TipoDocumento,
+    EmisionPreparada, ErrorProveedor, EstadoRemoto, MotivoNoEnvio, ProveedorFacturacion,
+    ReferenciaDocumento, ResultadoEmision, SolicitudEmision, TipoDocumento,
 };
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::catalogos::codigo_dian_documento_ui;
@@ -27,7 +27,7 @@ use super::historial::consultar_historial;
 use super::limite::LimitadorMatias;
 use super::payload::construir_cuerpo_emision;
 use super::respuestas::{
-    clasificar_emision_http, consulta_indica_ausencia, estado_desde_registro,
+    clasificar_emision_http, consulta_indica_ausencia, desconocida_emision, estado_desde_registro,
     registro_desde_consulta,
 };
 use super::titular::interpretar_titular;
@@ -130,6 +130,27 @@ impl ClienteMatias {
         Ok(self)
     }
 
+    fn peticion_de_emision(&self, preparada: &EmisionPreparada) -> Peticion {
+        let cuerpo = preparada.cuerpo_json.clone();
+        match &preparada.envio_anterior {
+            None => Peticion::post_json(
+                "emitir_factura",
+                "/auto-increment/invoices",
+                self.ruta_privada("/auto-increment/invoices"),
+                cuerpo,
+            ),
+            Some(envio) => {
+                let envio: String = form_urlencoded::byte_serialize(envio.as_bytes()).collect();
+                Peticion::patch_json(
+                    "reenviar_factura",
+                    "/auto-increment/invoices/{uuid}",
+                    self.ruta_privada(&format!("/auto-increment/invoices/{envio}")),
+                    cuerpo,
+                )
+            }
+        }
+    }
+
     pub(super) fn ruta_privada(&self, ruta: &str) -> String {
         if let Some(uuid) = &self.client_uuid {
             let codificado: String = form_urlencoded::byte_serialize(uuid.as_bytes()).collect();
@@ -219,25 +240,26 @@ impl ProveedorFacturacion for ClienteMatias {
             empresa_id: solicitud.empresa_id,
             impuesto_calculado: solicitud.totales.impuesto,
             cuerpo_json,
+            envio_anterior: solicitud.envio_anterior.clone(),
         })
     }
 
     async fn emitir(&self, preparada: &EmisionPreparada) -> ResultadoEmision {
-        let ruta = self.ruta_privada("/auto-increment/invoices");
-        let mut peticion = Peticion::post_json(
-            "emitir_factura",
-            "/auto-increment/invoices",
-            ruta,
-            preparada.cuerpo_json.clone(),
-        );
+        let mut peticion = self.peticion_de_emision(preparada);
         let resp = match self.enviar(&mut peticion).await {
             Ok(r) => r,
-            Err(_) => {
-                return ResultadoEmision::Desconocida {
-                    motivo: "resultado de emisión incierto",
-                };
+            Err(ErrorProveedor::Limite) => {
+                return ResultadoEmision::NoEnviada(MotivoNoEnvio::Limite)
             }
+            Err(_) => return desconocida_emision(),
         };
+        if resp.estado == 404 && preparada.envio_anterior.is_some() {
+            return ResultadoEmision::Desconocida {
+                codigo: "provider_not_found",
+                motivo: "el proveedor no encontró el envío anterior",
+                referencia_proveedor: None,
+            };
+        }
         clasificar_emision_http(
             resp.estado,
             &resp.cuerpo,
@@ -256,6 +278,9 @@ impl ProveedorFacturacion for ClienteMatias {
         let resp = self.enviar(&mut peticion).await?;
         if resp.estado == 404 {
             return Ok(EstadoRemoto::NoEncontrada);
+        }
+        if matches!(resp.estado, 401 | 403) {
+            return Err(ErrorProveedor::TokenInvalido);
         }
         if resp.estado != 200 {
             return Err(ErrorProveedor::RespuestaInvalida);

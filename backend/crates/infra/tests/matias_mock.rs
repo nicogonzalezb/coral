@@ -5,8 +5,8 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use coral_infra::facturacion::{
-    ErrorProveedor, EstadoRemoto, FiltroHistorial, ProveedorFacturacion, ReferenciaDocumento,
-    ResultadoEmision, TipoDocumento,
+    ErrorProveedor, EstadoRemoto, FiltroHistorial, MotivoNoEnvio, ProveedorFacturacion,
+    ReferenciaDocumento, ResultadoEmision, TipoDocumento,
 };
 use matias::cuerpos::{
     emision_autorizada, identidades, monedas, solicitud_dos_por_ciento_cinco, RUTA_EMISION,
@@ -140,13 +140,13 @@ async fn is_valid_false_rechaza_y_capa_mensaje() {
     )
     .await;
     match r {
-        ResultadoEmision::Rechazada(m) => assert!(m.chars().count() <= 300),
+        ResultadoEmision::Rechazada { mensaje, .. } => assert!(mensaje.chars().count() <= 300),
         _ => panic!("esperaba rechazada"),
     }
 }
 
 #[tokio::test]
-async fn http_401_rechaza_token_sin_filtrar() {
+async fn http_401_no_envia_el_documento() {
     let mock = MockMatias::iniciar().await;
     let empresa_id = Uuid::new_v4();
     let factura_id = Uuid::new_v4();
@@ -159,14 +159,11 @@ async fn http_401_rechaza_token_sin_filtrar() {
         Respuesta::estado(401, r#"{"message":"no autorizado"}"#),
     )
     .await;
-    match r {
-        ResultadoEmision::Rechazada(m) => assert!(m.contains("inválido")),
-        _ => panic!("esperaba rechazada"),
-    }
+    assert_eq!(r, ResultadoEmision::NoEnviada(MotivoNoEnvio::Autenticacion));
 }
 
 #[tokio::test]
-async fn http_422_rechaza_con_campos() {
+async fn http_422_es_error_de_validacion_con_campos() {
     let mock = MockMatias::iniciar().await;
     let empresa_id = Uuid::new_v4();
     let factura_id = Uuid::new_v4();
@@ -182,10 +179,12 @@ async fn http_422_rechaza_con_campos() {
         ),
     )
     .await;
-    match r {
-        ResultadoEmision::Rechazada(m) => assert!(m.contains("duplicado")),
-        _ => panic!("esperaba rechazada"),
-    }
+    assert_eq!(
+        r,
+        ResultadoEmision::ErrorValidacion {
+            errores: vec!["uuid: duplicado".to_owned()]
+        }
+    );
 }
 
 async fn assert_emision_desconocida_un_post(codigo: u16, cuerpo: &str) {
@@ -205,6 +204,73 @@ async fn assert_emision_desconocida_un_post(codigo: u16, cuerpo: &str) {
     assert_eq!(mock.llamadas("POST", RUTA_EMISION), 1);
 }
 
+async fn assert_emision_no_enviada_un_post(codigo: u16, motivo: MotivoNoEnvio) {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let factura_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let r = preparar_y_emitir(
+        &cliente,
+        &mock,
+        factura_id,
+        empresa_id,
+        Respuesta::estado(codigo, "{}"),
+    )
+    .await;
+    assert_eq!(r, ResultadoEmision::NoEnviada(motivo));
+    assert_eq!(mock.llamadas("POST", RUTA_EMISION), 1);
+}
+
+#[tokio::test]
+async fn reenvio_usa_patch_sobre_el_envio_anterior() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let factura_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    preparar_catalogos(&mock);
+    let ruta = "/auto-increment/invoices/envio-1";
+    mock.responder(
+        "PATCH",
+        ruta,
+        Respuesta::ok(&emision_autorizada("N1", "C1", "envio-1")),
+    );
+    let mut solicitud = solicitud_dos_por_ciento_cinco(factura_id, empresa_id);
+    solicitud.envio_anterior = Some("envio-1".to_owned());
+    let preparada = cliente
+        .preparar_emision(&solicitud)
+        .await
+        .expect("preparar");
+    assert!(matches!(
+        cliente.emitir(&preparada).await,
+        ResultadoEmision::Autorizada(_)
+    ));
+    assert_eq!(mock.llamadas("PATCH", ruta), 1);
+    assert_eq!(mock.llamadas("POST", RUTA_EMISION), 0);
+}
+
+#[tokio::test]
+async fn reenvio_con_envio_inexistente_queda_desconocido() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    preparar_catalogos(&mock);
+    mock.responder(
+        "PATCH",
+        "/auto-increment/invoices/envio-1",
+        Respuesta::estado(404, "{}"),
+    );
+    let mut solicitud = solicitud_dos_por_ciento_cinco(Uuid::new_v4(), empresa_id);
+    solicitud.envio_anterior = Some("envio-1".to_owned());
+    let preparada = cliente
+        .preparar_emision(&solicitud)
+        .await
+        .expect("preparar");
+    assert!(matches!(
+        cliente.emitir(&preparada).await,
+        ResultadoEmision::Desconocida { .. }
+    ));
+}
+
 #[tokio::test]
 async fn emision_500_posiblemente_enviado_es_desconocida() {
     assert_emision_desconocida_un_post(500, r#"{"success":false,"code":"DOCUMENT_POSSIBLY_SENT"}"#)
@@ -222,8 +288,8 @@ async fn emision_409_en_transmision_es_desconocida() {
 }
 
 #[tokio::test]
-async fn emision_429_es_desconocida() {
-    assert_emision_desconocida_un_post(429, "{}").await;
+async fn emision_429_no_envia_y_hace_un_solo_post() {
+    assert_emision_no_enviada_un_post(429, MotivoNoEnvio::Limite).await;
 }
 
 #[tokio::test]
@@ -564,7 +630,7 @@ async fn reconciliar_invalido_explicito_rechaza() {
         numero: None,
     };
     match cliente.consultar_estado(&referencia).await.expect("ok") {
-        EstadoRemoto::Rechazada { mensaje } => assert!(mensaje.contains("DIAN")),
+        EstadoRemoto::Rechazada { mensaje, .. } => assert!(mensaje.contains("DIAN")),
         _ => panic!("rechazada"),
     }
 }
@@ -857,7 +923,12 @@ async fn emision_422_sin_errors_rechaza() {
         Respuesta::estado(422, r#"{"message":"fallo"}"#),
     )
     .await;
-    assert!(matches!(r, ResultadoEmision::Rechazada(_)));
+    assert_eq!(
+        r,
+        ResultadoEmision::ErrorValidacion {
+            errores: vec!["fallo".to_owned()]
+        }
+    );
 }
 
 #[tokio::test]
@@ -896,9 +967,13 @@ async fn emision_200_no_json_es_desconocida() {
 }
 
 #[tokio::test]
-async fn emision_402_y_403_desconocida() {
-    for codigo in [402u16, 403] {
-        assert_emision_desconocida_un_post(codigo, "{}").await;
+async fn emision_402_403_y_404_no_envian() {
+    for (codigo, motivo) in [
+        (402u16, MotivoNoEnvio::SinCupo),
+        (403, MotivoNoEnvio::Prohibido),
+        (404, MotivoNoEnvio::SinResolucion),
+    ] {
+        assert_emision_no_enviada_un_post(codigo, motivo).await;
     }
 }
 

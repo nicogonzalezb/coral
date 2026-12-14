@@ -16,6 +16,7 @@ use crate::auth::ExtractorUsuario;
 use crate::titular::verificar_titular;
 
 use super::acceso::{contexto_factura, membresia_escritura, parsear_uuid_segmento};
+use super::conciliacion::DETALLE_ESTADO_CAMBIADO;
 use super::config_emision::exigir_config_emision;
 use super::errores::ErrorApi;
 use super::evento_pendiente::registrar_evento_pendiente;
@@ -29,8 +30,6 @@ const DETALLE_ESTADO_EMISION: &str = "La factura no se puede emitir en su estado
 const DETALLE_CLAVE_DISTINTA: &str = "La factura ya tiene una emisión con otra clave.";
 const DETALLE_CLAVE_OTRA_FACTURA: &str =
     "La clave de idempotencia ya se usó en otra factura de la empresa.";
-const DETALLE_ESTADO_CAMBIADO: &str =
-    "La factura cambió de estado; concilie antes de volver a intentar.";
 const DETALLE_FACTURA_DESACTUALIZADA: &str =
     "La factura cambió desde la última lectura; actualice y reintente.";
 
@@ -95,7 +94,7 @@ async fn ejecutar_emision(
 ) -> Result<(StatusCode, Response), ErrorApi> {
     membresia_escritura(&estado, usuario_id, empresa_id).await?;
     let factura = cargar_factura(&estado, empresa_id, usuario_id, factura_id).await?;
-    if let Some(resp) = respuesta_idempotente(&factura, &clave) {
+    if let Some(resp) = respuesta_idempotente(&estado, usuario_id, &factura, &clave).await? {
         return Ok(resp);
     }
     continuar_emision(estado, empresa_id, usuario_id, factura_id, &clave, &factura).await
@@ -193,8 +192,9 @@ fn validar_datos_para_emitir(
         motivo = ?motivo,
         "factura no cumple los requisitos de emision"
     );
-    Err(ErrorApi::Detalle(
+    Err(ErrorApi::ConCodigo(
         StatusCode::UNPROCESSABLE_ENTITY,
+        "invoice_not_issuable",
         motivo.detalle(),
     ))
 }
@@ -213,15 +213,26 @@ fn paso_emision(
     }
 }
 
-fn respuesta_idempotente(factura: &FacturaRegistro, clave: &str) -> Option<(StatusCode, Response)> {
-    if factura.clave_idempotencia.as_deref() != Some(clave) {
-        return None;
+async fn respuesta_idempotente(
+    estado: &AppState,
+    usuario_id: Uuid,
+    factura: &FacturaRegistro,
+    clave: &str,
+) -> Result<Option<(StatusCode, Response)>, ErrorApi> {
+    let usada = factura.clave_idempotencia.as_deref() == Some(clave)
+        || estado
+            .facturas
+            .clave_ya_usada(factura.empresa_id, usuario_id, factura.id, clave)
+            .await
+            .map_err(|_| ErrorApi::Interno)?;
+    if !usada {
+        return Ok(None);
     }
     advertir_replay_emision(factura);
-    Some((
+    Ok(Some((
         StatusCode::ACCEPTED,
         respuesta_factura(StatusCode::ACCEPTED, factura),
-    ))
+    )))
 }
 
 fn advertir_replay_emision(factura: &FacturaRegistro) {
@@ -263,11 +274,12 @@ struct PasoEmision {
 }
 
 fn validar_borrador_emitible(factura: &FacturaRegistro) -> Result<(), ErrorApi> {
-    if factura.estado == EstadoFactura::Draft {
+    if factura.estado.admite_emision() {
         return Ok(());
     }
-    Err(ErrorApi::Detalle(
+    Err(ErrorApi::ConCodigo(
         StatusCode::CONFLICT,
+        "invalid_state",
         DETALLE_ESTADO_EMISION,
     ))
 }
@@ -326,6 +338,7 @@ async fn preparar_emision_proveedor(
         borrador: factura.payload.clone(),
         totales: factura.totales.clone(),
         resolucion,
+        envio_anterior: factura.referencia_proveedor.clone(),
     };
     proveedor
         .preparar_emision(&solicitud)
@@ -348,21 +361,25 @@ async fn interpretar_reserva(
                 respuesta_factura(StatusCode::ACCEPTED, &registro),
             ))
         }
-        ResultadoReserva::Conflicto => Err(ErrorApi::Detalle(
+        ResultadoReserva::Conflicto => Err(ErrorApi::ConCodigo(
             StatusCode::CONFLICT,
+            "invalid_state",
             DETALLE_CLAVE_DISTINTA,
         )),
-        ResultadoReserva::ClaveEnOtraFactura => Err(ErrorApi::Detalle(
+        ResultadoReserva::ClaveEnOtraFactura => Err(ErrorApi::ConCodigo(
             StatusCode::CONFLICT,
+            "idempotency_key_reused",
             DETALLE_CLAVE_OTRA_FACTURA,
         )),
-        ResultadoReserva::Desactualizada => Err(ErrorApi::Detalle(
+        ResultadoReserva::Desactualizada => Err(ErrorApi::ConCodigo(
             StatusCode::CONFLICT,
+            "invoice_outdated",
             DETALLE_FACTURA_DESACTUALIZADA,
         )),
         ResultadoReserva::NoEncontrada => Err(ErrorApi::no_encontrado()),
-        ResultadoReserva::Reservada(_) => {
-            emitir_y_registrar(paso, proveedor, preparada, totales).await
+        ResultadoReserva::Reservada(registro) => {
+            let clave = registro.clave_idempotencia.clone();
+            emitir_y_registrar(paso, proveedor, preparada, totales, clave).await
         }
     }
 }
@@ -372,6 +389,7 @@ async fn emitir_y_registrar(
     proveedor: Arc<dyn ProveedorFacturacion>,
     preparada: EmisionPreparada,
     totales: coral_domain::facturas::Totales,
+    clave: Option<String>,
 ) -> Result<(StatusCode, Response), ErrorApi> {
     tracing::info!(
         operacion = "emitir_proveedor",
@@ -380,8 +398,17 @@ async fn emitir_y_registrar(
         "llamando emitir al proveedor"
     );
     let resultado = proveedor.emitir(&preparada).await;
-    let actualizacion =
+    let mut actualizacion =
         mapear_resultado_emision(paso.empresa_id, paso.factura_id, &resultado, &totales);
+    actualizacion.clave_intento = clave;
+    tracing::info!(
+        operacion = "resultado_emision",
+        empresa_id = %paso.empresa_id,
+        factura_id = %paso.factura_id,
+        evento = actualizacion.evento.as_str(),
+        codigo = ?actualizacion.codigo,
+        "respuesta del proveedor clasificada"
+    );
     persistir_resultado_emision(paso, actualizacion).await
 }
 
@@ -422,8 +449,9 @@ async fn interpretar_registro_emision(
                 &actualizacion,
             )
             .await?;
-            Err(ErrorApi::Detalle(
+            Err(ErrorApi::ConCodigo(
                 StatusCode::CONFLICT,
+                "invoice_state_changed",
                 DETALLE_ESTADO_CAMBIADO,
             ))
         }

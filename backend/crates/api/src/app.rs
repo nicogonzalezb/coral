@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::State;
@@ -34,7 +34,10 @@ pub struct AppState {
     pub fabrica_proveedor: Arc<dyn FabricaProveedor>,
     pub configuracion_emision: Arc<dyn RepositorioConfiguracionEmision>,
     pub administracion: Option<Administracion>,
+    pub espera_liberacion: Duration,
 }
+
+pub const ESPERA_LIBERACION: Duration = Duration::from_secs(600);
 
 #[derive(Serialize)]
 struct RespuestaSalud {
@@ -325,8 +328,8 @@ mod tests {
         ErrorProveedor, FabricaProveedor, ProveedorFacturacion, TokenCandidato,
     };
     use coral_infra::facturas::{
-        ActualizacionEmision, FacturaRegistro, RepositorioFacturas, ResultadoActualizacion,
-        ResultadoEdicion, ResultadoReserva,
+        ActualizacionEmision, FacturaRegistro, IntentoVigente, RepositorioFacturas,
+        ResultadoActualizacion, ResultadoEdicion, ResultadoReserva,
     };
     use jsonwebtoken::jwk::JwkSet;
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
@@ -428,6 +431,36 @@ mod tests {
             _: &str,
         ) -> Result<(), InfraError> {
             Err(InfraError::PayloadInvalido)
+        }
+
+        async fn clave_ya_usada(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<bool, InfraError> {
+            Ok(false)
+        }
+
+        async fn intento_vigente(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<IntentoVigente>, InfraError> {
+            Ok(None)
+        }
+
+        async fn liberar_por_administrador(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<ResultadoActualizacion, InfraError> {
+            Ok(ResultadoActualizacion::NoEncontrada)
         }
     }
 
@@ -542,6 +575,7 @@ mod tests {
             fabrica_proveedor: Arc::new(FabricaProveedorFalsa),
             configuracion_emision,
             administracion: None,
+            espera_liberacion: super::ESPERA_LIBERACION,
         }
     }
 
