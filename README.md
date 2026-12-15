@@ -207,11 +207,17 @@ El detalle está en [docs/arquitectura-mcp.md](docs/arquitectura-mcp.md#estados-
 
 - [docs/architecture.md](docs/architecture.md): decisiones de arquitectura.
 - [docs/arquitectura-mcp.md](docs/arquitectura-mcp.md): endpoints, permisos, estados de factura y errores.
-- [docs/matias/](docs/matias/): documentación del proveedor Matías por área.
+- [docs/matias/](docs/matias/): notas propias sobre la API de Matías, con enlaces a la documentación oficial.
 - [docs/dian/marco-legal.md](docs/dian/marco-legal.md): normas DIAN vigentes y rutas de habilitación.
 - [backend/README.md](backend/README.md): detalle del backend, RLS, migraciones y súper admin.
 - [frontend/README.md](frontend/README.md): detalle del frontend y su contrato HTTP.
 
 ## Contribuir
 
-Lee [AGENTS.md](AGENTS.md) antes de cambiar código. Tiene las reglas de estilo, seguridad, logs y verificación.
+Lee [CONTRIBUTING.md](CONTRIBUTING.md) y [AGENTS.md](AGENTS.md) antes de cambiar código. Para reportar una vulnerabilidad, sigue [SECURITY.md](SECURITY.md).
+
+## Licencia
+
+coral se publica bajo la licencia [AGPL-3.0](LICENSE). Puedes usarlo, cambiarlo y alojarlo. Si ofreces una versión modificada como servicio en red, tienes que publicar el código de esa versión con la misma licencia.
+
+Las contribuciones requieren firmar el [CLA](CLA.md).

@@ -18,27 +18,27 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 
 | Sigla | Archivo |
 |-------|---------|
-| OA | `openapi.json` |
-| BF | `docs/docs_billing-fields.md` |
-| IP | `docs/invoices-pos.md` |
-| QS | `docs/queries-status.md` |
-| AI | `docs/autoincrement.md` |
-| DR | `docs/dian-resolutions.md` |
-| PD | `docs/public-dian.md` |
-| RJ | `docs/docs_response-json.md` |
-| MV | `docs/docs_sandbox_magic-values.md` |
-| CE | `docs/docs_use-cases_common-errors.md` |
-| AG | `ai/AGENTS.md` |
-| SK | `ai/SKILL.md` |
-| PM | `sandbox-quickstart.postman_collection.json` |
-| QK | `docs/docs_sandbox_quickstart.md` |
-| IA | `docs/intro-auth.md` |
-| ES | `docs/email-sending.md` |
-| DI | `docs/docs_intro.md` |
-| GL | `docs/docs_glossary.md` |
-| PMv3 | `postman-documenter-v3.json` (respuestas reales de catálogos) |
-| **CUR** | `docs/currencies.md` (monedas con autenticación; distinto de `GET /currencies` público) |
-| **TE** | `packs/troubleshooting-errors.md` (errores HTTP por endpoint; integridad en `/company/*`, no rechazo DIAN en emisión) |
+| OA | [openapi.json](https://docs.matias-api.com/openapi.json) |
+| BF | [docs/billing-fields.md](https://docs.matias-api.com/docs/billing-fields.md) |
+| IP | [docs/endpoints/invoices-pos.md](https://docs.matias-api.com/docs/endpoints/invoices-pos.md) |
+| QS | [docs/endpoints/queries-status.md](https://docs.matias-api.com/docs/endpoints/queries-status.md) |
+| AI | [docs/endpoints/autoincrement.md](https://docs.matias-api.com/docs/endpoints/autoincrement.md) |
+| DR | [docs/endpoints/dian-resolutions.md](https://docs.matias-api.com/docs/endpoints/dian-resolutions.md) |
+| PD | [docs/endpoints/public-dian.md](https://docs.matias-api.com/docs/endpoints/public-dian.md) |
+| RJ | [docs/response-json.md](https://docs.matias-api.com/docs/response-json.md) |
+| MV | [docs/sandbox/magic-values.md](https://docs.matias-api.com/docs/sandbox/magic-values.md) |
+| CE | [docs/use-cases/common-errors.md](https://docs.matias-api.com/docs/use-cases/common-errors.md) |
+| AG | [ai/AGENTS.md](https://docs.matias-api.com/ai/AGENTS.md) |
+| SK | [ai/matias-api-skill/SKILL.md](https://docs.matias-api.com/ai/matias-api-skill/SKILL.md) |
+| PM | [sandbox-quickstart.postman_collection.json](https://docs.matias-api.com/sandbox-quickstart.postman_collection.json) |
+| QK | [docs/sandbox/quickstart.md](https://docs.matias-api.com/docs/sandbox/quickstart.md) |
+| IA | [docs/endpoints/intro-auth.md](https://docs.matias-api.com/docs/endpoints/intro-auth.md) |
+| ES | [docs/endpoints/email-sending.md](https://docs.matias-api.com/docs/endpoints/email-sending.md) |
+| DI | [docs/intro.md](https://docs.matias-api.com/docs/intro.md) |
+| GL | [docs/glossary.md](https://docs.matias-api.com/docs/glossary.md) |
+| PMv3 | [Postman Documenter v3](https://documenter.getpostman.com/view/8699065/2s9YyvBLby) (respuestas reales de catálogos) |
+| **CUR** | [docs/endpoints/currencies.md](https://docs.matias-api.com/docs/endpoints/currencies.md) (monedas con autenticación; distinto de `GET /currencies` público) |
+| **TE** | [ai/packs/troubleshooting-errors.md](https://docs.matias-api.com/ai/packs/troubleshooting-errors.md) (errores HTTP por endpoint; integridad en `/company/*`, no rechazo DIAN en emisión) |
 | **OV** | Evidencia previa del equipo en sandbox/producción, 2026-09/10 |
 
 **Qué fuente manda** cuando difieren (igual que [facturas](../facturas/README.md)):

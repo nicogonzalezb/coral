@@ -1,0 +1,52 @@
+name: Reportar un error
+description: Algo no funciona como debería.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        No pegues tokens, contraseñas, certificados ni datos de clientes reales. Si es una vulnerabilidad, usa [SECURITY.md](../../SECURITY.md).
+  - type: textarea
+    id: que-paso
+    attributes:
+      label: Qué pasó
+      description: Describe el error. Incluye el mensaje exacto si hay uno.
+    validations:
+      required: true
+  - type: textarea
+    id: pasos
+    attributes:
+      label: Pasos para reproducirlo
+      placeholder: |
+        1. Crear una factura con...
+        2. Emitir
+        3. Ver el error
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: Qué esperabas que pasara
+    validations:
+      required: true
+  - type: dropdown
+    id: ambiente
+    attributes:
+      label: Ambiente de Matías
+      options:
+        - Sin emitir (solo interfaz)
+        - Sandbox / habilitación
+        - Producción
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit de coral
+      description: Salida de `git rev-parse --short HEAD`.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Quita cualquier secreto antes de pegarlos.
+      render: shell

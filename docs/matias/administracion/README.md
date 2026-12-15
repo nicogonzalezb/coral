@@ -18,21 +18,21 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 
 | Sigla | Archivo |
 |-------|---------|
-| OA | `openapi.json` |
-| BF | `docs/docs_billing-fields.md` |
-| RJ | `docs/docs_response-json.md` |
-| PMv3 | `postman-documenter-v3.json` |
-| AG | `ai/AGENTS.md` |
-| ES | `docs/email-sending.md` |
-| CT | `docs/company-templates.md` |
-| RS | `docs/report-settings.md` |
-| EB | `docs/email-branding.md` |
-| EL | `docs/email-logs.md` |
-| WH | `docs/webhooks.md` |
-| MH | `docs/memberships-health.md` |
+| OA | [openapi.json](https://docs.matias-api.com/openapi.json) |
+| BF | [docs/billing-fields.md](https://docs.matias-api.com/docs/billing-fields.md) |
+| RJ | [docs/response-json.md](https://docs.matias-api.com/docs/response-json.md) |
+| PMv3 | [Postman Documenter v3](https://documenter.getpostman.com/view/8699065/2s9YyvBLby) |
+| AG | [ai/AGENTS.md](https://docs.matias-api.com/ai/AGENTS.md) |
+| ES | [docs/endpoints/email-sending.md](https://docs.matias-api.com/docs/endpoints/email-sending.md) |
+| CT | [docs/endpoints/company-templates.md](https://docs.matias-api.com/docs/endpoints/company-templates.md) |
+| RS | [docs/endpoints/report-settings.md](https://docs.matias-api.com/docs/endpoints/report-settings.md) |
+| EB | [docs/endpoints/email-branding.md](https://docs.matias-api.com/docs/endpoints/email-branding.md) |
+| EL | [docs/endpoints/email-logs.md](https://docs.matias-api.com/docs/endpoints/email-logs.md) |
+| WH | [docs/endpoints/webhooks.md](https://docs.matias-api.com/docs/endpoints/webhooks.md) |
+| MH | [docs/endpoints/memberships-health.md](https://docs.matias-api.com/docs/endpoints/memberships-health.md) |
 | OV | Evidencia previa del equipo (ambiente y fecha en cada fila **SI**; sin rutas internas) |
-| PK | `packs/quickstart-auth-sandbox.md` |
-| LL | `docs.matias-api.com_llms-full.txt` (compilación docs; corroboración puntual) |
+| PK | [ai/packs/quickstart-auth-sandbox.md](https://docs.matias-api.com/ai/packs/quickstart-auth-sandbox.md) |
+| LL | [llms-full.txt](https://docs.matias-api.com/llms-full.txt) (compilación docs; corroboración puntual) |
 
 **Qué fuente manda** cuando difieren:
 

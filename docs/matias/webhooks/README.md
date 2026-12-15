@@ -18,15 +18,15 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 
 | Sigla | Archivo |
 |-------|---------|
-| OA | `openapi.json` |
-| WH | `docs/webhooks.md` |
-| RBW | `packs/radian-bulk-webhooks.md` (bulk, webhook `bulk.batch.completed`) |
-| PMv3 | `postman-documenter-v3.json` (ejemplos documentados v3) |
-| QK | `docs/docs_sandbox_quickstart.md` |
-| QS | `docs/queries-status.md` |
-| AG | `ai/AGENTS.md` (Matías; reconciliación emisión) |
-| SK | `ai/SKILL.md` (Matías) |
-| RJ | `docs/docs_response-json.md` |
+| OA | [openapi.json](https://docs.matias-api.com/openapi.json) |
+| WH | [docs/endpoints/webhooks.md](https://docs.matias-api.com/docs/endpoints/webhooks.md) |
+| RBW | [ai/packs/radian-bulk-webhooks.md](https://docs.matias-api.com/ai/packs/radian-bulk-webhooks.md) (bulk, webhook `bulk.batch.completed`) |
+| PMv3 | [Postman Documenter v3](https://documenter.getpostman.com/view/8699065/2s9YyvBLby) (ejemplos documentados v3) |
+| QK | [docs/sandbox/quickstart.md](https://docs.matias-api.com/docs/sandbox/quickstart.md) |
+| QS | [docs/endpoints/queries-status.md](https://docs.matias-api.com/docs/endpoints/queries-status.md) |
+| AG | [ai/AGENTS.md](https://docs.matias-api.com/ai/AGENTS.md) (Matías; reconciliación emisión) |
+| SK | [ai/matias-api-skill/SKILL.md](https://docs.matias-api.com/ai/matias-api-skill/SKILL.md) (Matías) |
+| RJ | [docs/response-json.md](https://docs.matias-api.com/docs/response-json.md) |
 | OV | Evidencia previa del equipo (ambiente y fecha en fila **S**; sin rutas internas) |
 
 **Qué fuente manda** cuando difieren (igual que [facturas](../facturas/README.md)):
