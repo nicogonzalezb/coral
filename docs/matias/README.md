@@ -1,5 +1,7 @@
 # Documentación Matías para integración coral — índice
 
+> **Aviso.** Estas son notas propias del proyecto coral sobre la API de Matías: un resumen, contradicciones entre fuentes y resultados de pruebas en sandbox. No son documentación oficial y no están afiliadas a Matías (LOPEZSOFT). La fuente de verdad es la documentación oficial en [docs.matias-api.com](https://docs.matias-api.com) ([índice para agentes](https://docs.matias-api.com/llms.txt), [OpenAPI](https://docs.matias-api.com/openapi.json)). Cada tabla de siglas enlaza la página oficial de donde sale cada dato. Si algo de aquí contradice la documentación oficial, gana la oficial: abre un issue.
+
 > Fuentes descargadas 2026-12-09 de docs.matias-api.com · API v3.12.0 (versión de referencia; ver [facturas/contradicciones.md](facturas/contradicciones.md)) · Tags y siglas: este README
 
 Guía de lectura para agentes que implementen el adaptador del proveedor (crate `infra`) hacia Matías (LOPEZSOFT). Cada carpeta documenta un **área** con README, endpoints, payload, errores y contradicciones. Este nivel enlaza el **flujo end-to-end** sin duplicar el detalle por dominio.
@@ -20,19 +22,19 @@ Guía de lectura para agentes que implementen el adaptador del proveedor (crate 
 | **N** | No documentado en fuentes consultadas |
 | **C** | Contradicción entre fuentes; id en `contradicciones.md` del área |
 
-| Sigla | Archivo (fuente externa de referencia, no en repo coral) |
+| Sigla | Fuente oficial de Matías |
 |-------|----------------------------------------------------------|
-| OA | `openapi.json` |
-| BF | `docs/docs_billing-fields.md` |
-| QK | `docs/docs_sandbox_quickstart.md` |
-| IA | `docs/intro-auth.md` |
-| AG | `ai/AGENTS.md` |
-| SK | `ai/SKILL.md` |
-| QS | `docs/queries-status.md` |
-| AI | `docs/autoincrement.md` |
-| DR | `docs/dian-resolutions.md` |
-| RJ | `docs/docs_response-json.md` |
-| MV | `docs/docs_sandbox_magic-values.md` |
+| OA | [openapi.json](https://docs.matias-api.com/openapi.json) |
+| BF | [docs/billing-fields.md](https://docs.matias-api.com/docs/billing-fields.md) |
+| QK | [docs/sandbox/quickstart.md](https://docs.matias-api.com/docs/sandbox/quickstart.md) |
+| IA | [docs/endpoints/intro-auth.md](https://docs.matias-api.com/docs/endpoints/intro-auth.md) |
+| AG | [ai/AGENTS.md](https://docs.matias-api.com/ai/AGENTS.md) |
+| SK | [ai/matias-api-skill/SKILL.md](https://docs.matias-api.com/ai/matias-api-skill/SKILL.md) |
+| QS | [docs/endpoints/queries-status.md](https://docs.matias-api.com/docs/endpoints/queries-status.md) |
+| AI | [docs/endpoints/autoincrement.md](https://docs.matias-api.com/docs/endpoints/autoincrement.md) |
+| DR | [docs/endpoints/dian-resolutions.md](https://docs.matias-api.com/docs/endpoints/dian-resolutions.md) |
+| RJ | [docs/response-json.md](https://docs.matias-api.com/docs/response-json.md) |
+| MV | [docs/sandbox/magic-values.md](https://docs.matias-api.com/docs/sandbox/magic-values.md) |
 
 Las áreas repiten la tabla de siglas ampliada en su README. Referencias cruzadas entre áreas usan el prefijo de carpeta y el id en `contradicciones.md` (ej. entrada **CN7** en [notas/contradicciones.md](notas/contradicciones.md)).
 

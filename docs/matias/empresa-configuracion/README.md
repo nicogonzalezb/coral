@@ -18,27 +18,27 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 
 | Sigla | Archivo |
 |-------|---------|
-| OA | `openapi.json` |
-| BF | `docs/docs_billing-fields.md` |
-| QS | `docs/queries-status.md` |
-| AI | `docs/autoincrement.md` |
-| DR | `docs/dian-resolutions.md` |
-| RJ | `docs/docs_response-json.md` |
-| MV | `docs/docs_sandbox_magic-values.md` |
-| CE | `docs/docs_use-cases_common-errors.md` |
-| AG | `ai/AGENTS.md` |
-| SK | `ai/SKILL.md` |
-| PM | `sandbox-quickstart.postman_collection.json` |
-| PMv3 | `postman-documenter-v3.json` |
-| QK | `docs/docs_sandbox_quickstart.md` |
-| IA | `docs/intro-auth.md` |
-| DI | `docs/docs_intro.md` |
+| OA | [openapi.json](https://docs.matias-api.com/openapi.json) |
+| BF | [docs/billing-fields.md](https://docs.matias-api.com/docs/billing-fields.md) |
+| QS | [docs/endpoints/queries-status.md](https://docs.matias-api.com/docs/endpoints/queries-status.md) |
+| AI | [docs/endpoints/autoincrement.md](https://docs.matias-api.com/docs/endpoints/autoincrement.md) |
+| DR | [docs/endpoints/dian-resolutions.md](https://docs.matias-api.com/docs/endpoints/dian-resolutions.md) |
+| RJ | [docs/response-json.md](https://docs.matias-api.com/docs/response-json.md) |
+| MV | [docs/sandbox/magic-values.md](https://docs.matias-api.com/docs/sandbox/magic-values.md) |
+| CE | [docs/use-cases/common-errors.md](https://docs.matias-api.com/docs/use-cases/common-errors.md) |
+| AG | [ai/AGENTS.md](https://docs.matias-api.com/ai/AGENTS.md) |
+| SK | [ai/matias-api-skill/SKILL.md](https://docs.matias-api.com/ai/matias-api-skill/SKILL.md) |
+| PM | [sandbox-quickstart.postman_collection.json](https://docs.matias-api.com/sandbox-quickstart.postman_collection.json) |
+| PMv3 | [Postman Documenter v3](https://documenter.getpostman.com/view/8699065/2s9YyvBLby) |
+| QK | [docs/sandbox/quickstart.md](https://docs.matias-api.com/docs/sandbox/quickstart.md) |
+| IA | [docs/endpoints/intro-auth.md](https://docs.matias-api.com/docs/endpoints/intro-auth.md) |
+| DI | [docs/intro.md](https://docs.matias-api.com/docs/intro.md) |
 | **OV** | Evidencia previa del equipo (2026-09/10); filas **S** fechadas en [contradicciones.md](contradicciones.md) |
-| **CM** | `docs/company.md` |
-| **SW** | `docs/dian-software.md` |
-| **DC** | `docs/digital-certificate.md` |
-| **CY** | `docs/currencies.md` |
-| **TC** | `docs/docs_sandbox_test-cert.md` |
+| **CM** | [docs/endpoints/company.md](https://docs.matias-api.com/docs/endpoints/company.md) |
+| **SW** | [docs/endpoints/dian-software.md](https://docs.matias-api.com/docs/endpoints/dian-software.md) |
+| **DC** | [docs/endpoints/digital-certificate.md](https://docs.matias-api.com/docs/endpoints/digital-certificate.md) |
+| **CY** | [docs/endpoints/currencies.md](https://docs.matias-api.com/docs/endpoints/currencies.md) |
+| **TC** | [docs/sandbox/test-cert.md](https://docs.matias-api.com/docs/sandbox/test-cert.md) |
 
 Siglas adicionales en [facturas/README.md](../facturas/README.md) (IP, PD, ES, GL) no se usan en esta sección.
 

@@ -18,22 +18,22 @@ Documentación para agentes que implementen el adaptador del proveedor (crate `i
 
 | Sigla | Archivo |
 |-------|---------|
-| OA | `openapi.json` |
-| **ER** | `docs/events-radian.md` |
-| **RBW** | `packs/radian-bulk-webhooks.md` (parte RADIAN) |
-| BF | `docs/docs_billing-fields.md` |
-| PD | `docs/public-dian.md` |
-| RJ | `docs/docs_response-json.md` |
-| MV | `docs/docs_sandbox_magic-values.md` |
-| CE | `docs/docs_use-cases_common-errors.md` |
-| AG | `ai/AGENTS.md` |
-| SK | `ai/SKILL.md` |
-| PM | `sandbox-quickstart.postman_collection.json` |
-| PMv3 | `postman-documenter-v3.json` |
-| QK | `docs/docs_sandbox_quickstart.md` |
-| IA | `docs/intro-auth.md` |
-| ES | `docs/email-sending.md` |
-| GL | `docs/docs_glossary.md` |
+| OA | [openapi.json](https://docs.matias-api.com/openapi.json) |
+| **ER** | [docs/endpoints/events-radian.md](https://docs.matias-api.com/docs/endpoints/events-radian.md) |
+| **RBW** | [ai/packs/radian-bulk-webhooks.md](https://docs.matias-api.com/ai/packs/radian-bulk-webhooks.md) (parte RADIAN) |
+| BF | [docs/billing-fields.md](https://docs.matias-api.com/docs/billing-fields.md) |
+| PD | [docs/endpoints/public-dian.md](https://docs.matias-api.com/docs/endpoints/public-dian.md) |
+| RJ | [docs/response-json.md](https://docs.matias-api.com/docs/response-json.md) |
+| MV | [docs/sandbox/magic-values.md](https://docs.matias-api.com/docs/sandbox/magic-values.md) |
+| CE | [docs/use-cases/common-errors.md](https://docs.matias-api.com/docs/use-cases/common-errors.md) |
+| AG | [ai/AGENTS.md](https://docs.matias-api.com/ai/AGENTS.md) |
+| SK | [ai/matias-api-skill/SKILL.md](https://docs.matias-api.com/ai/matias-api-skill/SKILL.md) |
+| PM | [sandbox-quickstart.postman_collection.json](https://docs.matias-api.com/sandbox-quickstart.postman_collection.json) |
+| PMv3 | [Postman Documenter v3](https://documenter.getpostman.com/view/8699065/2s9YyvBLby) |
+| QK | [docs/sandbox/quickstart.md](https://docs.matias-api.com/docs/sandbox/quickstart.md) |
+| IA | [docs/endpoints/intro-auth.md](https://docs.matias-api.com/docs/endpoints/intro-auth.md) |
+| ES | [docs/endpoints/email-sending.md](https://docs.matias-api.com/docs/endpoints/email-sending.md) |
+| GL | [docs/glossary.md](https://docs.matias-api.com/docs/glossary.md) |
 | **OV** | Observaciones verificadas en sandbox (fecha en entradas **SR** con prueba local) |
 
 **Qué fuente manda** cuando difieren (igual que [facturas](../facturas/README.md)):

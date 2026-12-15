@@ -1,0 +1,29 @@
+name: Proponer una funcionalidad
+description: Una idea para coral.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Qué problema resuelve
+      description: Describe la necesidad, no la solución.
+    validations:
+      required: true
+  - type: textarea
+    id: propuesta
+    attributes:
+      label: Propuesta
+      description: Cómo lo resolverías.
+    validations:
+      required: true
+  - type: textarea
+    id: dian
+    attributes:
+      label: Norma o documentación relacionada
+      description: Enlace a la resolución DIAN o a la página de docs.matias-api.com, si aplica.
+  - type: checkboxes
+    id: ayuda
+    attributes:
+      label: Contribución
+      options:
+        - label: Quiero implementarlo yo

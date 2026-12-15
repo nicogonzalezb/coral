@@ -30,27 +30,27 @@ Cupos incluidos en plan Matías (**O** DC:20-25): se acreditan al activar cierto
 
 | Sigla | Archivo |
 |-------|---------|
-| OA | `openapi.json` (API facturación Matías; **no** incluye rutas MATICERTS) |
-| BF | `docs/docs_billing-fields.md` |
-| IP | `docs/invoices-pos.md` |
-| QS | `docs/queries-status.md` |
-| AI | `docs/autoincrement.md` |
-| DR | `docs/dian-resolutions.md` |
-| PD | `docs/public-dian.md` |
-| RJ | `docs/docs_response-json.md` |
-| MV | `docs/docs_sandbox_magic-values.md` |
-| CE | `docs/docs_use-cases_common-errors.md` |
-| AG | `ai/AGENTS.md` |
-| SK | `ai/SKILL.md` |
-| PM | `sandbox-quickstart.postman_collection.json` |
-| PMv3 | `postman-documenter-v3.json` |
-| QK | `docs/docs_sandbox_quickstart.md` |
-| IA | `docs/intro-auth.md` |
-| ES | `docs/email-sending.md` |
-| DI | `docs/docs_intro.md` |
-| GL | `docs/docs_glossary.md` |
-| DC | `docs/digital-certificate.md` (certificado en API facturación) |
-| TE | `packs/troubleshooting-errors.md` |
+| OA | [openapi.json](https://docs.matias-api.com/openapi.json) (API facturación Matías; **no** incluye rutas MATICERTS) |
+| BF | [docs/billing-fields.md](https://docs.matias-api.com/docs/billing-fields.md) |
+| IP | [docs/endpoints/invoices-pos.md](https://docs.matias-api.com/docs/endpoints/invoices-pos.md) |
+| QS | [docs/endpoints/queries-status.md](https://docs.matias-api.com/docs/endpoints/queries-status.md) |
+| AI | [docs/endpoints/autoincrement.md](https://docs.matias-api.com/docs/endpoints/autoincrement.md) |
+| DR | [docs/endpoints/dian-resolutions.md](https://docs.matias-api.com/docs/endpoints/dian-resolutions.md) |
+| PD | [docs/endpoints/public-dian.md](https://docs.matias-api.com/docs/endpoints/public-dian.md) |
+| RJ | [docs/response-json.md](https://docs.matias-api.com/docs/response-json.md) |
+| MV | [docs/sandbox/magic-values.md](https://docs.matias-api.com/docs/sandbox/magic-values.md) |
+| CE | [docs/use-cases/common-errors.md](https://docs.matias-api.com/docs/use-cases/common-errors.md) |
+| AG | [ai/AGENTS.md](https://docs.matias-api.com/ai/AGENTS.md) |
+| SK | [ai/matias-api-skill/SKILL.md](https://docs.matias-api.com/ai/matias-api-skill/SKILL.md) |
+| PM | [sandbox-quickstart.postman_collection.json](https://docs.matias-api.com/sandbox-quickstart.postman_collection.json) |
+| PMv3 | [Postman Documenter v3](https://documenter.getpostman.com/view/8699065/2s9YyvBLby) |
+| QK | [docs/sandbox/quickstart.md](https://docs.matias-api.com/docs/sandbox/quickstart.md) |
+| IA | [docs/endpoints/intro-auth.md](https://docs.matias-api.com/docs/endpoints/intro-auth.md) |
+| ES | [docs/endpoints/email-sending.md](https://docs.matias-api.com/docs/endpoints/email-sending.md) |
+| DI | [docs/intro.md](https://docs.matias-api.com/docs/intro.md) |
+| GL | [docs/glossary.md](https://docs.matias-api.com/docs/glossary.md) |
+| DC | [docs/endpoints/digital-certificate.md](https://docs.matias-api.com/docs/endpoints/digital-certificate.md) (certificado en API facturación) |
+| TE | [ai/packs/troubleshooting-errors.md](https://docs.matias-api.com/ai/packs/troubleshooting-errors.md) |
 | OV-OB | `old/maticerts/maticerts-onboarding.md` (evidencia onboarding/emisión) |
 | OV-PG | `old/maticerts/maticerts-pagos.md` (evidencia pagos y conciliación) |
 | OV-PY | `old/maticerts/maticerts.py` (adaptador administrativo de referencia) |
