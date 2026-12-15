@@ -27,3 +27,13 @@ pub enum InfraError {
     #[error("payload de factura invalido")]
     PayloadInvalido,
 }
+
+pub fn registrar_fallo<E>(mensaje: &'static str) -> impl FnOnce(E) -> InfraError
+where
+    E: std::fmt::Display + Into<InfraError>,
+{
+    move |error| {
+        tracing::error!(error = %error, "{mensaje}");
+        error.into()
+    }
+}

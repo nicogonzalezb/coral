@@ -346,6 +346,7 @@ dependencies = [
  "coral-domain",
  "coral-infra",
  "futures-util",
+ "jsonwebtoken",
  "reqwest",
  "rust_decimal",
  "serde",

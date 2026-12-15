@@ -114,6 +114,8 @@ CORAL_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55432/coral_test cargo tes
 
 Sin `CORAL_TEST_DATABASE_URL`, la prueba de RLS imprime `SKIP` y no verifica nada: antes de integrar cambios de datos o aislamiento, correrla contra PostgreSQL real.
 
+El rol de `CORAL_TEST_DATABASE_URL` tiene que ser superusuario o tener `BYPASSRLS`, porque las pruebas siembran datos saltando RLS; también necesita `CREATEDB` y `CREATEROLE`. Las pruebas crean o actualizan `coral_app` con una clave aleatoria en cada ejecución y fallan si ese rol tiene `SUPERUSER`, `BYPASSRLS`, `CREATEDB` o `CREATEROLE`, o si pertenece a otro rol. Nunca apuntar esta URL a la base de la aplicación. Para usar una rama temporal de Neon: `scripts/test-neon.sh`.
+
 Para que CI no pase en verde omitiendo las pruebas de base de datos, definir `CORAL_REQUIRE_DB_TESTS=1`: si además falta `CORAL_TEST_DATABASE_URL`, las pruebas de PostgreSQL fallan con pánico en lugar de omitirse.
 
 ```bash

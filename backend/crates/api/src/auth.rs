@@ -9,6 +9,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use coral_domain::UsuarioAutenticado;
+use coral_infra::jwks::ClienteJwks;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
@@ -20,7 +21,6 @@ use uuid::Uuid;
 use crate::app::AppState;
 
 const TTL_CACHE_JWKS_SEGUNDOS: u64 = 300;
-const TIMEOUT_HTTP_JWKS_SEGUNDOS: u64 = 10;
 const ESPERA_MINIMA_REFRESCO_FORZADO_SEGUNDOS: u64 = 30;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -44,69 +44,10 @@ pub trait ProveedorJwks: Send + Sync {
     async fn descargar_jwks(&self) -> Result<JwkSet, AuthError>;
 }
 
-pub struct ProveedorJwksHttp {
-    cliente: reqwest::Client,
-    jwks_url: String,
-}
-
-impl ProveedorJwksHttp {
-    pub fn nuevo(jwks_url: String) -> Result<Self, AuthError> {
-        let cliente = reqwest::Client::builder()
-            .timeout(Duration::from_secs(TIMEOUT_HTTP_JWKS_SEGUNDOS))
-            .build()
-            .map_err(|err| {
-                tracing::error!(error = %err, "error al construir cliente HTTP para JWKS");
-                AuthError::JwksInvalido
-            })?;
-
-        Ok(Self { cliente, jwks_url })
-    }
-}
-
 #[async_trait]
-impl ProveedorJwks for ProveedorJwksHttp {
+impl ProveedorJwks for ClienteJwks {
     async fn descargar_jwks(&self) -> Result<JwkSet, AuthError> {
-        tracing::debug!(jwks_url = %self.jwks_url, "solicitando JWKS remoto");
-
-        let respuesta = self
-            .cliente
-            .get(&self.jwks_url)
-            .send()
-            .await
-            .map_err(|err| {
-                tracing::warn!(
-                    jwks_url = %self.jwks_url,
-                    error = %err,
-                    "error de red al descargar JWKS"
-                );
-                AuthError::JwksInvalido
-            })?;
-
-        if !respuesta.status().is_success() {
-            tracing::warn!(
-                jwks_url = %self.jwks_url,
-                status = %respuesta.status(),
-                "respuesta HTTP no exitosa al descargar JWKS"
-            );
-            return Err(AuthError::JwksInvalido);
-        }
-
-        let jwks = respuesta.json::<JwkSet>().await.map_err(|err| {
-            tracing::warn!(
-                jwks_url = %self.jwks_url,
-                error = %err,
-                "error al parsear JSON de JWKS"
-            );
-            AuthError::JwksInvalido
-        })?;
-
-        tracing::info!(
-            jwks_url = %self.jwks_url,
-            cantidad_claves = jwks.keys.len(),
-            "JWKS descargado correctamente"
-        );
-
-        Ok(jwks)
+        self.descargar().await.map_err(|_| AuthError::JwksInvalido)
     }
 }
 
