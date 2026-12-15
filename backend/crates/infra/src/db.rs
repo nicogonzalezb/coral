@@ -5,7 +5,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::error::InfraError;
+use crate::error::{registrar_fallo, InfraError};
 
 pub async fn crear_pool(database_url: &str) -> Result<PgPool, InfraError> {
     let pool = PgPoolOptions::new()
@@ -26,10 +26,9 @@ pub async fn ejecutar_migraciones(pool: &PgPool) -> Result<(), InfraError> {
     sqlx::migrate!("../../migrations")
         .run(pool)
         .await
-        .map_err(|err| {
-            tracing::error!(error = %err, "error al ejecutar migraciones de base de datos");
-            InfraError::from(err)
-        })?;
+        .map_err(registrar_fallo(
+            "error al ejecutar migraciones de base de datos",
+        ))?;
 
     tracing::info!("migraciones de base de datos ejecutadas");
     Ok(())
@@ -39,10 +38,10 @@ pub async fn iniciar_tx_tenant(
     pool: &PgPool,
     contexto: ContextoTenant,
 ) -> Result<Transaction<'_, Postgres>, InfraError> {
-    let mut tx = pool.begin().await.map_err(|err| {
-        tracing::error!(error = %err, "error al iniciar transaccion de tenant");
-        InfraError::from(err)
-    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(registrar_fallo("error al iniciar transaccion de tenant"))?;
 
     let empresa_id = contexto
         .empresa_id()
@@ -57,19 +56,17 @@ pub async fn iniciar_tx_tenant(
         .bind(&empresa_id)
         .execute(&mut *tx)
         .await
-        .map_err(|err| {
-            tracing::error!(error = %err, "error al configurar app.empresa_id en transaccion");
-            InfraError::from(err)
-        })?;
+        .map_err(registrar_fallo(
+            "error al configurar app.empresa_id en transaccion",
+        ))?;
 
     sqlx::query("SELECT set_config('app.usuario_id', $1, true)")
         .bind(&usuario_id)
         .execute(&mut *tx)
         .await
-        .map_err(|err| {
-            tracing::error!(error = %err, "error al configurar app.usuario_id en transaccion");
-            InfraError::from(err)
-        })?;
+        .map_err(registrar_fallo(
+            "error al configurar app.usuario_id en transaccion",
+        ))?;
 
     tracing::debug!(
         empresa_id = ?contexto.empresa_id(),

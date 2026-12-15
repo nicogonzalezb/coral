@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use coral_api::administracion::Administracion;
 use coral_api::app::{construir_router, AppState, ESPERA_LIBERACION};
-use coral_api::auth::{ProveedorJwksHttp, VerificadorJwt};
+use coral_api::auth::VerificadorJwt;
 use coral_api::config::Configuracion;
 use coral_infra::administracion::RepositorioAdministracion;
 use coral_infra::configuracion_emision::PostgresRepositorioConfiguracionEmision;
 use coral_infra::db::crear_pool;
 use coral_infra::facturacion::FabricaProveedorMatias;
 use coral_infra::facturas::RepositorioFacturasPostgres;
+use coral_infra::jwks::ClienteJwks;
 use coral_infra::membresias::PostgresRepositorioMembresias;
 use coral_infra::secretos::{AlmacenSecretosPostgres, CifradorSecretos};
 use tokio::net::TcpListener;
@@ -45,7 +46,7 @@ async fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let almacen = AlmacenSecretosPostgres::nuevo(pool.clone(), cifrador);
     let almacen_administracion = almacen.clone();
-    let proveedor_jwks = Arc::new(ProveedorJwksHttp::nuevo(config.jwks_url.clone())?);
+    let proveedor_jwks = Arc::new(ClienteJwks::nuevo(config.jwks_url.clone())?);
     let verificador_jwt = VerificadorJwt::nuevo(
         proveedor_jwks,
         config.jwt_issuer.clone(),
