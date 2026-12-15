@@ -8,11 +8,15 @@ use crate::db::ejecutar_migraciones;
 
 const ROL_APP: &str = "coral_app";
 static CLAVE_APP: OnceLock<String> = OnceLock::new();
+static ROL_APP_ASEGURADO: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
 fn clave_app() -> &'static str {
     CLAVE_APP.get_or_init(|| format!("Coral_{}", uuid::Uuid::new_v4().simple()))
 }
 const CERROJO_ROL_APP: i64 = 7_311_042;
+const CODIGO_CLAVE_RECHAZADA: &str = "28P01";
+const REINTENTOS_CLAVE_NUEVA: u32 = 20;
+const ESPERA_CLAVE_NUEVA: std::time::Duration = std::time::Duration::from_millis(500);
 
 const VARIABLE_URL: &str = "CORAL_TEST_DATABASE_URL";
 const VARIABLE_REQUERIR: &str = "CORAL_REQUIRE_DB_TESTS";
@@ -104,7 +108,9 @@ pub async fn preparar_pool_app(admin_pool: &PgPool, database_url: &str) -> PgPoo
     ejecutar_migraciones(admin_pool)
         .await
         .expect("ejecutar migraciones");
-    asegurar_rol_app(admin_pool).await;
+    ROL_APP_ASEGURADO
+        .get_or_init(|| asegurar_rol_app(admin_pool))
+        .await;
     otorgar_permisos(admin_pool).await;
     let opciones =
         PgConnectOptions::from_str(database_url).expect("parsear CORAL_TEST_DATABASE_URL");
@@ -126,11 +132,28 @@ async fn exigir_admin_que_salte_rls(admin_pool: &PgPool) {
 
 async fn conectar_como_app(opciones: PgConnectOptions) -> PgPool {
     let app_options = opciones.username(ROL_APP).password(clave_app());
-    PgPoolOptions::new()
-        .max_connections(5)
-        .connect_with(app_options)
-        .await
-        .expect("conectar app_pool como coral_app")
+    let mut reintentos_restantes = REINTENTOS_CLAVE_NUEVA;
+    loop {
+        let resultado = PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(app_options.clone())
+            .await;
+        match resultado {
+            Ok(pool) => return pool,
+            Err(error) if reintentos_restantes > 0 && es_clave_rechazada(&error) => {
+                reintentos_restantes -= 1;
+                tokio::time::sleep(ESPERA_CLAVE_NUEVA).await;
+            }
+            Err(error) => panic!("conectar app_pool como coral_app: {error}"),
+        }
+    }
+}
+
+fn es_clave_rechazada(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|detalle| detalle.code())
+        .is_some_and(|codigo| codigo == CODIGO_CLAVE_RECHAZADA)
 }
 
 async fn asegurar_rol_app(admin_pool: &PgPool) {
@@ -154,7 +177,7 @@ async fn asegurar_rol_app(admin_pool: &PgPool) {
     ))
     .execute(&mut *tx)
     .await
-    .expect("asegurar rol coral_app");
+    .expect("asegurar rol coral_app: el rol de CORAL_TEST_DATABASE_URL debe ser superusuario o haber creado coral_app");
     let privilegiado: bool = sqlx::query_scalar(
         "SELECT r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole
             OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid)

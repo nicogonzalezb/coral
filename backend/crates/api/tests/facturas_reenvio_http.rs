@@ -1,6 +1,7 @@
 mod support;
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -104,6 +105,17 @@ fn remoto(e: &EscenarioEmision, estado: Result<EstadoRemoto, ErrorProveedor>) {
         .lock()
         .unwrap()
         .push(estado);
+}
+
+async fn esperar_hasta(mut condicion: impl FnMut() -> bool) {
+    let limite = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !condicion() {
+        assert!(
+            tokio::time::Instant::now() < limite,
+            "la condicion no se cumplio a tiempo"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 fn emisiones(e: &EscenarioEmision) -> usize {
@@ -507,17 +519,19 @@ async fn resultado_tardio_de_un_envio_viejo_no_pisa_el_reenvio() {
         return;
     };
     let id = id_de_borrador(&e).await;
-    *e.fabrica.estado.demora_emitir.lock().unwrap() = Some(Duration::from_millis(600));
+    let compuerta = Arc::new(tokio::sync::Notify::new());
+    *e.fabrica.estado.compuerta_emitir.lock().unwrap() = Some(compuerta.clone());
     e.fabrica
         .estado
         .encolar_emitir(vec![resultado_rechazado("envio-viejo")]);
     let clave_vieja = clave();
     let tardia = emitir(&e, &id, &clave_vieja);
     let relevo = async {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        esperar_hasta(|| emisiones(&e) == 1).await;
         remoto(&e, Ok(EstadoRemoto::NoEncontrada));
         assert_eq!(conciliar(&e, &id).await.1["status"], "draft");
         dejar_en_submitting(&e, &id).await;
+        compuerta.notify_one();
     };
     let (respuesta, ()) = tokio::join!(tardia, relevo);
     assert_eq!(respuesta.status(), StatusCode::CONFLICT);

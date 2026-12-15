@@ -28,6 +28,7 @@ pub struct EstadoProveedorFalso {
     pub titular: Mutex<String>,
     pub tokens_candidatos: Mutex<Vec<Vec<u8>>>,
     pub demora_emitir: Mutex<Option<Duration>>,
+    pub compuerta_emitir: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub ultima_cantidad_emitida: Mutex<Option<String>>,
     pub envios_anteriores: Mutex<Vec<Option<String>>>,
     pub emitir_colas: Mutex<Vec<ResultadoEmision>>,
@@ -45,6 +46,7 @@ impl EstadoProveedorFalso {
             titular: Mutex::new("900123456".to_owned()),
             tokens_candidatos: Mutex::new(Vec::new()),
             demora_emitir: Mutex::new(None),
+            compuerta_emitir: Mutex::new(None),
             ultima_cantidad_emitida: Mutex::new(None),
             envios_anteriores: Mutex::new(Vec::new()),
             emitir_colas: Mutex::new(vec![resultado_autorizado_default()]),
@@ -157,6 +159,10 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
         let demora = *self.estado.demora_emitir.lock().unwrap();
         if let Some(demora) = demora {
             tokio::time::sleep(demora).await;
+        }
+        let compuerta = self.estado.compuerta_emitir.lock().unwrap().clone();
+        if let Some(compuerta) = compuerta {
+            compuerta.notified().await;
         }
         let mut cola = self.estado.emitir_colas.lock().unwrap();
         if cola.is_empty() {

@@ -505,7 +505,7 @@ async fn emision_termina_aunque_el_cliente_se_desconecte() {
     let inv = crear_borrador(&e).await;
     let id = inv["id"].as_str().unwrap();
     *e.fabrica.estado.demora_emitir.lock().unwrap() = Some(Duration::from_millis(600));
-    let abandonada = e
+    let peticion = e
         .cliente
         .post(format!(
             "{}/companies/{}/invoices/{}/issue",
@@ -513,13 +513,35 @@ async fn emision_termina_aunque_el_cliente_se_desconecte() {
         ))
         .bearer_auth(&e.token)
         .header("Idempotency-Key", Uuid::new_v4().to_string())
-        .timeout(Duration::from_millis(200))
-        .send()
-        .await;
-    assert!(abandonada.is_err());
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+        .send();
+    let abandonada = tokio::spawn(peticion);
+    esperar_hasta(|| contador_emitir(&e) == 1).await;
+    abandonada.abort();
+    assert!(abandonada
+        .await
+        .expect_err("el cliente se desconecta")
+        .is_cancelled());
+    let limite = tokio::time::Instant::now() + LIMITE_ESPERA;
+    while leer_factura(&e, id).await["status"] == "submitting"
+        && tokio::time::Instant::now() < limite
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(leer_factura(&e, id).await["status"], "authorized");
     assert_eq!(contador_emitir(&e), 1);
+}
+
+const LIMITE_ESPERA: Duration = Duration::from_secs(10);
+
+async fn esperar_hasta(mut condicion: impl FnMut() -> bool) {
+    let limite = tokio::time::Instant::now() + LIMITE_ESPERA;
+    while !condicion() {
+        assert!(
+            tokio::time::Instant::now() < limite,
+            "la condicion no se cumplio a tiempo"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]
