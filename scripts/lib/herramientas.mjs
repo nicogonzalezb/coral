@@ -111,6 +111,15 @@ const ordenes = {
     if (iguales.length > 1) terminar(`hay ${iguales.length} proyectos de Neon llamados '${nombre}': usa --neon-proyecto`);
     if (iguales.length === 1) process.stdout.write(iguales[0].id);
   },
+  "org-neon-unica": () => {
+    const datos = JSON.parse(leerEntrada());
+    const lista = Array.isArray(datos) ? datos : (datos.organizations ?? datos.orgs ?? []);
+    if (lista.length > 1) {
+      for (const org of lista) process.stderr.write(`    ${org.id}  ${org.name}\n`);
+      process.exit(1);
+    }
+    if (lista.length === 1) process.stdout.write(lista[0].id);
+  },
   "usuario-por-correo": ([correo]) => {
     const buscado = correo.toLowerCase();
     const usuario = (JSON.parse(leerEntrada()).users ?? []).find((u) => (u.email ?? "").toLowerCase() === buscado);

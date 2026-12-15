@@ -75,7 +75,7 @@ scripts/instalar.sh --modo nube --admin-email tu@correo.com --supabase-ref TU_RE
 scripts/arrancar.sh
 ```
 
-Usa `--urls-ya-configuradas` después de permitir `http://127.0.0.1:5173` en Supabase (Authentication > URL Configuration). También puedes exportar `SUPABASE_ACCESS_TOKEN` y el script lo configura solo. Corre `scripts/instalar.sh --help` para ver todas las opciones.
+Usa `--urls-ya-configuradas` después de permitir `http://127.0.0.1:5173` en Supabase (Authentication > URL Configuration). También puedes exportar `SUPABASE_ACCESS_TOKEN` y el script lo configura solo. Si tu cuenta de Neon tiene varias organizaciones, agrega `--neon-org ID` (`neonctl orgs list`). Corre `scripts/instalar.sh --help` para ver todas las opciones.
 
 El script se puede repetir: reutiliza las claves de `backend/.env`. Guarda una copia de `CORAL_SECRETS_KEY`, porque sin ella no se descifran los secretos guardados.
 

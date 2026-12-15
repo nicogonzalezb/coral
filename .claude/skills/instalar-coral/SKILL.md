@@ -36,7 +36,7 @@ Si la persona usa Linux, usa el gestor de paquetes de su distribución.
 
 `neonctl auth` y `supabase login` abren el navegador y fallan sin una terminal interactiva. Si `neonctl me` o `supabase projects list` fallan, abre una pestaña de terminal para la persona con ese comando (o pídele que lo corra) y espera a que termine.
 
-- **Neon:** si no hay proyecto, el script crea uno llamado `coral`. Si ya hay uno, pásalo con `--neon-proyecto`.
+- **Neon:** el script busca un proyecto llamado `coral` (o el nombre de `--neon-nombre`, por ejemplo `coral-dev`) y lo crea si no existe. También puedes pasar el ID con `--neon-proyecto`. Si la cuenta tiene varias organizaciones, el script se detiene y las lista: pregunta a la persona cuál usar y pásala con `--neon-org`.
 - **Supabase:** busca el proyecto con `supabase projects list`. Si no existe, pregunta antes de crearlo, porque el plan gratuito tiene un límite de proyectos. Pide a la persona que lo cree en su terminal con `supabase projects create coral --org-id ORG --region REGION`: la CLI le pide la contraseña de la base, que así no pasa por el chat ni por la línea de comandos. coral no usa esa base, pero Supabase la exige.
 - **URLs de Auth:** el enlace de invitación solo funciona si Supabase permite `http://127.0.0.1:5173`. Pide a la persona que lo configure en el panel: Authentication > URL Configuration, con Site URL `http://127.0.0.1:5173` y la misma URL en Redirect URLs. Después corre el script con `--urls-ya-configuradas`.
   - **Nunca** pidas un token personal de Supabase en el chat: da acceso a toda la cuenta. Si la persona prefiere usar `SUPABASE_ACCESS_TOKEN`, que exporte el token y corra el script ella misma en su terminal.
@@ -46,7 +46,7 @@ Si la persona usa Linux, usa el gestor de paquetes de su distribución.
 
 ```bash
 scripts/instalar.sh --modo local --admin-email CORREO
-scripts/instalar.sh --modo nube --admin-email CORREO --supabase-ref REF [--neon-proyecto ID] [--urls-ya-configuradas]
+scripts/instalar.sh --modo nube --admin-email CORREO --supabase-ref REF [--neon-org ID] [--neon-nombre NOMBRE] [--neon-proyecto ID] [--urls-ya-configuradas]
 ```
 
 El script se puede repetir sin daño. Reutiliza `CORAL_SECRETS_KEY` y la clave de `coral_app` que ya están en `backend/.env`. Si falla, lee el mensaje de error, corrige la causa y vuelve a correrlo.

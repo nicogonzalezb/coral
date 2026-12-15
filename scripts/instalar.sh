@@ -12,6 +12,8 @@ CONTENEDORES_SOBRANTES="realtime,storage-api,imgproxy,edge-runtime,logflare,vect
 MODO=""
 ADMIN_EMAIL=""
 NEON_PROYECTO=""
+NEON_ORG=""
+NEON_NOMBRE="coral"
 NEON_REGION="aws-us-east-1"
 NEON_ROL=""
 NEON_BASE=""
@@ -23,7 +25,7 @@ uso() {
 Uso:
   scripts/instalar.sh --modo local --admin-email CORREO
   scripts/instalar.sh --modo nube  --admin-email CORREO --supabase-ref REF
-                      [--neon-proyecto ID] [--neon-region REGION] [--neon-rol ROL] [--neon-base BASE]
+                      [--neon-org ID] [--neon-nombre NOMBRE] [--neon-proyecto ID] [--neon-region REGION] [--neon-rol ROL] [--neon-base BASE]
                       [--urls-ya-configuradas]
 
 Modos:
@@ -53,6 +55,8 @@ leer_argumentos() {
     case "$1" in
       --modo) MODO="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
       --admin-email) ADMIN_EMAIL="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
+      --neon-nombre) NEON_NOMBRE="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
+      --neon-org) NEON_ORG="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
       --neon-proyecto) NEON_PROYECTO="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
       --neon-region) NEON_REGION="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
       --neon-rol) NEON_ROL="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
@@ -122,6 +126,7 @@ preparar_claves() {
   CLAVE_APP="$(leer_env CORAL_APP_DB_PASSWORD)"
   [[ "$CLAVE_APP" =~ ^[0-9a-f]{48}$ ]] || CLAVE_APP="$(openssl rand -hex 24)"
   [ -n "$NEON_PROYECTO" ] || NEON_PROYECTO="$(leer_env CORAL_NEON_PROYECTO)"
+  [ -n "$NEON_ORG" ] || NEON_ORG="$(leer_env CORAL_NEON_ORG)"
   [ -n "$NEON_ROL" ] || NEON_ROL="$(leer_env CORAL_NEON_ROL)"
   [ -n "$NEON_BASE" ] || NEON_BASE="$(leer_env CORAL_NEON_BASE)"
 }
@@ -200,6 +205,14 @@ configurar_urls_auth_nube() {
   avisar "Site URL y Redirect URLs actualizadas"
 }
 
+resolver_org_neon() {
+  [ -z "$NEON_ORG" ] || return 0
+  local organizaciones
+  organizaciones="$(neonctl orgs list --output json < /dev/null)" || fallar "no pude listar las organizaciones de Neon"
+  NEON_ORG="$(printf '%s' "$organizaciones" | herramienta org-neon-unica)" \
+    || fallar "tu cuenta de Neon tiene varias organizaciones. Elige una con --neon-org ID (lista arriba)."
+}
+
 preparar_neon() {
   paso "Preparo PostgreSQL en Neon"
   if ! neonctl me >/dev/null 2>&1; then
@@ -207,14 +220,19 @@ preparar_neon() {
     avisar "abro el navegador para que inicies sesión en Neon"
     neonctl auth
   fi
+  local opcion_org=()
   if [ -z "$NEON_PROYECTO" ]; then
-    NEON_PROYECTO="$(neonctl projects list --output json | herramienta proyecto-neon-por-nombre coral)" \
+    resolver_org_neon
+    [ -z "$NEON_ORG" ] || opcion_org=(--org-id "$NEON_ORG")
+    NEON_PROYECTO="$(neonctl projects list "${opcion_org[@]+"${opcion_org[@]}"}" --output json < /dev/null \
+      | herramienta proyecto-neon-por-nombre "$NEON_NOMBRE")" \
       || fallar "no pude listar los proyectos de Neon"
   fi
   if [ -z "$NEON_PROYECTO" ]; then
     local creado
-    creado="$(neonctl projects create --name coral --region-id "$NEON_REGION" --output json)" \
-      || fallar "no pude crear el proyecto 'coral' en Neon"
+    creado="$(neonctl projects create --name "$NEON_NOMBRE" --region-id "$NEON_REGION" \
+      "${opcion_org[@]+"${opcion_org[@]}"}" --output json < /dev/null)" \
+      || fallar "no pude crear el proyecto '$NEON_NOMBRE' en Neon"
     NEON_PROYECTO="$(printf '%s' "$creado" | herramienta json project.id)"
     [ -n "$NEON_ROL" ] || NEON_ROL="$(printf '%s' "$creado" | herramienta json roles.0.name || true)"
     [ -n "$NEON_BASE" ] || NEON_BASE="$(printf '%s' "$creado" | herramienta json databases.0.name || true)"
@@ -225,7 +243,7 @@ preparar_neon() {
   [ -n "$NEON_ROL" ] || NEON_ROL="neondb_owner"
   [ -n "$NEON_BASE" ] || NEON_BASE="neondb"
   URL_PROPIETARIO="$(neonctl connection-string --project-id "$NEON_PROYECTO" \
-    --role-name "$NEON_ROL" --database-name "$NEON_BASE")" \
+    --role-name "$NEON_ROL" --database-name "$NEON_BASE" < /dev/null)" \
     || fallar "no pude obtener la cadena de conexión de Neon (rol $NEON_ROL, base $NEON_BASE). Usa --neon-rol y --neon-base"
 }
 
@@ -308,6 +326,7 @@ escribir_entorno() {
     printf 'CORAL_BOOTSTRAP_ADMIN_ID=%s\n' "$ADMIN_ID"
     printf 'CORAL_CORS_ORIGIN=%s,%s\n' "$URL_INTERFAZ" "$URL_INTERFAZ_ALTERNA"
     if [ "$MODO" = "nube" ]; then
+      printf 'CORAL_NEON_ORG=%s\n' "$NEON_ORG"
       printf 'CORAL_NEON_PROYECTO=%s\n' "$NEON_PROYECTO"
       printf 'CORAL_NEON_ROL=%s\n' "$NEON_ROL"
       printf 'CORAL_NEON_BASE=%s\n' "$NEON_BASE"
