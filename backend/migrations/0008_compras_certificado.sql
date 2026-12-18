@@ -1,0 +1,230 @@
+CREATE TABLE compras_certificado (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    empresa_id UUID NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+    estado TEXT NOT NULL DEFAULT 'pendiente_pago' CHECK (estado IN (
+        'pendiente_pago', 'pagada', 'orden_creada', 'cupo_disponible', 'solicitada',
+        'kyc_pendiente', 'emitida', 'registrada', 'requiere_revision', 'reembolsada', 'cancelada'
+    )),
+    anios SMALLINT NOT NULL CHECK (anios IN (1, 2)),
+    precio_cliente_cop NUMERIC(18, 2) NOT NULL CHECK (precio_cliente_cop > 0),
+    costo_maticerts_cop NUMERIC(18, 2) NULL CHECK (costo_maticerts_cop IS NULL OR costo_maticerts_cop > 0),
+    datos_titular JSONB NOT NULL,
+    terminos_version TEXT NOT NULL CHECK (length(trim(terminos_version)) > 0),
+    terminos_aceptados_at TIMESTAMPTZ NOT NULL,
+    pasarela_preferencia_id TEXT NULL,
+    pasarela_pago_id TEXT NULL,
+    maticerts_orden_id UUID NULL,
+    maticerts_solicitud_id BIGINT NULL CHECK (maticerts_solicitud_id IS NULL OR maticerts_solicitud_id > 0),
+    maticerts_solicitud_uuid UUID NULL,
+    motivo_revision TEXT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_by UUID NOT NULL,
+    CONSTRAINT compras_certificado_empresa_id_id_unica UNIQUE (empresa_id, id),
+    CONSTRAINT compras_certificado_pago_unico UNIQUE (pasarela_pago_id),
+    CONSTRAINT compras_certificado_orden_unica UNIQUE (maticerts_orden_id),
+    CONSTRAINT compras_certificado_solicitud_unica UNIQUE (maticerts_solicitud_uuid),
+    CONSTRAINT compras_certificado_pagada_requiere_pago CHECK (
+        estado IN ('pendiente_pago', 'cancelada') OR pasarela_pago_id IS NOT NULL
+    ),
+    CONSTRAINT compras_certificado_orden_requiere_costo CHECK (
+        maticerts_orden_id IS NULL OR costo_maticerts_cop IS NOT NULL
+    ),
+    CONSTRAINT compras_certificado_solicitud_completa CHECK (
+        (maticerts_solicitud_id IS NULL) = (maticerts_solicitud_uuid IS NULL)
+    ),
+    CONSTRAINT compras_certificado_revision_requiere_motivo CHECK (
+        estado <> 'requiere_revision' OR motivo_revision IS NOT NULL
+    )
+);
+
+CREATE INDEX ix_compras_certificado_empresa_created
+    ON compras_certificado (empresa_id, created_at DESC);
+
+CREATE INDEX ix_compras_certificado_estado
+    ON compras_certificado (empresa_id, estado);
+
+CREATE TABLE compras_certificado_eventos (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    empresa_id UUID NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+    compra_id UUID NOT NULL,
+    CONSTRAINT compras_certificado_eventos_compra_fk FOREIGN KEY (empresa_id, compra_id)
+        REFERENCES compras_certificado (empresa_id, id) ON DELETE CASCADE,
+    evento TEXT NOT NULL CHECK (length(trim(evento)) > 0),
+    detalle TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX ix_compras_certificado_eventos_compra
+    ON compras_certificado_eventos (empresa_id, compra_id, created_at DESC);
+
+CREATE FUNCTION compra_certificado_transicion_permitida(desde text, hacia text) RETURNS boolean
+    LANGUAGE sql
+    IMMUTABLE
+AS $$
+    SELECT CASE
+        WHEN desde = hacia THEN true
+        WHEN desde = 'pendiente_pago' AND hacia IN ('pagada', 'cancelada') THEN true
+        WHEN desde = 'pagada' AND hacia IN ('orden_creada', 'requiere_revision') THEN true
+        WHEN desde = 'orden_creada' AND hacia IN ('cupo_disponible', 'requiere_revision') THEN true
+        WHEN desde = 'cupo_disponible' AND hacia IN ('solicitada', 'requiere_revision') THEN true
+        WHEN desde = 'solicitada' AND hacia IN ('kyc_pendiente', 'requiere_revision') THEN true
+        WHEN desde = 'kyc_pendiente' AND hacia IN ('emitida', 'requiere_revision') THEN true
+        WHEN desde = 'emitida' AND hacia IN ('registrada', 'requiere_revision') THEN true
+        WHEN desde = 'requiere_revision' AND hacia IN (
+            'pagada', 'orden_creada', 'cupo_disponible', 'solicitada',
+            'kyc_pendiente', 'emitida', 'registrada', 'reembolsada'
+        ) THEN true
+        ELSE false
+    END;
+$$;
+
+CREATE FUNCTION compras_certificado_forzar_inicio() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    NEW.estado := 'pendiente_pago';
+    NEW.pasarela_pago_id := NULL;
+    NEW.maticerts_orden_id := NULL;
+    NEW.costo_maticerts_cop := NULL;
+    NEW.maticerts_solicitud_id := NULL;
+    NEW.maticerts_solicitud_uuid := NULL;
+    NEW.motivo_revision := NULL;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER compras_certificado_insert_inicial
+    BEFORE INSERT ON compras_certificado
+    FOR EACH ROW
+    EXECUTE FUNCTION compras_certificado_forzar_inicio();
+
+CREATE FUNCTION impedir_cambio_compra_certificado() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        IF OLD.estado <> 'pendiente_pago' THEN
+            RAISE EXCEPTION 'compra de certificado pagada no se puede eliminar'
+                USING ERRCODE = 'check_violation';
+        END IF;
+        RETURN OLD;
+    END IF;
+
+    IF NEW.id IS DISTINCT FROM OLD.id
+        OR NEW.empresa_id IS DISTINCT FROM OLD.empresa_id
+        OR NEW.created_by IS DISTINCT FROM OLD.created_by
+        OR NEW.created_at IS DISTINCT FROM OLD.created_at
+        OR NEW.anios IS DISTINCT FROM OLD.anios
+        OR NEW.terminos_version IS DISTINCT FROM OLD.terminos_version
+        OR NEW.terminos_aceptados_at IS DISTINCT FROM OLD.terminos_aceptados_at THEN
+        RAISE EXCEPTION 'campos inmutables de compra de certificado no se pueden cambiar'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF OLD.estado IN ('registrada', 'reembolsada', 'cancelada') THEN
+        RAISE EXCEPTION 'compra de certificado finalizada no se puede modificar'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF OLD.estado IS DISTINCT FROM NEW.estado
+        AND NOT public.compra_certificado_transicion_permitida(OLD.estado, NEW.estado) THEN
+        RAISE EXCEPTION 'transicion de estado de compra de certificado no permitida'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF OLD.estado <> 'pendiente_pago' THEN
+        IF NEW.precio_cliente_cop IS DISTINCT FROM OLD.precio_cliente_cop
+            OR NEW.datos_titular IS DISTINCT FROM OLD.datos_titular
+            OR NEW.pasarela_preferencia_id IS DISTINCT FROM OLD.pasarela_preferencia_id THEN
+            RAISE EXCEPTION 'precio y datos del titular quedan fijos despues del pago'
+                USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
+
+    IF OLD.pasarela_pago_id IS NOT NULL
+        AND NEW.pasarela_pago_id IS DISTINCT FROM OLD.pasarela_pago_id THEN
+        RAISE EXCEPTION 'pago de pasarela ya fijado no se puede cambiar'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF OLD.maticerts_orden_id IS NOT NULL
+        AND (NEW.maticerts_orden_id IS DISTINCT FROM OLD.maticerts_orden_id
+             OR NEW.costo_maticerts_cop IS DISTINCT FROM OLD.costo_maticerts_cop) THEN
+        RAISE EXCEPTION 'orden MATICERTS ya fijada no se puede cambiar'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF OLD.maticerts_solicitud_uuid IS NOT NULL
+        AND (NEW.maticerts_solicitud_uuid IS DISTINCT FROM OLD.maticerts_solicitud_uuid
+             OR NEW.maticerts_solicitud_id IS DISTINCT FROM OLD.maticerts_solicitud_id) THEN
+        RAISE EXCEPTION 'solicitud MATICERTS ya fijada no se puede cambiar'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF NEW.estado <> 'requiere_revision' THEN
+        NEW.motivo_revision := NULL;
+    END IF;
+
+    NEW.updated_at := now();
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER compras_certificado_inmutabilidad
+    BEFORE UPDATE OR DELETE ON compras_certificado
+    FOR EACH ROW
+    EXECUTE FUNCTION impedir_cambio_compra_certificado();
+
+CREATE FUNCTION impedir_cambio_compra_certificado_evento() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    RAISE EXCEPTION 'evento de compra de certificado no se puede modificar ni eliminar'
+        USING ERRCODE = 'check_violation';
+END;
+$$;
+
+CREATE TRIGGER compras_certificado_eventos_solo_insert
+    BEFORE UPDATE OR DELETE ON compras_certificado_eventos
+    FOR EACH ROW
+    EXECUTE FUNCTION impedir_cambio_compra_certificado_evento();
+
+ALTER TABLE compras_certificado ENABLE ROW LEVEL SECURITY;
+ALTER TABLE compras_certificado FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE compras_certificado_eventos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE compras_certificado_eventos FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY compras_certificado_all ON compras_certificado
+    FOR ALL
+    USING (
+        empresa_id = NULLIF(current_setting('app.empresa_id', true), '')::uuid
+    )
+    WITH CHECK (
+        empresa_id = NULLIF(current_setting('app.empresa_id', true), '')::uuid
+    );
+
+CREATE POLICY compras_certificado_eventos_select ON compras_certificado_eventos
+    FOR SELECT
+    USING (
+        empresa_id = NULLIF(current_setting('app.empresa_id', true), '')::uuid
+    );
+
+CREATE POLICY compras_certificado_eventos_insert ON compras_certificado_eventos
+    FOR INSERT
+    WITH CHECK (
+        empresa_id = NULLIF(current_setting('app.empresa_id', true), '')::uuid
+    );
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'coral_app') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE compras_certificado TO coral_app;
+        GRANT SELECT, INSERT ON TABLE compras_certificado_eventos TO coral_app;
+    END IF;
+END
+$$;

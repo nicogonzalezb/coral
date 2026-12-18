@@ -1,0 +1,445 @@
+mod common;
+
+use coral_domain::{Ambiente, ContextoTenant};
+use coral_infra::db::{crear_pool, iniciar_tx_tenant};
+use serde_json::json;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+const CHECK_VIOLATION: &str = "23514";
+
+struct Escenario {
+    app_pool: PgPool,
+    empresa_a: Uuid,
+    empresa_b: Uuid,
+    usuario_a: Uuid,
+    compra_a: Uuid,
+}
+
+async fn preparar_escenario() -> Option<Escenario> {
+    let database_url = common::url_base_de_pruebas()?;
+    let admin_pool = crear_pool(&database_url).await.expect("pool admin");
+    let app_pool = common::preparar_pool_app(&admin_pool, &database_url).await;
+    let empresa_a = Uuid::new_v4();
+    let empresa_b = Uuid::new_v4();
+    let usuario_a = Uuid::new_v4();
+    insertar_empresa(&app_pool, empresa_a, usuario_a).await;
+    insertar_empresa(&app_pool, empresa_b, Uuid::new_v4()).await;
+    let compra_a = insertar_compra(&app_pool, empresa_a, usuario_a).await;
+    Some(Escenario {
+        app_pool,
+        empresa_a,
+        empresa_b,
+        usuario_a,
+        compra_a,
+    })
+}
+
+async fn insertar_empresa(app_pool: &PgPool, empresa_id: Uuid, usuario_id: Uuid) {
+    let nit = format!("{:09}", Uuid::new_v4().as_u128() % 1_000_000_000);
+    let mut tx = iniciar_tx_tenant(app_pool, ContextoTenant::solo_empresa(empresa_id))
+        .await
+        .expect("tx empresa");
+    sqlx::query(
+        "INSERT INTO empresas (id, nit, dv, razon_social, ambiente) VALUES ($1, $2, '7', 'Empresa Prueba', $3)",
+    )
+    .bind(empresa_id)
+    .bind(nit)
+    .bind(Ambiente::Habilitacion.como_db())
+    .execute(&mut *tx)
+    .await
+    .expect("insert empresa");
+    sqlx::query(
+        "INSERT INTO usuarios_empresa (empresa_id, usuario_id, rol) VALUES ($1, $2, 'admin')",
+    )
+    .bind(empresa_id)
+    .bind(usuario_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert membresia");
+    tx.commit().await.expect("commit empresa");
+}
+
+async fn insertar_compra(app_pool: &PgPool, empresa_id: Uuid, usuario_id: Uuid) -> Uuid {
+    let mut tx = iniciar_tx_tenant(app_pool, ContextoTenant::solo_empresa(empresa_id))
+        .await
+        .expect("tx compra");
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO compras_certificado
+            (empresa_id, anios, precio_cliente_cop, datos_titular, terminos_version, terminos_aceptados_at, created_by)
+         VALUES ($1, 1, 160000.00, $2, 'v1.0', now(), $3)
+         RETURNING id",
+    )
+    .bind(empresa_id)
+    .bind(json!({"dni": "900000001", "company_name": "Titular Ficticio"}))
+    .bind(usuario_id)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("insert compra");
+    tx.commit().await.expect("commit compra");
+    id
+}
+
+async fn ejecutar(
+    app_pool: &PgPool,
+    empresa_id: Uuid,
+    compra_id: Uuid,
+    sql: &str,
+) -> Result<u64, sqlx::Error> {
+    let mut tx = iniciar_tx_tenant(app_pool, ContextoTenant::solo_empresa(empresa_id))
+        .await
+        .expect("tx ejecutar");
+    let resultado = sqlx::query(sql).bind(compra_id).execute(&mut *tx).await;
+    match resultado {
+        Ok(filas) => {
+            tx.commit().await.expect("commit ejecutar");
+            Ok(filas.rows_affected())
+        }
+        Err(err) => {
+            tx.rollback().await.expect("rollback ejecutar");
+            Err(err)
+        }
+    }
+}
+
+async fn ejecutar_ok(app_pool: &PgPool, empresa_id: Uuid, compra_id: Uuid, sql: &str) {
+    let filas = ejecutar(app_pool, empresa_id, compra_id, sql)
+        .await
+        .unwrap_or_else(|err| panic!("debia funcionar: {sql}: {err}"));
+    assert_eq!(filas, 1, "debia cambiar una fila: {sql}");
+}
+
+async fn ejecutar_rechazado(
+    app_pool: &PgPool,
+    empresa_id: Uuid,
+    compra_id: Uuid,
+    sql: &str,
+    mensaje_esperado: &str,
+) {
+    let err = ejecutar(app_pool, empresa_id, compra_id, sql)
+        .await
+        .expect_err("debia fallar");
+    let detalle = err.as_database_error().expect("error de base");
+    assert_eq!(
+        detalle.code().as_deref(),
+        Some(CHECK_VIOLATION),
+        "{detalle}"
+    );
+    assert!(
+        detalle.message().contains(mensaje_esperado),
+        "mensaje: {}",
+        detalle.message()
+    );
+}
+
+async fn leer_estado(app_pool: &PgPool, empresa_id: Uuid, compra_id: Uuid) -> String {
+    let mut tx = iniciar_tx_tenant(app_pool, ContextoTenant::solo_empresa(empresa_id))
+        .await
+        .expect("tx leer");
+    let estado = sqlx::query_scalar("SELECT estado FROM compras_certificado WHERE id = $1")
+        .bind(compra_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("leer estado");
+    tx.commit().await.expect("commit leer");
+    estado
+}
+
+const A_PAGADA: &str = "UPDATE compras_certificado SET estado = 'pagada', pasarela_pago_id = 'pago-' || id::text WHERE id = $1";
+const A_ORDEN_CREADA: &str = "UPDATE compras_certificado SET estado = 'orden_creada', maticerts_orden_id = gen_random_uuid(), costo_maticerts_cop = 135000.00 WHERE id = $1";
+const A_CUPO: &str = "UPDATE compras_certificado SET estado = 'cupo_disponible' WHERE id = $1";
+const A_SOLICITADA: &str = "UPDATE compras_certificado SET estado = 'solicitada', maticerts_solicitud_id = 42, maticerts_solicitud_uuid = gen_random_uuid() WHERE id = $1";
+const A_KYC: &str = "UPDATE compras_certificado SET estado = 'kyc_pendiente' WHERE id = $1";
+const A_EMITIDA: &str = "UPDATE compras_certificado SET estado = 'emitida' WHERE id = $1";
+const A_REGISTRADA: &str = "UPDATE compras_certificado SET estado = 'registrada' WHERE id = $1";
+
+#[tokio::test]
+async fn compras_certificado_aisladas_por_empresa() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_b))
+        .await
+        .expect("tx b");
+    let visibles: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM compras_certificado WHERE id = $1")
+            .bind(e.compra_a)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("contar");
+    assert_eq!(visibles, 0);
+    let insercion = sqlx::query(
+        "INSERT INTO compras_certificado
+            (empresa_id, anios, precio_cliente_cop, datos_titular, terminos_version, terminos_aceptados_at, created_by)
+         VALUES ($1, 1, 1.00, '{}', 'v1.0', now(), $2)",
+    )
+    .bind(e.empresa_a)
+    .bind(e.usuario_a)
+    .execute(&mut *tx)
+    .await;
+    assert!(insercion.is_err(), "insert cruzado debia fallar por RLS");
+    tx.rollback().await.expect("rollback");
+
+    let filas = ejecutar(&e.app_pool, e.empresa_b, e.compra_a, A_CUPO)
+        .await
+        .expect("update cruzado no falla, solo no ve filas");
+    assert_eq!(filas, 0);
+}
+
+#[tokio::test]
+async fn compra_nueva_siempre_empieza_pendiente_y_sin_referencias() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx a");
+    let (estado, pago, orden): (String, Option<String>, Option<Uuid>) = sqlx::query_as(
+        "INSERT INTO compras_certificado
+            (empresa_id, estado, anios, precio_cliente_cop, datos_titular, terminos_version,
+             terminos_aceptados_at, pasarela_pago_id, maticerts_orden_id, costo_maticerts_cop, created_by)
+         VALUES ($1, 'registrada', 2, 250000.00, '{}', 'v1.0', now(), 'pago-falso', gen_random_uuid(), 1.00, $2)
+         RETURNING estado, pasarela_pago_id, maticerts_orden_id",
+    )
+    .bind(e.empresa_a)
+    .bind(e.usuario_a)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("insert");
+    tx.rollback().await.expect("rollback");
+    assert_eq!(estado, "pendiente_pago");
+    assert_eq!(pago, None);
+    assert_eq!(orden, None);
+}
+
+#[tokio::test]
+async fn flujo_completo_llega_a_registrada_y_queda_inmutable() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    for paso in [
+        A_PAGADA,
+        A_ORDEN_CREADA,
+        A_CUPO,
+        A_SOLICITADA,
+        A_KYC,
+        A_EMITIDA,
+        A_REGISTRADA,
+    ] {
+        ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, paso).await;
+    }
+    assert_eq!(
+        leer_estado(&e.app_pool, e.empresa_a, e.compra_a).await,
+        "registrada"
+    );
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = 'x' WHERE id = $1",
+        "finalizada",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn transicion_que_salta_pasos_se_rechaza() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'cupo_disponible', pasarela_pago_id = 'p' WHERE id = $1",
+        "no permitida",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn pagada_exige_referencia_de_pago() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'pagada' WHERE id = $1",
+    )
+    .await
+    .expect_err("debia fallar");
+    let detalle = err.as_database_error().expect("error de base");
+    assert_eq!(
+        detalle.constraint(),
+        Some("compras_certificado_pagada_requiere_pago")
+    );
+}
+
+#[tokio::test]
+async fn precio_y_titular_quedan_fijos_despues_del_pago() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET precio_cliente_cop = 170000.00 WHERE id = $1",
+    )
+    .await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_PAGADA).await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET precio_cliente_cop = 1.00 WHERE id = $1",
+        "quedan fijos",
+    )
+    .await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET datos_titular = '{}' WHERE id = $1",
+        "quedan fijos",
+    )
+    .await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET pasarela_pago_id = 'otro' WHERE id = $1",
+        "pago de pasarela ya fijado",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn orden_maticerts_fijada_no_se_reemplaza() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_PAGADA).await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_ORDEN_CREADA).await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET maticerts_orden_id = gen_random_uuid() WHERE id = $1",
+        "orden MATICERTS ya fijada",
+    )
+    .await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET costo_maticerts_cop = 1.00 WHERE id = $1",
+        "orden MATICERTS ya fijada",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn revision_exige_motivo_y_lo_limpia_al_salir() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_PAGADA).await;
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'requiere_revision' WHERE id = $1",
+    )
+    .await
+    .expect_err("debia fallar sin motivo");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_revision_requiere_motivo")
+    );
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = 'orden incierta' WHERE id = $1",
+    )
+    .await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_ORDEN_CREADA).await;
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx leer");
+    let motivo: Option<String> =
+        sqlx::query_scalar("SELECT motivo_revision FROM compras_certificado WHERE id = $1")
+            .bind(e.compra_a)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("leer motivo");
+    tx.commit().await.expect("commit");
+    assert_eq!(motivo, None);
+}
+
+#[tokio::test]
+async fn solo_se_elimina_una_compra_sin_pagar() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let otra = insertar_compra(&e.app_pool, e.empresa_a, e.usuario_a).await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        otra,
+        "DELETE FROM compras_certificado WHERE id = $1",
+    )
+    .await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_PAGADA).await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "DELETE FROM compras_certificado WHERE id = $1",
+        "no se puede eliminar",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn eventos_solo_se_insertan_y_no_cruzan_empresas() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "INSERT INTO compras_certificado_eventos (empresa_id, compra_id, evento, detalle)
+         SELECT empresa_id, id, 'creada', 'compra creada' FROM compras_certificado WHERE id = $1",
+    )
+    .await;
+    let filas = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado_eventos SET detalle = 'x' WHERE compra_id = $1",
+    )
+    .await;
+    assert!(filas.is_err(), "update de evento debia fallar");
+
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_b))
+        .await
+        .expect("tx b");
+    let cruzado = sqlx::query(
+        "INSERT INTO compras_certificado_eventos (empresa_id, compra_id, evento, detalle)
+         VALUES ($1, $2, 'falso', 'evento cruzado')",
+    )
+    .bind(e.empresa_b)
+    .bind(e.compra_a)
+    .execute(&mut *tx)
+    .await;
+    assert!(
+        cruzado.is_err(),
+        "evento hacia compra de otra empresa debia fallar"
+    );
+    tx.rollback().await.expect("rollback");
+}
