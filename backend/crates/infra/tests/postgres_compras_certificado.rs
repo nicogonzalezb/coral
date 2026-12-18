@@ -7,8 +7,10 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 const CHECK_VIOLATION: &str = "23514";
+const PERMISO_DENEGADO: &str = "42501";
 
 struct Escenario {
+    admin_pool: PgPool,
     app_pool: PgPool,
     empresa_a: Uuid,
     empresa_b: Uuid,
@@ -27,6 +29,7 @@ async fn preparar_escenario() -> Option<Escenario> {
     insertar_empresa(&app_pool, empresa_b, Uuid::new_v4()).await;
     let compra_a = insertar_compra(&app_pool, empresa_a, usuario_a).await;
     Some(Escenario {
+        admin_pool,
         app_pool,
         empresa_a,
         empresa_b,
@@ -381,27 +384,189 @@ async fn revision_exige_motivo_y_lo_limpia_al_salir() {
 }
 
 #[tokio::test]
-async fn solo_se_elimina_una_compra_sin_pagar() {
+async fn la_aplicacion_no_puede_eliminar_compras() {
     let Some(e) = preparar_escenario().await else {
         return;
     };
-    let otra = insertar_compra(&e.app_pool, e.empresa_a, e.usuario_a).await;
-    ejecutar_ok(
-        &e.app_pool,
-        e.empresa_a,
-        otra,
-        "DELETE FROM compras_certificado WHERE id = $1",
-    )
-    .await;
-    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_PAGADA).await;
-    ejecutar_rechazado(
+    let err = ejecutar(
         &e.app_pool,
         e.empresa_a,
         e.compra_a,
         "DELETE FROM compras_certificado WHERE id = $1",
-        "no se puede eliminar",
+    )
+    .await
+    .expect_err("coral_app no tiene DELETE");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.code()).as_deref(),
+        Some(PERMISO_DENEGADO)
+    );
+}
+
+#[tokio::test]
+async fn solo_se_elimina_una_compra_sin_cobro_iniciado() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let sin_cobro = insertar_compra(&e.app_pool, e.empresa_a, e.usuario_a).await;
+    let con_preferencia = insertar_compra(&e.app_pool, e.empresa_a, e.usuario_a).await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        con_preferencia,
+        "UPDATE compras_certificado SET pasarela_preferencia_id = 'pref-ficticia' WHERE id = $1",
     )
     .await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_PAGADA).await;
+
+    let borrar = "DELETE FROM compras_certificado WHERE id = $1";
+    let filas = sqlx::query(borrar)
+        .bind(sin_cobro)
+        .execute(&e.admin_pool)
+        .await
+        .expect("borrar compra sin cobro");
+    assert_eq!(filas.rows_affected(), 1);
+    for compra in [con_preferencia, e.compra_a] {
+        let err = sqlx::query(borrar)
+            .bind(compra)
+            .execute(&e.admin_pool)
+            .await
+            .expect_err("debia rechazar el borrado");
+        let detalle = err.as_database_error().expect("error de base");
+        assert_eq!(detalle.code().as_deref(), Some(CHECK_VIOLATION));
+        assert!(detalle.message().contains("cobro iniciado"));
+    }
+}
+
+#[tokio::test]
+async fn compra_con_orden_no_vuelve_a_pagada_desde_revision() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_PAGADA).await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_ORDEN_CREADA).await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = 'kyc vencido' WHERE id = $1",
+    )
+    .await;
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'pagada' WHERE id = $1",
+    )
+    .await
+    .expect_err("no debe volver a pagada con orden");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_estado_coherente_con_referencias")
+    );
+}
+
+#[tokio::test]
+async fn estado_avanzado_exige_sus_referencias() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_PAGADA).await;
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'orden_creada' WHERE id = $1",
+    )
+    .await
+    .expect_err("orden_creada sin orden debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_estado_coherente_con_referencias")
+    );
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_ORDEN_CREADA).await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_CUPO).await;
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'solicitada' WHERE id = $1",
+    )
+    .await
+    .expect_err("solicitada sin solicitud debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_estado_coherente_con_referencias")
+    );
+}
+
+#[tokio::test]
+async fn pago_tardio_de_compra_cancelada_va_a_revision() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'cancelada' WHERE id = $1",
+    )
+    .await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'pagada', pasarela_pago_id = 'tardio' WHERE id = $1",
+        "no permitida",
+    )
+    .await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', pasarela_pago_id = 'tardio', motivo_revision = 'pago tardio' WHERE id = $1",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn precio_queda_fijo_desde_la_preferencia_de_pago() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET pasarela_preferencia_id = 'pref-ficticia' WHERE id = $1",
+    )
+    .await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET precio_cliente_cop = 1.00 WHERE id = $1",
+        "quedan fijos",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn datos_del_titular_deben_ser_un_objeto() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET datos_titular = '[]' WHERE id = $1",
+    )
+    .await
+    .expect_err("arreglo debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.code()).as_deref(),
+        Some(CHECK_VIOLATION)
+    );
 }
 
 #[tokio::test]

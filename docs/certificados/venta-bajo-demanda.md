@@ -52,6 +52,7 @@ stateDiagram-v2
     [*] --> pendiente_pago
     pendiente_pago --> pagada
     pendiente_pago --> cancelada
+    cancelada --> requiere_revision
     pagada --> orden_creada
     orden_creada --> cupo_disponible
     cupo_disponible --> solicitada
@@ -80,9 +81,9 @@ stateDiagram-v2
 | `registrada` | Certificado activo en Matías facturación. Estado final. | coral |
 | `requiere_revision` | Resultado incierto o fallo. Una persona concilia antes de seguir. | Cualquier paso |
 | `reembolsada` | Se devolvió el dinero al cliente. Estado final. | Súper admin |
-| `cancelada` | El cliente no pagó. Estado final. | Cliente o vencimiento |
+| `cancelada` | El cliente no pagó. Solo sale a `requiere_revision` si llega un pago tardío. | Cliente o vencimiento |
 
-`requiere_revision` vuelve al estado que corresponde después de la conciliación. Las transiciones permitidas están en la función `compra_certificado_transicion_permitida` de la migración `0008`.
+`requiere_revision` vuelve al estado que corresponde después de la conciliación. La base no deja volver a un estado anterior a las referencias que ya existen: una compra con orden MATICERTS no vuelve a `pagada`, porque eso permitiría crear una segunda orden. Las transiciones permitidas están en la función `compra_certificado_transicion_permitida` y la coherencia en la restricción `compras_certificado_estado_coherente_con_referencias`, ambas en la migración `0008`.
 
 ## Reglas de seguridad y dinero
 
@@ -90,9 +91,10 @@ stateDiagram-v2
 2. El webhook llega sin contexto de empresa. `external_reference` lleva `empresa_id` y `compra_id`; coral abre la transacción con ese contexto y verifica que la compra exista en esa empresa.
 3. `POST /orders` con resultado incierto: la compra pasa a `requiere_revision`. No se crea otra orden sin conciliar (**CZ8**).
 4. Una compra tiene como máximo una orden MATICERTS. Restricción única en base.
-5. El precio cobrado al cliente y el costo MATICERTS quedan fijos después del pago.
-6. Antes de `POST .../issue`, siempre `GET .../issuance` (**CZ10**). La descarga usa el UUID de la solicitud (**CZ7**).
-7. Logs estructurados en cada paso, sin tokens, PIN, `payment_token`, `p12_base64` ni respuestas crudas.
+5. El precio y los datos del titular quedan fijos desde que existe la preferencia de pago. El costo MATICERTS queda fijo con la orden.
+6. Una compra nunca se borra si el cobro ya empezó; se cancela. `coral_app` no tiene permiso `DELETE` sobre la tabla.
+7. Antes de `POST .../issue`, siempre `GET .../issuance` (**CZ10**). La descarga usa el UUID de la solicitud (**CZ7**).
+8. Logs estructurados en cada paso, sin tokens, PIN, `payment_token`, `p12_base64` ni respuestas crudas.
 
 ## Bloqueos externos
 

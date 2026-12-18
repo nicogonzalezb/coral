@@ -8,7 +8,7 @@ CREATE TABLE compras_certificado (
     anios SMALLINT NOT NULL CHECK (anios IN (1, 2)),
     precio_cliente_cop NUMERIC(18, 2) NOT NULL CHECK (precio_cliente_cop > 0),
     costo_maticerts_cop NUMERIC(18, 2) NULL CHECK (costo_maticerts_cop IS NULL OR costo_maticerts_cop > 0),
-    datos_titular JSONB NOT NULL,
+    datos_titular JSONB NOT NULL CHECK (jsonb_typeof(datos_titular) = 'object'),
     terminos_version TEXT NOT NULL CHECK (length(trim(terminos_version)) > 0),
     terminos_aceptados_at TIMESTAMPTZ NOT NULL,
     pasarela_preferencia_id TEXT NULL,
@@ -32,6 +32,17 @@ CREATE TABLE compras_certificado (
     ),
     CONSTRAINT compras_certificado_solicitud_completa CHECK (
         (maticerts_solicitud_id IS NULL) = (maticerts_solicitud_uuid IS NULL)
+    ),
+    CONSTRAINT compras_certificado_estado_coherente_con_referencias CHECK (
+        CASE
+            WHEN estado IN ('pendiente_pago', 'cancelada', 'pagada') THEN
+                maticerts_orden_id IS NULL AND maticerts_solicitud_uuid IS NULL
+            WHEN estado IN ('orden_creada', 'cupo_disponible') THEN
+                maticerts_orden_id IS NOT NULL AND maticerts_solicitud_uuid IS NULL
+            WHEN estado IN ('solicitada', 'kyc_pendiente', 'emitida', 'registrada') THEN
+                maticerts_orden_id IS NOT NULL AND maticerts_solicitud_uuid IS NOT NULL
+            ELSE true
+        END
     ),
     CONSTRAINT compras_certificado_revision_requiere_motivo CHECK (
         estado <> 'requiere_revision' OR motivo_revision IS NOT NULL
@@ -65,6 +76,7 @@ AS $$
     SELECT CASE
         WHEN desde = hacia THEN true
         WHEN desde = 'pendiente_pago' AND hacia IN ('pagada', 'cancelada') THEN true
+        WHEN desde = 'cancelada' AND hacia = 'requiere_revision' THEN true
         WHEN desde = 'pagada' AND hacia IN ('orden_creada', 'requiere_revision') THEN true
         WHEN desde = 'orden_creada' AND hacia IN ('cupo_disponible', 'requiere_revision') THEN true
         WHEN desde = 'cupo_disponible' AND hacia IN ('solicitada', 'requiere_revision') THEN true
@@ -106,8 +118,8 @@ CREATE FUNCTION impedir_cambio_compra_certificado() RETURNS trigger
 AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        IF OLD.estado <> 'pendiente_pago' THEN
-            RAISE EXCEPTION 'compra de certificado pagada no se puede eliminar'
+        IF OLD.estado <> 'pendiente_pago' OR OLD.pasarela_preferencia_id IS NOT NULL THEN
+            RAISE EXCEPTION 'compra de certificado con cobro iniciado no se puede eliminar'
                 USING ERRCODE = 'check_violation';
         END IF;
         RETURN OLD;
@@ -124,7 +136,7 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    IF OLD.estado IN ('registrada', 'reembolsada', 'cancelada') THEN
+    IF OLD.estado IN ('registrada', 'reembolsada') THEN
         RAISE EXCEPTION 'compra de certificado finalizada no se puede modificar'
             USING ERRCODE = 'check_violation';
     END IF;
@@ -135,11 +147,11 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    IF OLD.estado <> 'pendiente_pago' THEN
+    IF OLD.estado <> 'pendiente_pago' OR OLD.pasarela_preferencia_id IS NOT NULL THEN
         IF NEW.precio_cliente_cop IS DISTINCT FROM OLD.precio_cliente_cop
             OR NEW.datos_titular IS DISTINCT FROM OLD.datos_titular
             OR NEW.pasarela_preferencia_id IS DISTINCT FROM OLD.pasarela_preferencia_id THEN
-            RAISE EXCEPTION 'precio y datos del titular quedan fijos despues del pago'
+            RAISE EXCEPTION 'precio y datos del titular quedan fijos desde que se inicia el cobro'
                 USING ERRCODE = 'check_violation';
         END IF;
     END IF;
@@ -223,7 +235,7 @@ CREATE POLICY compras_certificado_eventos_insert ON compras_certificado_eventos
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'coral_app') THEN
-        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE compras_certificado TO coral_app;
+        GRANT SELECT, INSERT, UPDATE ON TABLE compras_certificado TO coral_app;
         GRANT SELECT, INSERT ON TABLE compras_certificado_eventos TO coral_app;
     END IF;
 END
