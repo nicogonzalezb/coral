@@ -64,16 +64,35 @@ async fn insertar_empresa(app_pool: &PgPool, empresa_id: Uuid, usuario_id: Uuid)
 }
 
 async fn insertar_compra(app_pool: &PgPool, empresa_id: Uuid, usuario_id: Uuid) -> Uuid {
+    insertar_compra_con(
+        app_pool,
+        empresa_id,
+        usuario_id,
+        "reventa",
+        Some("160000.00"),
+    )
+    .await
+}
+
+async fn insertar_compra_con(
+    app_pool: &PgPool,
+    empresa_id: Uuid,
+    usuario_id: Uuid,
+    modalidad: &str,
+    precio: Option<&str>,
+) -> Uuid {
     let mut tx = iniciar_tx_tenant(app_pool, ContextoTenant::solo_empresa(empresa_id))
         .await
         .expect("tx compra");
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO compras_certificado
-            (empresa_id, anios, precio_cliente_cop, datos_titular, terminos_version, terminos_aceptados_at, created_by)
-         VALUES ($1, 1, 160000.00, $2, 'v1.0', now(), $3)
+            (empresa_id, modalidad, anios, precio_cliente_cop, datos_titular, terminos_version, terminos_aceptados_at, created_by)
+         VALUES ($1, $2, 1, $3::numeric, $4, 'v1.0', now(), $5)
          RETURNING id",
     )
     .bind(empresa_id)
+    .bind(modalidad)
+    .bind(precio)
     .bind(json!({"dni": "900000001", "company_name": "Titular Ficticio"}))
     .bind(usuario_id)
     .fetch_one(&mut *tx)
@@ -150,6 +169,7 @@ async fn leer_estado(app_pool: &PgPool, empresa_id: Uuid, compra_id: Uuid) -> St
 
 const A_PAGADA: &str = "UPDATE compras_certificado SET estado = 'pagada', pasarela_pago_id = 'pago-' || id::text WHERE id = $1";
 const A_ORDEN_CREADA: &str = "UPDATE compras_certificado SET estado = 'orden_creada', maticerts_orden_id = gen_random_uuid(), costo_maticerts_cop = 135000.00 WHERE id = $1";
+const ORDEN_DESDE_PENDIENTE: &str = "UPDATE compras_certificado SET estado = 'orden_creada', maticerts_orden_id = gen_random_uuid(), costo_maticerts_cop = 135000.00 WHERE id = $1";
 const A_CUPO: &str = "UPDATE compras_certificado SET estado = 'cupo_disponible' WHERE id = $1";
 const A_SOLICITADA: &str = "UPDATE compras_certificado SET estado = 'solicitada', maticerts_solicitud_id = 42, maticerts_solicitud_uuid = gen_random_uuid() WHERE id = $1";
 const A_KYC: &str = "UPDATE compras_certificado SET estado = 'kyc_pendiente' WHERE id = $1";
@@ -173,8 +193,8 @@ async fn compras_certificado_aisladas_por_empresa() {
     assert_eq!(visibles, 0);
     let insercion = sqlx::query(
         "INSERT INTO compras_certificado
-            (empresa_id, anios, precio_cliente_cop, datos_titular, terminos_version, terminos_aceptados_at, created_by)
-         VALUES ($1, 1, 1.00, '{}', 'v1.0', now(), $2)",
+            (empresa_id, modalidad, anios, precio_cliente_cop, datos_titular, terminos_version, terminos_aceptados_at, created_by)
+         VALUES ($1, 'reventa', 1, 1.00, '{}', 'v1.0', now(), $2)",
     )
     .bind(e.empresa_a)
     .bind(e.usuario_a)
@@ -199,9 +219,9 @@ async fn compra_nueva_siempre_empieza_pendiente_y_sin_referencias() {
         .expect("tx a");
     let (estado, pago, orden): (String, Option<String>, Option<Uuid>) = sqlx::query_as(
         "INSERT INTO compras_certificado
-            (empresa_id, estado, anios, precio_cliente_cop, datos_titular, terminos_version,
+            (empresa_id, modalidad, estado, anios, precio_cliente_cop, datos_titular, terminos_version,
              terminos_aceptados_at, pasarela_pago_id, maticerts_orden_id, costo_maticerts_cop, created_by)
-         VALUES ($1, 'registrada', 2, 250000.00, '{}', 'v1.0', now(), 'pago-falso', gen_random_uuid(), 1.00, $2)
+         VALUES ($1, 'reventa', 'registrada', 2, 250000.00, '{}', 'v1.0', now(), 'pago-falso', gen_random_uuid(), 1.00, $2)
          RETURNING estado, pasarela_pago_id, maticerts_orden_id",
     )
     .bind(e.empresa_a)
@@ -607,4 +627,140 @@ async fn eventos_solo_se_insertan_y_no_cruzan_empresas() {
         "evento hacia compra de otra empresa debia fallar"
     );
     tx.rollback().await.expect("rollback");
+}
+
+async fn compra_cuenta_propia(e: &Escenario) -> Uuid {
+    insertar_compra_con(&e.app_pool, e.empresa_a, e.usuario_a, "cuenta_propia", None).await
+}
+
+#[tokio::test]
+async fn cuenta_propia_llega_a_registrada_sin_cobro_al_cliente() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let compra = compra_cuenta_propia(&e).await;
+    for paso in [
+        ORDEN_DESDE_PENDIENTE,
+        A_CUPO,
+        A_SOLICITADA,
+        A_KYC,
+        A_EMITIDA,
+        A_REGISTRADA,
+    ] {
+        ejecutar_ok(&e.app_pool, e.empresa_a, compra, paso).await;
+    }
+    assert_eq!(
+        leer_estado(&e.app_pool, e.empresa_a, compra).await,
+        "registrada"
+    );
+}
+
+#[tokio::test]
+async fn cuenta_propia_no_admite_cobro_ni_pasarela() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let compra = compra_cuenta_propia(&e).await;
+    ejecutar_rechazado(&e.app_pool, e.empresa_a, compra, A_PAGADA, "no permitida").await;
+    for (sql, restriccion) in [
+        (
+            "UPDATE compras_certificado SET precio_cliente_cop = 1.00 WHERE id = $1",
+            "compras_certificado_precio_solo_en_reventa",
+        ),
+        (
+            "UPDATE compras_certificado SET pasarela_preferencia_id = 'pref' WHERE id = $1",
+            "compras_certificado_pasarela_solo_en_reventa",
+        ),
+    ] {
+        let err = ejecutar(&e.app_pool, e.empresa_a, compra, sql)
+            .await
+            .expect_err("debia fallar en cuenta propia");
+        assert_eq!(
+            err.as_database_error().and_then(|d| d.constraint()),
+            Some(restriccion)
+        );
+    }
+}
+
+#[tokio::test]
+async fn reventa_exige_precio_y_cuenta_propia_lo_prohibe_al_crear() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    for (modalidad, precio) in [("reventa", None), ("cuenta_propia", Some("1.00"))] {
+        let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+            .await
+            .expect("tx");
+        let err = sqlx::query(
+            "INSERT INTO compras_certificado
+                (empresa_id, modalidad, anios, precio_cliente_cop, datos_titular, terminos_version, terminos_aceptados_at, created_by)
+             VALUES ($1, $2, 1, $3::numeric, '{}', 'v1.0', now(), $4)",
+        )
+        .bind(e.empresa_a)
+        .bind(modalidad)
+        .bind(precio)
+        .bind(e.usuario_a)
+        .execute(&mut *tx)
+        .await
+        .expect_err("debia fallar");
+        assert_eq!(
+            err.as_database_error().and_then(|d| d.constraint()),
+            Some("compras_certificado_precio_solo_en_reventa")
+        );
+        tx.rollback().await.expect("rollback");
+    }
+}
+
+#[tokio::test]
+async fn cuenta_propia_cancela_orden_sin_pagar_solo_desde_revision() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let compra = compra_cuenta_propia(&e).await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, compra, ORDEN_DESDE_PENDIENTE).await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'cancelada' WHERE id = $1",
+        "no permitida",
+    )
+    .await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = 'orden sin pagar' WHERE id = $1",
+    )
+    .await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'cancelada' WHERE id = $1",
+    )
+    .await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = 'x' WHERE id = $1",
+        "finalizada",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn modalidad_no_se_puede_cambiar() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET modalidad = 'cuenta_propia', precio_cliente_cop = NULL WHERE id = $1",
+        "campos inmutables",
+    )
+    .await;
 }

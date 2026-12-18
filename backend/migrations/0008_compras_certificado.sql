@@ -1,12 +1,13 @@
 CREATE TABLE compras_certificado (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     empresa_id UUID NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+    modalidad TEXT NOT NULL CHECK (modalidad IN ('cuenta_propia', 'reventa')),
     estado TEXT NOT NULL DEFAULT 'pendiente_pago' CHECK (estado IN (
         'pendiente_pago', 'pagada', 'orden_creada', 'cupo_disponible', 'solicitada',
         'kyc_pendiente', 'emitida', 'registrada', 'requiere_revision', 'reembolsada', 'cancelada'
     )),
     anios SMALLINT NOT NULL CHECK (anios IN (1, 2)),
-    precio_cliente_cop NUMERIC(18, 2) NOT NULL CHECK (precio_cliente_cop > 0),
+    precio_cliente_cop NUMERIC(18, 2) NULL CHECK (precio_cliente_cop IS NULL OR precio_cliente_cop > 0),
     costo_maticerts_cop NUMERIC(18, 2) NULL CHECK (costo_maticerts_cop IS NULL OR costo_maticerts_cop > 0),
     datos_titular JSONB NOT NULL CHECK (jsonb_typeof(datos_titular) = 'object'),
     terminos_version TEXT NOT NULL CHECK (length(trim(terminos_version)) > 0),
@@ -24,8 +25,19 @@ CREATE TABLE compras_certificado (
     CONSTRAINT compras_certificado_pago_unico UNIQUE (pasarela_pago_id),
     CONSTRAINT compras_certificado_orden_unica UNIQUE (maticerts_orden_id),
     CONSTRAINT compras_certificado_solicitud_unica UNIQUE (maticerts_solicitud_uuid),
+    CONSTRAINT compras_certificado_precio_solo_en_reventa CHECK (
+        (modalidad = 'reventa') = (precio_cliente_cop IS NOT NULL)
+    ),
+    CONSTRAINT compras_certificado_pasarela_solo_en_reventa CHECK (
+        modalidad = 'reventa' OR (pasarela_preferencia_id IS NULL AND pasarela_pago_id IS NULL)
+    ),
+    CONSTRAINT compras_certificado_cobro_solo_en_reventa CHECK (
+        modalidad = 'reventa' OR estado NOT IN ('pagada', 'reembolsada')
+    ),
     CONSTRAINT compras_certificado_pagada_requiere_pago CHECK (
-        estado IN ('pendiente_pago', 'cancelada') OR pasarela_pago_id IS NOT NULL
+        modalidad = 'cuenta_propia'
+        OR estado IN ('pendiente_pago', 'cancelada')
+        OR pasarela_pago_id IS NOT NULL
     ),
     CONSTRAINT compras_certificado_orden_requiere_costo CHECK (
         maticerts_orden_id IS NULL OR costo_maticerts_cop IS NOT NULL
@@ -35,8 +47,11 @@ CREATE TABLE compras_certificado (
     ),
     CONSTRAINT compras_certificado_estado_coherente_con_referencias CHECK (
         CASE
-            WHEN estado IN ('pendiente_pago', 'cancelada', 'pagada') THEN
+            WHEN estado IN ('pendiente_pago', 'pagada') THEN
                 maticerts_orden_id IS NULL AND maticerts_solicitud_uuid IS NULL
+            WHEN estado = 'cancelada' THEN
+                maticerts_solicitud_uuid IS NULL
+                AND (modalidad = 'cuenta_propia' OR maticerts_orden_id IS NULL)
             WHEN estado IN ('orden_creada', 'cupo_disponible') THEN
                 maticerts_orden_id IS NOT NULL AND maticerts_solicitud_uuid IS NULL
             WHEN estado IN ('solicitada', 'kyc_pendiente', 'emitida', 'registrada') THEN
@@ -69,24 +84,42 @@ CREATE TABLE compras_certificado_eventos (
 CREATE INDEX ix_compras_certificado_eventos_compra
     ON compras_certificado_eventos (empresa_id, compra_id, created_at DESC);
 
-CREATE FUNCTION compra_certificado_transicion_permitida(desde text, hacia text) RETURNS boolean
+CREATE FUNCTION compra_certificado_transicion_comun(desde text, hacia text) RETURNS boolean
     LANGUAGE sql
     IMMUTABLE
 AS $$
     SELECT CASE
-        WHEN desde = hacia THEN true
-        WHEN desde = 'pendiente_pago' AND hacia IN ('pagada', 'cancelada') THEN true
-        WHEN desde = 'cancelada' AND hacia = 'requiere_revision' THEN true
-        WHEN desde = 'pagada' AND hacia IN ('orden_creada', 'requiere_revision') THEN true
         WHEN desde = 'orden_creada' AND hacia IN ('cupo_disponible', 'requiere_revision') THEN true
         WHEN desde = 'cupo_disponible' AND hacia IN ('solicitada', 'requiere_revision') THEN true
         WHEN desde = 'solicitada' AND hacia IN ('kyc_pendiente', 'requiere_revision') THEN true
         WHEN desde = 'kyc_pendiente' AND hacia IN ('emitida', 'requiere_revision') THEN true
         WHEN desde = 'emitida' AND hacia IN ('registrada', 'requiere_revision') THEN true
         WHEN desde = 'requiere_revision' AND hacia IN (
-            'pagada', 'orden_creada', 'cupo_disponible', 'solicitada',
-            'kyc_pendiente', 'emitida', 'registrada', 'reembolsada'
+            'orden_creada', 'cupo_disponible', 'solicitada', 'kyc_pendiente', 'emitida', 'registrada'
         ) THEN true
+        ELSE false
+    END;
+$$;
+
+CREATE FUNCTION compra_certificado_transicion_permitida(modalidad text, desde text, hacia text)
+    RETURNS boolean
+    LANGUAGE sql
+    IMMUTABLE
+AS $$
+    SELECT CASE
+        WHEN desde = hacia THEN true
+        WHEN modalidad = 'reventa' THEN CASE
+            WHEN desde = 'pendiente_pago' AND hacia IN ('pagada', 'cancelada') THEN true
+            WHEN desde = 'cancelada' AND hacia = 'requiere_revision' THEN true
+            WHEN desde = 'pagada' AND hacia IN ('orden_creada', 'requiere_revision') THEN true
+            WHEN desde = 'requiere_revision' AND hacia IN ('pagada', 'reembolsada') THEN true
+            ELSE public.compra_certificado_transicion_comun(desde, hacia)
+        END
+        WHEN modalidad = 'cuenta_propia' THEN CASE
+            WHEN desde = 'pendiente_pago' AND hacia IN ('orden_creada', 'cancelada') THEN true
+            WHEN desde = 'requiere_revision' AND hacia = 'cancelada' THEN true
+            ELSE public.compra_certificado_transicion_comun(desde, hacia)
+        END
         ELSE false
     END;
 $$;
@@ -127,6 +160,7 @@ BEGIN
 
     IF NEW.id IS DISTINCT FROM OLD.id
         OR NEW.empresa_id IS DISTINCT FROM OLD.empresa_id
+        OR NEW.modalidad IS DISTINCT FROM OLD.modalidad
         OR NEW.created_by IS DISTINCT FROM OLD.created_by
         OR NEW.created_at IS DISTINCT FROM OLD.created_at
         OR NEW.anios IS DISTINCT FROM OLD.anios
@@ -136,13 +170,14 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    IF OLD.estado IN ('registrada', 'reembolsada') THEN
+    IF OLD.estado IN ('registrada', 'reembolsada')
+        OR (OLD.estado = 'cancelada' AND OLD.modalidad = 'cuenta_propia') THEN
         RAISE EXCEPTION 'compra de certificado finalizada no se puede modificar'
             USING ERRCODE = 'check_violation';
     END IF;
 
     IF OLD.estado IS DISTINCT FROM NEW.estado
-        AND NOT public.compra_certificado_transicion_permitida(OLD.estado, NEW.estado) THEN
+        AND NOT public.compra_certificado_transicion_permitida(OLD.modalidad, OLD.estado, NEW.estado) THEN
         RAISE EXCEPTION 'transicion de estado de compra de certificado no permitida'
             USING ERRCODE = 'check_violation';
     END IF;

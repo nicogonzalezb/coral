@@ -1,21 +1,36 @@
-# Venta de certificados bajo demanda (modelo A)
+# Compra de certificados bajo demanda
 
-coral vende el certificado de firma digital al cliente y usa MATICERTS como proveedor. El cliente empieza y termina en coral. La plataforma no compra cupos por adelantado: compra un cupo solo cuando un cliente ya pagó.
+coral tramita el certificado de firma digital con MATICERTS como proveedor. El usuario empieza y termina en coral. Nadie compra cupos por adelantado: cada compra crea una sola orden MATICERTS.
 
 Contrato del proveedor: [docs/matias/maticerts](../matias/maticerts/README.md). Este documento no repite ese contrato.
+
+## Modalidades
+
+Quien despliega coral elige una modalidad por configuración. Cada compra guarda su modalidad y no la cambia.
+
+| | `cuenta_propia` (por defecto) | `reventa` |
+|---|---|---|
+| Para quién | Una empresa que instala coral y compra su propio certificado. | Quien opera una instancia y vende certificados a sus clientes. |
+| Cuenta MATICERTS | La de la empresa (`empresas.maticerts_cuenta_id`). | La del operador de la instancia. |
+| Cobro al cliente | Ninguno. | Pasarela del operador (Mercado Pago). |
+| Quién paga la orden MATICERTS | El admin de la empresa, por PSE en su portal MATICERTS. | El súper admin, por PSE en el portal del operador. |
+| Precio de venta | No existe. | Configurado por el operador; queda fijo en cada compra. |
+| Estados propios | — | `pagada`, `reembolsada`. |
+
+En las dos, coral crea la orden, consulta su estado y sigue con la solicitud, el KYC y el `.p12`.
 
 ## Decisiones
 
 | Decisión | Valor |
 |----------|-------|
-| Quién cobra al cliente | La plataforma, con su propia pasarela (Mercado Pago). |
-| Quién paga a MATICERTS | La plataforma, con su cuenta MATICERTS, orden por orden. |
-| Inventario de cupos | Ninguno. Un cupo por venta pagada. |
-| Pago de la orden MATICERTS | Manual en la primera versión: el súper admin paga por PSE en el portal MATICERTS. coral solo crea la orden y consulta su estado. |
+| Inventario de cupos | Ninguno. Una orden por compra. |
+| Pago de la orden MATICERTS | Manual en la primera versión, por PSE en el portal MATICERTS. coral solo crea la orden y consulta su estado. |
 | `POST /orders/{uuid}/pay` | No se usa en la primera versión (sin prueba real, **SZ7**). |
 | `.p12` y PIN | Cifrados en `secretos_empresa`, nunca en logs ni respuestas API. |
 
-## Flujo
+## Flujo en `reventa`
+
+En `cuenta_propia` no existen Mercado Pago ni el paso de cobro: la compra va de `pendiente_pago` a `orden_creada`, y quien paga la orden es el admin de la empresa.
 
 ```mermaid
 sequenceDiagram
@@ -46,6 +61,8 @@ sequenceDiagram
 ```
 
 ## Estados de una compra
+
+El diagrama muestra `reventa`. `cuenta_propia` va de `pendiente_pago` a `orden_creada` y de `requiere_revision` a `cancelada` (orden MATICERTS que nadie pagó). No usa `pagada` ni `reembolsada`.
 
 ```mermaid
 stateDiagram-v2
@@ -83,7 +100,7 @@ stateDiagram-v2
 | `reembolsada` | Se devolvió el dinero al cliente. Estado final. | Súper admin |
 | `cancelada` | El cliente no pagó. Solo sale a `requiere_revision` si llega un pago tardío. | Cliente o vencimiento |
 
-`requiere_revision` vuelve al estado que corresponde después de la conciliación. La base no deja volver a un estado anterior a las referencias que ya existen: una compra con orden MATICERTS no vuelve a `pagada`, porque eso permitiría crear una segunda orden. Las transiciones permitidas están en la función `compra_certificado_transicion_permitida` y la coherencia en la restricción `compras_certificado_estado_coherente_con_referencias`, ambas en la migración `0008`.
+`requiere_revision` vuelve al estado que corresponde después de la conciliación. La base no deja volver a un estado anterior a las referencias que ya existen: una compra con orden MATICERTS no vuelve a `pagada`, porque eso permitiría crear una segunda orden. Las transiciones permitidas, por modalidad, están en la función `compra_certificado_transicion_permitida` y la coherencia en la restricción `compras_certificado_estado_coherente_con_referencias`, ambas en la migración `0008`.
 
 ## Reglas de seguridad y dinero
 
@@ -104,7 +121,7 @@ stateDiagram-v2
 | Descarga exportable o custodia (**CZ11**) | Pasos `emitida` y `registrada` | Confirmar con MATICERTS el producto de la cuenta. |
 | Catálogos y multipart de solicitud (**CZ4**, **CZ15**) | Paso de solicitud | Probar en sandbox MATICERTS. |
 
-## Desfase de caja
+## Desfase de caja (solo `reventa`)
 
 Mercado Pago puede retener el dinero del cliente antes de liberarlo. La plataforma paga la orden MATICERTS con su dinero mientras tanto. Para limitar el riesgo: liberación inmediata en Mercado Pago, o una venta abierta a la vez.
 
