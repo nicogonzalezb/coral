@@ -60,6 +60,10 @@ CREATE TABLE compras_certificado (
     CONSTRAINT compras_certificado_solicitud_completa CHECK (
         (maticerts_solicitud_id IS NULL) = (maticerts_solicitud_uuid IS NULL)
     ),
+    CONSTRAINT compras_certificado_solicitud_requiere_orden CHECK (
+        (maticerts_solicitud_id IS NULL AND maticerts_solicitud_uuid IS NULL)
+        OR maticerts_orden_id IS NOT NULL
+    ),
     CONSTRAINT compras_certificado_estado_coherente_con_referencias CHECK (
         CASE
             WHEN estado IN ('pendiente_pago', 'pagada') THEN

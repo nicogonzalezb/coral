@@ -522,6 +522,74 @@ async fn estado_avanzado_exige_sus_referencias() {
 }
 
 #[tokio::test]
+async fn solicitud_exige_orden_tambien_en_revision_y_reembolsada() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_PAGADA).await;
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado
+         SET estado = 'requiere_revision',
+             motivo_revision = 'conciliacion',
+             maticerts_solicitud_id = 42,
+             maticerts_solicitud_uuid = gen_random_uuid()
+         WHERE id = $1",
+    )
+    .await
+    .expect_err("solicitud sin orden en revision debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_solicitud_requiere_orden")
+    );
+
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = 'conciliacion' WHERE id = $1",
+    )
+    .await;
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado
+         SET estado = 'reembolsada',
+             maticerts_solicitud_id = 42,
+             maticerts_solicitud_uuid = gen_random_uuid()
+         WHERE id = $1",
+    )
+    .await
+    .expect_err("solicitud sin orden en reembolsada debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_solicitud_requiere_orden")
+    );
+
+    let propia = compra_cuenta_propia(&e).await;
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        propia,
+        "UPDATE compras_certificado
+         SET estado = 'requiere_revision',
+             motivo_revision = 'conciliacion',
+             maticerts_solicitud_id = 42,
+             maticerts_solicitud_uuid = gen_random_uuid()
+         WHERE id = $1",
+    )
+    .await
+    .expect_err("solicitud sin orden en cuenta_propia debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_solicitud_requiere_orden")
+    );
+}
+
+#[tokio::test]
 async fn pago_no_se_puede_fijar_en_pendiente_ni_en_cancelada() {
     let Some(e) = preparar_escenario().await else {
         return;
