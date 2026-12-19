@@ -608,7 +608,7 @@ async fn pago_tardio_de_compra_cancelada_va_a_revision() {
         &e.app_pool,
         e.empresa_a,
         e.compra_a,
-        "UPDATE compras_certificado SET estado = 'pagada', pasarela_pago_id = 'tardio' WHERE id = $1",
+        "UPDATE compras_certificado SET estado = 'pagada', pasarela_pago_id = 'tardio-' || id::text WHERE id = $1",
         "no permitida",
     )
     .await;
@@ -616,7 +616,7 @@ async fn pago_tardio_de_compra_cancelada_va_a_revision() {
         &e.app_pool,
         e.empresa_a,
         e.compra_a,
-        "UPDATE compras_certificado SET estado = 'requiere_revision', pasarela_pago_id = 'tardio', motivo_revision = 'pago tardio' WHERE id = $1",
+        "UPDATE compras_certificado SET estado = 'requiere_revision', pasarela_pago_id = 'tardio-' || id::text, motivo_revision = 'pago tardio' WHERE id = $1",
     )
     .await;
 }
