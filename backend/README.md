@@ -45,7 +45,7 @@ El servidor no ejecuta migraciones al arrancar. Se aplican con el rol propietari
 DATABASE_URL=postgres://propietario@127.0.0.1:5432/coral sqlx migrate run --source migrations
 ```
 
-Si `coral_app` se crea después de migrar, repetir los `GRANT` de los bloques finales de `0001`, `0003`, `0004`, `0006` y `0007`.
+Si `coral_app` se crea después de migrar, repetir los `GRANT` de los bloques finales de `0001`, `0003`, `0004`, `0006`, `0007` y `0008`.
 
 Una base que ya tenía empresas antes de `0004` registra la más antigua como la de la instalación; eso requiere que el rol que migra sea superusuario o tenga `BYPASSRLS`. Si no lo tiene, insertar la fila en `instalacion` a mano.
 
