@@ -43,7 +43,7 @@ sequenceDiagram
     participant F as Matías facturación
 
     C->>K: Elige vigencia, datos del titular, acepta términos
-    K->>MP: Crea preferencia (external_reference = compra)
+    K->>MP: Crea preferencia (external_reference = empresa y compra)
     C->>MP: Paga
     MP-->>K: Webhook
     K->>MP: Consulta el pago (no confía en el webhook)
@@ -83,14 +83,22 @@ stateDiagram-v2
     solicitada --> requiere_revision
     kyc_pendiente --> requiere_revision
     emitida --> requiere_revision
+    requiere_revision --> pagada
+    requiere_revision --> orden_creada
+    requiere_revision --> cupo_disponible
+    requiere_revision --> solicitada
+    requiere_revision --> kyc_pendiente
+    requiere_revision --> emitida
+    requiere_revision --> registrada
     requiere_revision --> reembolsada
+    reembolsada --> [*]
 ```
 
 | Estado | Significado | Quién lo mueve |
 |--------|-------------|----------------|
 | `pendiente_pago` | Compra creada; el cliente no pagó. | Cliente |
 | `pagada` | Mercado Pago confirmó el cobro, consultado por API. | Webhook + consulta |
-| `orden_creada` | Existe orden MATICERTS `PENDING`. Espera el pago del súper admin. | coral |
+| `orden_creada` | Existe orden MATICERTS `PENDING`. Espera el pago del súper admin (`reventa`) o del admin de la empresa (`cuenta_propia`). | coral |
 | `cupo_disponible` | La orden MATICERTS está `PAID`. | Consulta de orden |
 | `solicitada` | Existe solicitud MATICERTS (id numérico y UUID). | coral |
 | `kyc_pendiente` | El cliente tiene el enlace KYC. | coral |
@@ -98,7 +106,7 @@ stateDiagram-v2
 | `registrada` | Certificado activo en Matías facturación. Estado final. | coral |
 | `requiere_revision` | Resultado incierto o fallo. Una persona concilia antes de seguir. | Cualquier paso |
 | `reembolsada` | Se devolvió el dinero al cliente. Estado final. | Súper admin |
-| `cancelada` | El cliente no pagó. Solo sale a `requiere_revision` si llega un pago tardío. | Cliente o vencimiento |
+| `cancelada` | Compra cancelada sin orden pagada. En `reventa` solo sale a `requiere_revision` si llega un pago tardío; en `cuenta_propia` es estado final. | Cliente o vencimiento |
 
 `requiere_revision` vuelve al estado que corresponde después de la conciliación. La base no deja volver a un estado anterior a las referencias que ya existen: una compra con orden MATICERTS no vuelve a `pagada`, porque eso permitiría crear una segunda orden. Las transiciones permitidas, por modalidad, están en la función `compra_certificado_transicion_permitida` y la coherencia en la restricción `compras_certificado_estado_coherente_con_referencias`, ambas en la migración `0008`.
 
@@ -107,7 +115,7 @@ stateDiagram-v2
 1. Mercado Pago: el webhook solo dispara una consulta. Solo el pago confirmado consultado por API se guarda en `pasarela_pago_id` y mueve la compra a `pagada` (o de `cancelada` a `requiere_revision` si es tardío); los intentos fallidos o pendientes no se guardan ahí ni bloquean la compra.
 2. El webhook llega sin contexto de empresa. `external_reference` lleva `empresa_id` y `compra_id`; coral abre la transacción con ese contexto y verifica que la compra exista en esa empresa.
 3. `POST /orders` con resultado incierto: la compra pasa a `requiere_revision`. No se crea otra orden sin conciliar (**CZ8**).
-4. Una compra tiene como máximo una orden MATICERTS. Restricción única en base.
+4. Una compra tiene como máximo una orden MATICERTS. La base impide reutilizar o reemplazar el UUID de orden ya guardado; evitar un segundo `POST /orders` concurrente requiere además reserva exclusiva y persistente antes de llamar al proveedor y conciliación ante resultados inciertos.
 5. El precio y los datos del titular quedan fijos desde que existe la preferencia de pago. El costo MATICERTS queda fijo con la orden.
 6. Una compra nunca se borra si el cobro ya empezó; se cancela. `coral_app` no tiene permiso `DELETE` sobre la tabla.
 7. Antes de `POST .../issue`, siempre `GET .../issuance` (**CZ10**). La descarga usa el UUID de la solicitud (**CZ7**).

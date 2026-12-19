@@ -7,6 +7,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 const CHECK_VIOLATION: &str = "23514";
+const FOREIGN_KEY_VIOLATION: &str = "23503";
 const PERMISO_DENEGADO: &str = "42501";
 
 struct Escenario {
@@ -169,7 +170,6 @@ async fn leer_estado(app_pool: &PgPool, empresa_id: Uuid, compra_id: Uuid) -> St
 
 const A_PAGADA: &str = "UPDATE compras_certificado SET estado = 'pagada', pasarela_pago_id = 'pago-' || id::text WHERE id = $1";
 const A_ORDEN_CREADA: &str = "UPDATE compras_certificado SET estado = 'orden_creada', maticerts_orden_id = gen_random_uuid(), costo_maticerts_cop = 135000.00 WHERE id = $1";
-const ORDEN_DESDE_PENDIENTE: &str = "UPDATE compras_certificado SET estado = 'orden_creada', maticerts_orden_id = gen_random_uuid(), costo_maticerts_cop = 135000.00 WHERE id = $1";
 const A_CUPO: &str = "UPDATE compras_certificado SET estado = 'cupo_disponible' WHERE id = $1";
 const A_SOLICITADA: &str = "UPDATE compras_certificado SET estado = 'solicitada', maticerts_solicitud_id = 42, maticerts_solicitud_uuid = gen_random_uuid() WHERE id = $1";
 const A_KYC: &str = "UPDATE compras_certificado SET estado = 'kyc_pendiente' WHERE id = $1";
@@ -191,7 +191,7 @@ async fn compras_certificado_aisladas_por_empresa() {
             .await
             .expect("contar");
     assert_eq!(visibles, 0);
-    let insercion = sqlx::query(
+    let err = sqlx::query(
         "INSERT INTO compras_certificado
             (empresa_id, modalidad, anios, precio_cliente_cop, datos_titular, terminos_version, terminos_aceptados_at, created_by)
          VALUES ($1, 'reventa', 1, 1.00, '{}', 'v1.0', now(), $2)",
@@ -199,8 +199,12 @@ async fn compras_certificado_aisladas_por_empresa() {
     .bind(e.empresa_a)
     .bind(e.usuario_a)
     .execute(&mut *tx)
-    .await;
-    assert!(insercion.is_err(), "insert cruzado debia fallar por RLS");
+    .await
+    .expect_err("insert cruzado debia fallar por RLS");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.code()).as_deref(),
+        Some(PERMISO_DENEGADO)
+    );
     tx.rollback().await.expect("rollback");
 
     let filas = ejecutar(&e.app_pool, e.empresa_b, e.compra_a, A_CUPO)
@@ -753,7 +757,7 @@ async fn precio_y_titular_no_cambian_al_iniciar_cobro_ni_al_crear_orden() {
         "quedan fijos",
     )
     .await;
-    ejecutar_ok(&e.app_pool, e.empresa_a, propia, ORDEN_DESDE_PENDIENTE).await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, propia, A_ORDEN_CREADA).await;
 }
 
 #[tokio::test]
@@ -914,31 +918,119 @@ async fn eventos_solo_se_insertan_y_no_cruzan_empresas() {
          SELECT empresa_id, id, 'creada', 'compra creada' FROM compras_certificado WHERE id = $1",
     )
     .await;
-    let filas = ejecutar(
-        &e.app_pool,
-        e.empresa_a,
-        e.compra_a,
+
+    let mut tx_b = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_b))
+        .await
+        .expect("tx lectura b");
+    let visibles: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM compras_certificado_eventos WHERE compra_id = $1")
+            .bind(e.compra_a)
+            .fetch_one(&mut *tx_b)
+            .await
+            .expect("contar eventos cruzados");
+    assert_eq!(visibles, 0);
+    tx_b.rollback().await.expect("rollback lectura b");
+
+    for sql in [
         "UPDATE compras_certificado_eventos SET detalle = 'x' WHERE compra_id = $1",
-    )
-    .await;
-    assert!(filas.is_err(), "update de evento debia fallar");
+        "DELETE FROM compras_certificado_eventos WHERE compra_id = $1",
+    ] {
+        let err = ejecutar(&e.app_pool, e.empresa_a, e.compra_a, sql)
+            .await
+            .expect_err("coral_app no tiene UPDATE ni DELETE en eventos");
+        assert_eq!(
+            err.as_database_error().and_then(|d| d.code()).as_deref(),
+            Some(PERMISO_DENEGADO),
+            "{sql}"
+        );
+    }
+
+    for sql in [
+        "UPDATE compras_certificado_eventos SET detalle = 'x' WHERE compra_id = $1",
+        "DELETE FROM compras_certificado_eventos WHERE compra_id = $1",
+    ] {
+        let err = sqlx::query(sql)
+            .bind(e.compra_a)
+            .execute(&e.admin_pool)
+            .await
+            .expect_err("trigger debia impedir modificar o eliminar evento como admin");
+        let detalle = err.as_database_error().expect("error de base");
+        assert_eq!(detalle.code().as_deref(), Some(CHECK_VIOLATION), "{sql}");
+        assert!(
+            detalle.message().contains("no se puede modificar ni eliminar"),
+            "{}",
+            detalle.message()
+        );
+    }
 
     let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_b))
         .await
         .expect("tx b");
-    let cruzado = sqlx::query(
+    let err = sqlx::query(
         "INSERT INTO compras_certificado_eventos (empresa_id, compra_id, evento, detalle)
          VALUES ($1, $2, 'falso', 'evento cruzado')",
     )
     .bind(e.empresa_b)
     .bind(e.compra_a)
     .execute(&mut *tx)
-    .await;
-    assert!(
-        cruzado.is_err(),
-        "evento hacia compra de otra empresa debia fallar"
+    .await
+    .expect_err("evento hacia compra de otra empresa debia fallar por FK compuesta");
+    let detalle = err.as_database_error().expect("error de base");
+    assert_eq!(detalle.code().as_deref(), Some(FOREIGN_KEY_VIOLATION));
+    assert_eq!(
+        detalle.constraint(),
+        Some("compras_certificado_eventos_compra_fk")
     );
     tx.rollback().await.expect("rollback");
+}
+
+#[tokio::test]
+async fn privilegios_efectivos_y_rls_de_compras_certificado() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let (sel_c, ins_c, upd_c, del_c, trunc_c): (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT
+            has_table_privilege('coral_app', 'public.compras_certificado', 'SELECT'),
+            has_table_privilege('coral_app', 'public.compras_certificado', 'INSERT'),
+            has_table_privilege('coral_app', 'public.compras_certificado', 'UPDATE'),
+            has_table_privilege('coral_app', 'public.compras_certificado', 'DELETE'),
+            has_table_privilege('coral_app', 'public.compras_certificado', 'TRUNCATE')",
+    )
+    .fetch_one(&e.admin_pool)
+    .await
+    .expect("privilegios compras_certificado");
+    assert!(sel_c && ins_c && upd_c);
+    assert!(!del_c && !trunc_c);
+
+    let (sel_e, ins_e, upd_e, del_e, trunc_e): (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT
+            has_table_privilege('coral_app', 'public.compras_certificado_eventos', 'SELECT'),
+            has_table_privilege('coral_app', 'public.compras_certificado_eventos', 'INSERT'),
+            has_table_privilege('coral_app', 'public.compras_certificado_eventos', 'UPDATE'),
+            has_table_privilege('coral_app', 'public.compras_certificado_eventos', 'DELETE'),
+            has_table_privilege('coral_app', 'public.compras_certificado_eventos', 'TRUNCATE')",
+    )
+    .fetch_one(&e.admin_pool)
+    .await
+    .expect("privilegios compras_certificado_eventos");
+    assert!(sel_e && ins_e);
+    assert!(!upd_e && !del_e && !trunc_e);
+
+    for tabla in ["compras_certificado", "compras_certificado_eventos"] {
+        let (rls, force_rls): (bool, bool) = sqlx::query_as(
+            "SELECT c.relrowsecurity, c.relforcerowsecurity
+             FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public' AND c.relname = $1",
+        )
+        .bind(tabla)
+        .fetch_one(&e.admin_pool)
+        .await
+        .expect("estado RLS");
+        assert!(rls, "RLS debe estar habilitada en {tabla}");
+        assert!(force_rls, "RLS debe estar forzada en {tabla}");
+    }
 }
 
 async fn compra_cuenta_propia(e: &Escenario) -> Uuid {
@@ -952,7 +1044,7 @@ async fn cuenta_propia_llega_a_registrada_sin_cobro_al_cliente() {
     };
     let compra = compra_cuenta_propia(&e).await;
     for paso in [
-        ORDEN_DESDE_PENDIENTE,
+        A_ORDEN_CREADA,
         A_CUPO,
         A_SOLICITADA,
         A_KYC,
@@ -1029,7 +1121,7 @@ async fn cuenta_propia_cancela_orden_sin_pagar_solo_desde_revision() {
         return;
     };
     let compra = compra_cuenta_propia(&e).await;
-    ejecutar_ok(&e.app_pool, e.empresa_a, compra, ORDEN_DESDE_PENDIENTE).await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, compra, A_ORDEN_CREADA).await;
     ejecutar_rechazado(
         &e.app_pool,
         e.empresa_a,
@@ -1068,7 +1160,7 @@ async fn cuenta_propia_no_cancela_orden_ya_pagada_desde_revision() {
         return;
     };
     let compra = compra_cuenta_propia(&e).await;
-    ejecutar_ok(&e.app_pool, e.empresa_a, compra, ORDEN_DESDE_PENDIENTE).await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, compra, A_ORDEN_CREADA).await;
     ejecutar_ok(&e.app_pool, e.empresa_a, compra, A_CUPO).await;
     ejecutar_ok(
         &e.app_pool,
@@ -1171,7 +1263,7 @@ async fn cuenta_propia_orden_incierta_pasa_a_revision_y_concilia_a_orden_creada(
         err.as_database_error().and_then(|d| d.constraint()),
         Some("compras_certificado_orden_requiere_costo")
     );
-    ejecutar_ok(&e.app_pool, e.empresa_a, compra, ORDEN_DESDE_PENDIENTE).await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, compra, A_ORDEN_CREADA).await;
     assert_eq!(
         leer_estado(&e.app_pool, e.empresa_a, compra).await,
         "orden_creada"
