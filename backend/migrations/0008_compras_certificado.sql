@@ -132,6 +132,7 @@ CREATE FUNCTION compras_certificado_forzar_inicio() RETURNS trigger
 AS $$
 BEGIN
     NEW.estado := 'pendiente_pago';
+    NEW.pasarela_preferencia_id := NULL;
     NEW.pasarela_pago_id := NULL;
     NEW.maticerts_orden_id := NULL;
     NEW.costo_maticerts_cop := NULL;
@@ -186,15 +187,27 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    IF OLD.estado <> 'pendiente_pago'
-        OR OLD.pasarela_preferencia_id IS NOT NULL
-        OR OLD.pasarela_pago_id IS NOT NULL THEN
-        IF NEW.precio_cliente_cop IS DISTINCT FROM OLD.precio_cliente_cop
-            OR NEW.datos_titular IS DISTINCT FROM OLD.datos_titular
-            OR NEW.pasarela_preferencia_id IS DISTINCT FROM OLD.pasarela_preferencia_id THEN
-            RAISE EXCEPTION 'precio y datos del titular quedan fijos desde que se inicia el cobro'
-                USING ERRCODE = 'check_violation';
-        END IF;
+    IF (NEW.precio_cliente_cop IS DISTINCT FROM OLD.precio_cliente_cop
+        OR NEW.datos_titular IS DISTINCT FROM OLD.datos_titular)
+        AND (OLD.estado <> 'pendiente_pago'
+             OR NEW.estado <> 'pendiente_pago'
+             OR OLD.pasarela_preferencia_id IS NOT NULL
+             OR NEW.pasarela_preferencia_id IS NOT NULL
+             OR OLD.pasarela_pago_id IS NOT NULL
+             OR NEW.pasarela_pago_id IS NOT NULL
+             OR OLD.maticerts_orden_id IS NOT NULL
+             OR NEW.maticerts_orden_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'precio y datos del titular quedan fijos desde que se inicia el cobro'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF NEW.pasarela_preferencia_id IS DISTINCT FROM OLD.pasarela_preferencia_id
+        AND (OLD.estado <> 'pendiente_pago'
+             OR NEW.estado <> 'pendiente_pago'
+             OR OLD.pasarela_preferencia_id IS NOT NULL
+             OR OLD.pasarela_pago_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'preferencia de pasarela ya fijada no se puede cambiar'
+            USING ERRCODE = 'check_violation';
     END IF;
 
     IF OLD.pasarela_pago_id IS NOT NULL

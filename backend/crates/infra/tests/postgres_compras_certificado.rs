@@ -217,20 +217,22 @@ async fn compra_nueva_siempre_empieza_pendiente_y_sin_referencias() {
     let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
         .await
         .expect("tx a");
-    let (estado, pago, orden): (String, Option<String>, Option<Uuid>) = sqlx::query_as(
-        "INSERT INTO compras_certificado
-            (empresa_id, modalidad, estado, anios, precio_cliente_cop, datos_titular, terminos_version,
-             terminos_aceptados_at, pasarela_pago_id, maticerts_orden_id, costo_maticerts_cop, created_by)
-         VALUES ($1, 'reventa', 'registrada', 2, 250000.00, '{}', 'v1.0', now(), 'pago-falso', gen_random_uuid(), 1.00, $2)
-         RETURNING estado, pasarela_pago_id, maticerts_orden_id",
-    )
-    .bind(e.empresa_a)
-    .bind(e.usuario_a)
-    .fetch_one(&mut *tx)
-    .await
-    .expect("insert");
+    let (estado, preferencia, pago, orden): (String, Option<String>, Option<String>, Option<Uuid>) =
+        sqlx::query_as(
+            "INSERT INTO compras_certificado
+                (empresa_id, modalidad, estado, anios, precio_cliente_cop, datos_titular, terminos_version,
+                 terminos_aceptados_at, pasarela_preferencia_id, pasarela_pago_id, maticerts_orden_id, costo_maticerts_cop, created_by)
+             VALUES ($1, 'reventa', 'registrada', 2, 250000.00, '{}', 'v1.0', now(), 'pref-al-nacer', 'pago-falso', gen_random_uuid(), 1.00, $2)
+             RETURNING estado, pasarela_preferencia_id, pasarela_pago_id, maticerts_orden_id",
+        )
+        .bind(e.empresa_a)
+        .bind(e.usuario_a)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("insert");
     tx.rollback().await.expect("rollback");
     assert_eq!(estado, "pendiente_pago");
+    assert_eq!(preferencia, None);
     assert_eq!(pago, None);
     assert_eq!(orden, None);
 }
@@ -617,6 +619,73 @@ async fn pago_tardio_de_compra_cancelada_va_a_revision() {
         "UPDATE compras_certificado SET estado = 'requiere_revision', pasarela_pago_id = 'tardio', motivo_revision = 'pago tardio' WHERE id = $1",
     )
     .await;
+}
+
+#[tokio::test]
+async fn precio_y_titular_no_cambian_al_iniciar_cobro_ni_al_crear_orden() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET pasarela_preferencia_id = 'pref-001', precio_cliente_cop = 1.00 WHERE id = $1",
+        "quedan fijos",
+    )
+    .await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET pasarela_preferencia_id = 'pref-001', datos_titular = '{\"dni\":\"999\"}' WHERE id = $1",
+        "quedan fijos",
+    )
+    .await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET pasarela_preferencia_id = 'pref-001' WHERE id = $1",
+    )
+    .await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET pasarela_preferencia_id = 'pref-002' WHERE id = $1",
+        "preferencia de pasarela",
+    )
+    .await;
+
+    let sin_pref = insertar_compra(&e.app_pool, e.empresa_a, e.usuario_a).await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        sin_pref,
+        "UPDATE compras_certificado SET estado = 'pagada', pasarela_pago_id = 'pago-' || id::text, precio_cliente_cop = 1.00 WHERE id = $1",
+        "quedan fijos",
+    )
+    .await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        sin_pref,
+        "UPDATE compras_certificado SET estado = 'pagada', pasarela_pago_id = 'pago-' || id::text, datos_titular = '{}' WHERE id = $1",
+        "quedan fijos",
+    )
+    .await;
+
+    let propia = compra_cuenta_propia(&e).await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        propia,
+        "UPDATE compras_certificado SET estado = 'orden_creada', maticerts_orden_id = gen_random_uuid(), costo_maticerts_cop = 135000.00, datos_titular = '{}' WHERE id = $1",
+        "quedan fijos",
+    )
+    .await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, propia, ORDEN_DESDE_PENDIENTE).await;
 }
 
 #[tokio::test]
