@@ -711,6 +711,110 @@ async fn precio_queda_fijo_desde_la_preferencia_de_pago() {
 }
 
 #[tokio::test]
+async fn importes_rechazan_nan() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET precio_cliente_cop = 'NaN'::numeric WHERE id = $1",
+    )
+    .await
+    .expect_err("precio NaN debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.code()).as_deref(),
+        Some(CHECK_VIOLATION)
+    );
+
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_PAGADA).await;
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'orden_creada', maticerts_orden_id = gen_random_uuid(), costo_maticerts_cop = 'NaN'::numeric WHERE id = $1",
+    )
+    .await
+    .expect_err("costo NaN debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.code()).as_deref(),
+        Some(CHECK_VIOLATION)
+    );
+}
+
+#[tokio::test]
+async fn referencias_y_textos_rechazan_valores_en_blanco() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    for sql in [
+        "UPDATE compras_certificado SET pasarela_preferencia_id = '' WHERE id = $1",
+        "UPDATE compras_certificado SET pasarela_preferencia_id = E' \\t\\n ' WHERE id = $1",
+        "UPDATE compras_certificado SET estado = 'pagada', pasarela_pago_id = '' WHERE id = $1",
+        "UPDATE compras_certificado SET estado = 'pagada', pasarela_pago_id = E' \\t\\n ' WHERE id = $1",
+    ] {
+        let err = ejecutar(&e.app_pool, e.empresa_a, e.compra_a, sql)
+            .await
+            .expect_err("debia fallar con valor en blanco");
+        assert_eq!(
+            err.as_database_error().and_then(|d| d.code()).as_deref(),
+            Some(CHECK_VIOLATION),
+            "{sql}"
+        );
+    }
+
+    ejecutar_ok(&e.app_pool, e.empresa_a, e.compra_a, A_PAGADA).await;
+    for sql in [
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = '' WHERE id = $1",
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = '   ' WHERE id = $1",
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = E'\\t\\n' WHERE id = $1",
+    ] {
+        let err = ejecutar(&e.app_pool, e.empresa_a, e.compra_a, sql)
+            .await
+            .expect_err("motivo de revision en blanco debia fallar");
+        assert_eq!(
+            err.as_database_error().and_then(|d| d.code()).as_deref(),
+            Some(CHECK_VIOLATION),
+            "{sql}"
+        );
+    }
+
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx terminos");
+    let err = sqlx::query(
+        "INSERT INTO compras_certificado
+            (empresa_id, modalidad, anios, precio_cliente_cop, datos_titular, terminos_version, terminos_aceptados_at, created_by)
+         VALUES ($1, 'reventa', 1, 160000.00, '{}', E'\\t\\n', now(), $2)",
+    )
+    .bind(e.empresa_a)
+    .bind(e.usuario_a)
+    .execute(&mut *tx)
+    .await
+    .expect_err("terminos_version con tabulacion y salto debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.code()).as_deref(),
+        Some(CHECK_VIOLATION)
+    );
+    tx.rollback().await.expect("rollback terminos");
+
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "INSERT INTO compras_certificado_eventos (empresa_id, compra_id, evento, detalle)
+         SELECT empresa_id, id, E'\\t\\n', 'detalle' FROM compras_certificado WHERE id = $1",
+    )
+    .await
+    .expect_err("evento con tabulacion y salto debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.code()).as_deref(),
+        Some(CHECK_VIOLATION)
+    );
+}
+
+#[tokio::test]
 async fn datos_del_titular_deben_ser_un_objeto() {
     let Some(e) = preparar_escenario().await else {
         return;

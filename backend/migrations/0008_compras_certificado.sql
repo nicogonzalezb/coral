@@ -7,18 +7,30 @@ CREATE TABLE compras_certificado (
         'kyc_pendiente', 'emitida', 'registrada', 'requiere_revision', 'reembolsada', 'cancelada'
     )),
     anios SMALLINT NOT NULL CHECK (anios IN (1, 2)),
-    precio_cliente_cop NUMERIC(18, 2) NULL CHECK (precio_cliente_cop IS NULL OR precio_cliente_cop > 0),
-    costo_maticerts_cop NUMERIC(18, 2) NULL CHECK (costo_maticerts_cop IS NULL OR costo_maticerts_cop > 0),
+    precio_cliente_cop NUMERIC(18, 2) NULL CHECK (
+        precio_cliente_cop IS NULL
+        OR (precio_cliente_cop > 0 AND precio_cliente_cop <> 'NaN'::numeric)
+    ),
+    costo_maticerts_cop NUMERIC(18, 2) NULL CHECK (
+        costo_maticerts_cop IS NULL
+        OR (costo_maticerts_cop > 0 AND costo_maticerts_cop <> 'NaN'::numeric)
+    ),
     datos_titular JSONB NOT NULL CHECK (jsonb_typeof(datos_titular) = 'object'),
-    terminos_version TEXT NOT NULL CHECK (length(trim(terminos_version)) > 0),
+    terminos_version TEXT NOT NULL CHECK (terminos_version ~ '[^[:space:]]'),
     terminos_aceptados_at TIMESTAMPTZ NOT NULL,
-    pasarela_preferencia_id TEXT NULL,
-    pasarela_pago_id TEXT NULL,
+    pasarela_preferencia_id TEXT NULL CHECK (
+        pasarela_preferencia_id IS NULL OR pasarela_preferencia_id ~ '[^[:space:]]'
+    ),
+    pasarela_pago_id TEXT NULL CHECK (
+        pasarela_pago_id IS NULL OR pasarela_pago_id ~ '[^[:space:]]'
+    ),
     maticerts_orden_id UUID NULL,
     maticerts_pagada_at TIMESTAMPTZ NULL,
     maticerts_solicitud_id BIGINT NULL CHECK (maticerts_solicitud_id IS NULL OR maticerts_solicitud_id > 0),
     maticerts_solicitud_uuid UUID NULL,
-    motivo_revision TEXT NULL,
+    motivo_revision TEXT NULL CHECK (
+        motivo_revision IS NULL OR motivo_revision ~ '[^[:space:]]'
+    ),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     created_by UUID NOT NULL,
@@ -91,7 +103,7 @@ CREATE TABLE compras_certificado_eventos (
     compra_id UUID NOT NULL,
     CONSTRAINT compras_certificado_eventos_compra_fk FOREIGN KEY (empresa_id, compra_id)
         REFERENCES compras_certificado (empresa_id, id) ON DELETE CASCADE,
-    evento TEXT NOT NULL CHECK (length(trim(evento)) > 0),
+    evento TEXT NOT NULL CHECK (evento ~ '[^[:space:]]'),
     detalle TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
