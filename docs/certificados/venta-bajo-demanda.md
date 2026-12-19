@@ -104,7 +104,7 @@ stateDiagram-v2
 
 ## Reglas de seguridad y dinero
 
-1. Mercado Pago: el webhook solo dispara una consulta. Solo el pago consultado por API mueve la compra a `pagada`.
+1. Mercado Pago: el webhook solo dispara una consulta. Solo el pago confirmado consultado por API se guarda en `pasarela_pago_id` y mueve la compra a `pagada` (o de `cancelada` a `requiere_revision` si es tardío); los intentos fallidos o pendientes no se guardan ahí ni bloquean la compra.
 2. El webhook llega sin contexto de empresa. `external_reference` lleva `empresa_id` y `compra_id`; coral abre la transacción con ese contexto y verifica que la compra exista en esa empresa.
 3. `POST /orders` con resultado incierto: la compra pasa a `requiere_revision`. No se crea otra orden sin conciliar (**CZ8**).
 4. Una compra tiene como máximo una orden MATICERTS. Restricción única en base.

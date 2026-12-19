@@ -36,8 +36,10 @@ CREATE TABLE compras_certificado (
     ),
     CONSTRAINT compras_certificado_pagada_requiere_pago CHECK (
         modalidad = 'cuenta_propia'
-        OR estado IN ('pendiente_pago', 'cancelada')
-        OR pasarela_pago_id IS NOT NULL
+        OR (
+            (estado IN ('pendiente_pago', 'cancelada'))
+            = (pasarela_pago_id IS NULL)
+        )
     ),
     CONSTRAINT compras_certificado_orden_requiere_costo CHECK (
         maticerts_orden_id IS NULL OR costo_maticerts_cop IS NOT NULL
@@ -151,7 +153,9 @@ CREATE FUNCTION impedir_cambio_compra_certificado() RETURNS trigger
 AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        IF OLD.estado <> 'pendiente_pago' OR OLD.pasarela_preferencia_id IS NOT NULL THEN
+        IF OLD.estado <> 'pendiente_pago'
+            OR OLD.pasarela_preferencia_id IS NOT NULL
+            OR OLD.pasarela_pago_id IS NOT NULL THEN
             RAISE EXCEPTION 'compra de certificado con cobro iniciado no se puede eliminar'
                 USING ERRCODE = 'check_violation';
         END IF;
@@ -182,7 +186,9 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    IF OLD.estado <> 'pendiente_pago' OR OLD.pasarela_preferencia_id IS NOT NULL THEN
+    IF OLD.estado <> 'pendiente_pago'
+        OR OLD.pasarela_preferencia_id IS NOT NULL
+        OR OLD.pasarela_pago_id IS NOT NULL THEN
         IF NEW.precio_cliente_cop IS DISTINCT FROM OLD.precio_cliente_cop
             OR NEW.datos_titular IS DISTINCT FROM OLD.datos_titular
             OR NEW.pasarela_preferencia_id IS DISTINCT FROM OLD.pasarela_preferencia_id THEN

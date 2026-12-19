@@ -520,6 +520,77 @@ async fn estado_avanzado_exige_sus_referencias() {
 }
 
 #[tokio::test]
+async fn pago_no_se_puede_fijar_en_pendiente_ni_en_cancelada() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET pasarela_pago_id = 'pago-pend-' || id::text WHERE id = $1",
+    )
+    .await
+    .expect_err("pago en pendiente_pago debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_pagada_requiere_pago")
+    );
+
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'cancelada' WHERE id = $1",
+    )
+    .await;
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET pasarela_pago_id = 'pago-canc-' || id::text WHERE id = $1",
+    )
+    .await
+    .expect_err("pago en cancelada debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_pagada_requiere_pago")
+    );
+
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', pasarela_pago_id = 'pago-tardio-' || id::text, motivo_revision = 'pago tardio', precio_cliente_cop = 1.00 WHERE id = $1",
+        "quedan fijos",
+    )
+    .await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', pasarela_pago_id = 'pago-tardio-' || id::text, motivo_revision = 'pago tardio' WHERE id = $1",
+    )
+    .await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        e.compra_a,
+        "UPDATE compras_certificado SET datos_titular = '{}' WHERE id = $1",
+        "quedan fijos",
+    )
+    .await;
+    let err = sqlx::query("DELETE FROM compras_certificado WHERE id = $1")
+        .bind(e.compra_a)
+        .execute(&e.admin_pool)
+        .await
+        .expect_err("compra con pago tardio no se debe poder eliminar");
+    let detalle = err.as_database_error().expect("error de base");
+    assert_eq!(detalle.code().as_deref(), Some(CHECK_VIOLATION));
+    assert!(detalle.message().contains("cobro iniciado"));
+}
+
+#[tokio::test]
 async fn pago_tardio_de_compra_cancelada_va_a_revision() {
     let Some(e) = preparar_escenario().await else {
         return;
