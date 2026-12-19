@@ -62,7 +62,7 @@ sequenceDiagram
 
 ## Estados de una compra
 
-El diagrama muestra `reventa`. `cuenta_propia` va de `pendiente_pago` a `orden_creada` y de `requiere_revision` a `cancelada` (orden MATICERTS que nadie pagó). No usa `pagada` ni `reembolsada`.
+El diagrama muestra `reventa`. `cuenta_propia` va de `pendiente_pago` a `orden_creada` (o a `requiere_revision` si `POST /orders` termina con resultado incierto) y desde `requiere_revision` vuelve a `orden_creada` cuando se recuperan UUID y costo, o pasa a `cancelada` si se confirma que la orden nunca existió o nadie la pagó. No usa `pagada` ni `reembolsada`.
 
 ```mermaid
 stateDiagram-v2

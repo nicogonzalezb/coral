@@ -751,6 +751,84 @@ async fn cuenta_propia_cancela_orden_sin_pagar_solo_desde_revision() {
 }
 
 #[tokio::test]
+async fn cuenta_propia_orden_incierta_pasa_a_revision_y_concilia_a_orden_creada() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let compra = compra_cuenta_propia(&e).await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = 'resultado incierto al crear la orden' WHERE id = $1",
+    )
+    .await;
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'orden_creada' WHERE id = $1",
+    )
+    .await
+    .expect_err("orden_creada sin orden debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_estado_coherente_con_referencias")
+    );
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'orden_creada', maticerts_orden_id = gen_random_uuid() WHERE id = $1",
+    )
+    .await
+    .expect_err("orden_creada sin costo debia fallar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_orden_requiere_costo")
+    );
+    ejecutar_ok(&e.app_pool, e.empresa_a, compra, ORDEN_DESDE_PENDIENTE).await;
+    assert_eq!(
+        leer_estado(&e.app_pool, e.empresa_a, compra).await,
+        "orden_creada"
+    );
+}
+
+#[tokio::test]
+async fn cuenta_propia_orden_incierta_se_cancela_si_nunca_existio() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let compra = compra_cuenta_propia(&e).await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = 'resultado incierto al crear la orden' WHERE id = $1",
+    )
+    .await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'cancelada' WHERE id = $1",
+    )
+    .await;
+    assert_eq!(
+        leer_estado(&e.app_pool, e.empresa_a, compra).await,
+        "cancelada"
+    );
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = 'x' WHERE id = $1",
+        "finalizada",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn modalidad_no_se_puede_cambiar() {
     let Some(e) = preparar_escenario().await else {
         return;

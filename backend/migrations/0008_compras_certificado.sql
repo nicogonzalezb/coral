@@ -116,7 +116,7 @@ AS $$
             ELSE public.compra_certificado_transicion_comun(desde, hacia)
         END
         WHEN modalidad = 'cuenta_propia' THEN CASE
-            WHEN desde = 'pendiente_pago' AND hacia IN ('orden_creada', 'cancelada') THEN true
+            WHEN desde = 'pendiente_pago' AND hacia IN ('orden_creada', 'requiere_revision', 'cancelada') THEN true
             WHEN desde = 'requiere_revision' AND hacia = 'cancelada' THEN true
             ELSE public.compra_certificado_transicion_comun(desde, hacia)
         END
