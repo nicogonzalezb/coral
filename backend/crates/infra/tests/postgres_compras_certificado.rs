@@ -891,6 +891,78 @@ async fn cuenta_propia_cancela_orden_sin_pagar_solo_desde_revision() {
 }
 
 #[tokio::test]
+async fn cuenta_propia_no_cancela_orden_ya_pagada_desde_revision() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let compra = compra_cuenta_propia(&e).await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, compra, ORDEN_DESDE_PENDIENTE).await;
+    ejecutar_ok(&e.app_pool, e.empresa_a, compra, A_CUPO).await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'requiere_revision', motivo_revision = 'incidencia posterior al pago' WHERE id = $1",
+    )
+    .await;
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'cancelada' WHERE id = $1",
+    )
+    .await
+    .expect_err("orden ya pagada no se debe poder cancelar");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_estado_coherente_con_referencias")
+    );
+    let err = ejecutar(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'orden_creada' WHERE id = $1",
+    )
+    .await
+    .expect_err("orden ya pagada no debe volver a orden_creada");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.constraint()),
+        Some("compras_certificado_estado_coherente_con_referencias")
+    );
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'cancelada', maticerts_pagada_at = NULL WHERE id = $1",
+        "solo lo registra el sistema",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cuenta_propia_no_introduce_orden_al_cancelar_desde_pendiente() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let compra = compra_cuenta_propia(&e).await;
+    ejecutar_rechazado(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'cancelada', maticerts_orden_id = gen_random_uuid(), costo_maticerts_cop = 135000.00 WHERE id = $1",
+        "no se puede registrar orden MATICERTS al cancelar desde pendiente",
+    )
+    .await;
+    ejecutar_ok(
+        &e.app_pool,
+        e.empresa_a,
+        compra,
+        "UPDATE compras_certificado SET estado = 'cancelada' WHERE id = $1",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn cuenta_propia_orden_incierta_pasa_a_revision_y_concilia_a_orden_creada() {
     let Some(e) = preparar_escenario().await else {
         return;

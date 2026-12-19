@@ -15,6 +15,7 @@ CREATE TABLE compras_certificado (
     pasarela_preferencia_id TEXT NULL,
     pasarela_pago_id TEXT NULL,
     maticerts_orden_id UUID NULL,
+    maticerts_pagada_at TIMESTAMPTZ NULL,
     maticerts_solicitud_id BIGINT NULL CHECK (maticerts_solicitud_id IS NULL OR maticerts_solicitud_id > 0),
     maticerts_solicitud_uuid UUID NULL,
     motivo_revision TEXT NULL,
@@ -50,15 +51,27 @@ CREATE TABLE compras_certificado (
     CONSTRAINT compras_certificado_estado_coherente_con_referencias CHECK (
         CASE
             WHEN estado IN ('pendiente_pago', 'pagada') THEN
-                maticerts_orden_id IS NULL AND maticerts_solicitud_uuid IS NULL
+                maticerts_orden_id IS NULL
+                AND maticerts_pagada_at IS NULL
+                AND maticerts_solicitud_uuid IS NULL
             WHEN estado = 'cancelada' THEN
-                maticerts_solicitud_uuid IS NULL
+                maticerts_pagada_at IS NULL
+                AND maticerts_solicitud_uuid IS NULL
                 AND (modalidad = 'cuenta_propia' OR maticerts_orden_id IS NULL)
-            WHEN estado IN ('orden_creada', 'cupo_disponible') THEN
-                maticerts_orden_id IS NOT NULL AND maticerts_solicitud_uuid IS NULL
+            WHEN estado = 'orden_creada' THEN
+                maticerts_orden_id IS NOT NULL
+                AND maticerts_pagada_at IS NULL
+                AND maticerts_solicitud_uuid IS NULL
+            WHEN estado = 'cupo_disponible' THEN
+                maticerts_orden_id IS NOT NULL
+                AND maticerts_pagada_at IS NOT NULL
+                AND maticerts_solicitud_uuid IS NULL
             WHEN estado IN ('solicitada', 'kyc_pendiente', 'emitida', 'registrada') THEN
-                maticerts_orden_id IS NOT NULL AND maticerts_solicitud_uuid IS NOT NULL
-            ELSE true
+                maticerts_orden_id IS NOT NULL
+                AND maticerts_pagada_at IS NOT NULL
+                AND maticerts_solicitud_uuid IS NOT NULL
+            ELSE
+                maticerts_pagada_at IS NULL OR maticerts_orden_id IS NOT NULL
         END
     ),
     CONSTRAINT compras_certificado_revision_requiere_motivo CHECK (
@@ -135,6 +148,7 @@ BEGIN
     NEW.pasarela_preferencia_id := NULL;
     NEW.pasarela_pago_id := NULL;
     NEW.maticerts_orden_id := NULL;
+    NEW.maticerts_pagada_at := NULL;
     NEW.costo_maticerts_cop := NULL;
     NEW.maticerts_solicitud_id := NULL;
     NEW.maticerts_solicitud_uuid := NULL;
@@ -228,6 +242,23 @@ BEGIN
              OR NEW.maticerts_solicitud_id IS DISTINCT FROM OLD.maticerts_solicitud_id) THEN
         RAISE EXCEPTION 'solicitud MATICERTS ya fijada no se puede cambiar'
             USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF OLD.estado = 'pendiente_pago'
+        AND NEW.estado = 'cancelada'
+        AND (NEW.maticerts_orden_id IS NOT NULL OR NEW.costo_maticerts_cop IS NOT NULL) THEN
+        RAISE EXCEPTION 'no se puede registrar orden MATICERTS al cancelar desde pendiente'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF NEW.maticerts_pagada_at IS DISTINCT FROM OLD.maticerts_pagada_at THEN
+        RAISE EXCEPTION 'pago de orden MATICERTS solo lo registra el sistema al confirmar cupo'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF OLD.maticerts_pagada_at IS NULL
+        AND NEW.estado IN ('cupo_disponible', 'solicitada', 'kyc_pendiente', 'emitida', 'registrada') THEN
+        NEW.maticerts_pagada_at := now();
     END IF;
 
     IF NEW.estado <> 'requiere_revision' THEN
