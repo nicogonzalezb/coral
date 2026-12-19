@@ -957,7 +957,9 @@ async fn eventos_solo_se_insertan_y_no_cruzan_empresas() {
         let detalle = err.as_database_error().expect("error de base");
         assert_eq!(detalle.code().as_deref(), Some(CHECK_VIOLATION), "{sql}");
         assert!(
-            detalle.message().contains("no se puede modificar ni eliminar"),
+            detalle
+                .message()
+                .contains("no se puede modificar ni eliminar"),
             "{}",
             detalle.message()
         );
