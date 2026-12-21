@@ -35,6 +35,7 @@ use super::respuestas::{
 use super::titular::interpretar_titular;
 use super::token::TokenMatias;
 use super::transporte::Peticion;
+use super::ultimo_documento::consultar_ultimo_documento;
 
 const URL_SANDBOX: &str = "https://sandbox-api.matias-api.com/api/ubl2.1";
 const TIMEOUT_SEGUNDOS: u64 = 20;
@@ -323,6 +324,13 @@ impl ProveedorFacturacion for ClienteMatias {
         track_id: &str,
     ) -> Result<Option<super::super::EstadoDianDocumento>, ErrorProveedor> {
         consultar_estado_dian(self, track_id).await
+    }
+
+    async fn consultar_ultimo_documento(
+        &self,
+        consulta: &super::super::ConsultaUltimoDocumento,
+    ) -> Result<Option<super::super::UltimoDocumentoValido>, ErrorProveedor> {
+        consultar_ultimo_documento(self, consulta).await
     }
 
     async fn descargar_documento(

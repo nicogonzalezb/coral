@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use coral_infra::facturacion::{
-    ConsultaEstadoInterno, DatosAutorizacion, Documento, EmisionPreparada, ErrorProveedor,
-    EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FabricaProveedor, FiltroHistorial,
-    PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento, RegistroHistorial,
-    ResultadoEmision, SolicitudEmision, TipoDocumento, TokenCandidato,
+    ConsultaEstadoInterno, ConsultaUltimoDocumento, DatosAutorizacion, Documento, EmisionPreparada,
+    ErrorProveedor, EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FabricaProveedor,
+    FiltroHistorial, PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento, RegistroHistorial,
+    ResultadoEmision, SolicitudEmision, TipoDocumento, TokenCandidato, UltimoDocumentoValido,
 };
 use uuid::Uuid;
 
@@ -19,6 +19,7 @@ pub struct ContadoresProveedor {
     pub consultar_estado: AtomicUsize,
     pub consultar_estado_interno: AtomicUsize,
     pub consultar_estado_dian: AtomicUsize,
+    pub consultar_ultimo_documento: AtomicUsize,
     pub descargar_documento: AtomicUsize,
     pub historial: AtomicUsize,
     pub nit_titular: AtomicUsize,
@@ -40,6 +41,8 @@ pub struct EstadoProveedorFalso {
     pub consultas_estado_interno: Mutex<Vec<ConsultaEstadoInterno>>,
     pub estado_dian_colas: Mutex<Vec<Result<Option<EstadoDianDocumento>, ErrorProveedor>>>,
     pub consultas_estado_dian: Mutex<Vec<String>>,
+    pub ultimo_documento_colas: Mutex<Vec<Result<Option<UltimoDocumentoValido>, ErrorProveedor>>>,
+    pub consultas_ultimo_documento: Mutex<Vec<ConsultaUltimoDocumento>>,
     pub descargar_respuesta: Mutex<Option<Documento>>,
     pub historial_respuesta: Mutex<Result<PaginaHistorial, ErrorProveedor>>,
 }
@@ -62,6 +65,8 @@ impl EstadoProveedorFalso {
             consultas_estado_interno: Mutex::new(Vec::new()),
             estado_dian_colas: Mutex::new(Vec::new()),
             consultas_estado_dian: Mutex::new(Vec::new()),
+            ultimo_documento_colas: Mutex::new(Vec::new()),
+            consultas_ultimo_documento: Mutex::new(Vec::new()),
             descargar_respuesta: Mutex::new(Some(documento_pdf())),
             historial_respuesta: Mutex::new(Ok(pagina_historial_vacia())),
         })
@@ -231,6 +236,26 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
             .unwrap()
             .push(track_id.to_owned());
         let mut cola = self.estado.estado_dian_colas.lock().unwrap();
+        if cola.is_empty() {
+            return Ok(None);
+        }
+        cola.remove(0)
+    }
+
+    async fn consultar_ultimo_documento(
+        &self,
+        consulta: &ConsultaUltimoDocumento,
+    ) -> Result<Option<UltimoDocumentoValido>, ErrorProveedor> {
+        self.estado
+            .contadores
+            .consultar_ultimo_documento
+            .fetch_add(1, Ordering::SeqCst);
+        self.estado
+            .consultas_ultimo_documento
+            .lock()
+            .unwrap()
+            .push(consulta.clone());
+        let mut cola = self.estado.ultimo_documento_colas.lock().unwrap();
         if cola.is_empty() {
             return Ok(None);
         }

@@ -6,7 +6,9 @@ use axum::http::{header, StatusCode};
 use coral_infra::facturacion::{
     DatosAutorizacion, ErrorProveedor, EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto,
     EstadoValidacionMatias, NumeroConsultaEstado, QrDocumento, ResultadoEmision,
+    UltimoDocumentoValido,
 };
+use rust_decimal::Decimal;
 use serde_json::Value;
 use support::{
     crear_borrador, emitir, emitir_autorizada_sin_cufe, emitir_desconocido, preparar_emision,
@@ -1108,4 +1110,248 @@ async fn estado_dian_no_degrada_documento_authorized_en_postgres() {
     let actual: Value = resp_get.json().await.expect("json actual");
     assert_eq!(actual["status"], "authorized");
     assert_eq!(actual["number"], numero);
+}
+
+async fn ultimo_documento_req(e: &EscenarioEmision, query: &str) -> reqwest::Response {
+    e.cliente
+        .get(format!(
+            "{}/companies/{}/invoices/provider-last?{}",
+            e.base, e.empresa, query
+        ))
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("provider-last")
+}
+
+#[tokio::test]
+async fn ultimo_documento_ok_con_resolucion_y_con_prefijo() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    {
+        let mut cola = e.fabrica.estado.ultimo_documento_colas.lock().unwrap();
+        cola.push(Ok(Some(UltimoDocumentoValido {
+            uuid: Some("doc-uuid-1".to_owned()),
+            document_number: Some("SETT1042".to_owned()),
+            prefix: Some("SETT".to_owned()),
+            resolution: Some("18760000001".to_owned()),
+            document_key: Some("cufe-ultimo-1042".to_owned()),
+            invoice_date: Some("2026-04-10".to_owned()),
+            is_valid: Some(true),
+            status: Some("VALID".to_owned()),
+            resend: Some(0),
+            total: Some(Decimal::new(1250005, 1)),
+        })));
+        cola.push(Ok(Some(UltimoDocumentoValido {
+            uuid: Some("doc-uuid-2".to_owned()),
+            document_number: Some("SETT1043".to_owned()),
+            prefix: Some("SETT".to_owned()),
+            resolution: Some("18760000001".to_owned()),
+            document_key: Some("cufe-ultimo-1043".to_owned()),
+            invoice_date: Some("2026-04-11".to_owned()),
+            is_valid: Some(true),
+            status: Some("VALID".to_owned()),
+            resend: Some(1),
+            total: Some(Decimal::new(999995, 3)),
+        })));
+    }
+
+    let resp_res = e
+        .cliente
+        .get(format!(
+            "{}/companies/{}/invoices/provider-last",
+            e.base, e.empresa
+        ))
+        .query(&[("resolution", "  18760000001  ")])
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("provider-last resolution");
+    assert_eq!(resp_res.status(), StatusCode::OK);
+    let json_res: Value = resp_res.json().await.expect("json res");
+    assert_eq!(json_res["uuid"], "doc-uuid-1");
+    assert_eq!(json_res["document_number"], "SETT1042");
+    assert_eq!(json_res["prefix"], "SETT");
+    assert_eq!(json_res["resolution"], "18760000001");
+    assert_eq!(json_res["document_key"], "cufe-ultimo-1042");
+    assert_eq!(json_res["invoice_date"], "2026-04-10");
+    assert_eq!(json_res["is_valid"], true);
+    assert_eq!(json_res["status"], "VALID");
+    assert_eq!(json_res["resend"], 0);
+    assert_eq!(json_res["total"], "125000.50");
+
+    let resp_pref = e
+        .cliente
+        .get(format!(
+            "{}/companies/{}/invoices/provider-last",
+            e.base, e.empresa
+        ))
+        .query(&[("resolution", " 18760000001 "), ("prefix", "  SETT  ")])
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("provider-last prefix");
+    assert_eq!(resp_pref.status(), StatusCode::OK);
+    let json_pref: Value = resp_pref.json().await.expect("json pref");
+    assert_eq!(json_pref["document_number"], "SETT1043");
+    assert_eq!(json_pref["resend"], 1);
+    assert_eq!(json_pref["total"], "1000.00");
+
+    let consultas = e
+        .fabrica
+        .estado
+        .consultas_ultimo_documento
+        .lock()
+        .unwrap()
+        .clone();
+    assert_eq!(consultas.len(), 2);
+    assert_eq!(consultas[0].resolution, "18760000001");
+    assert_eq!(consultas[0].prefix, None);
+    assert_eq!(consultas[1].resolution, "18760000001");
+    assert_eq!(consultas[1].prefix.as_deref(), Some("SETT"));
+}
+
+#[tokio::test]
+async fn ultimo_documento_no_encontrado_404() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    e.fabrica
+        .estado
+        .ultimo_documento_colas
+        .lock()
+        .unwrap()
+        .push(Ok(None));
+    let resp = ultimo_documento_req(&e, "resolution=18760000001").await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .consultar_ultimo_documento
+            .load(Ordering::SeqCst),
+        1
+    );
+}
+
+#[tokio::test]
+async fn ultimo_documento_validacion_422_sin_llamar_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+
+    let sin_res = ultimo_documento_req(&e, "").await;
+    assert_eq!(sin_res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let json_sin_res: Value = sin_res.json().await.expect("json sin res");
+    assert_eq!(json_sin_res["detail"][0]["loc"][0], "query");
+    assert_eq!(json_sin_res["detail"][0]["loc"][1], "resolution");
+
+    let res_vacia = e
+        .cliente
+        .get(format!(
+            "{}/companies/{}/invoices/provider-last",
+            e.base, e.empresa
+        ))
+        .query(&[("resolution", "   ")])
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("res vacia");
+    assert_eq!(res_vacia.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let json_vacia: Value = res_vacia.json().await.expect("json vacia");
+    assert_eq!(json_vacia["detail"][0]["loc"][1], "resolution");
+
+    let res_invalida = e
+        .cliente
+        .get(format!(
+            "{}/companies/{}/invoices/provider-last",
+            e.base, e.empresa
+        ))
+        .query(&[("resolution", "1876/0001")])
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("res invalida");
+    assert_eq!(res_invalida.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let json_res_inv: Value = res_invalida.json().await.expect("json res inv");
+    assert_eq!(json_res_inv["detail"][0]["loc"][1], "resolution");
+
+    let pref_invalido = e
+        .cliente
+        .get(format!(
+            "{}/companies/{}/invoices/provider-last",
+            e.base, e.empresa
+        ))
+        .query(&[("resolution", "18760000001"), ("prefix", "SE/TT")])
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("pref invalido");
+    assert_eq!(pref_invalido.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let json_pref_inv: Value = pref_invalido.json().await.expect("json pref inv");
+    assert_eq!(json_pref_inv["detail"][0]["loc"][0], "query");
+    assert_eq!(json_pref_inv["detail"][0]["loc"][1], "prefix");
+
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .consultar_ultimo_documento
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn ultimo_documento_no_miembro_404_sin_llamar_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let urls = [
+        format!(
+            "{}/companies/{}/invoices/provider-last?resolution=18760000001",
+            e.base, e.empresa
+        ),
+        format!("{}/companies/{}/invoices/provider-last", e.base, e.empresa),
+        format!(
+            "{}/companies/{}/invoices/provider-last?resolution=18760000001&prefix=SE/TT",
+            e.base, e.empresa
+        ),
+    ];
+    for url in urls {
+        let resp = e
+            .cliente
+            .get(url)
+            .bearer_auth(&e.token_ext)
+            .send()
+            .await
+            .expect("ext");
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(resp.text().await.unwrap_or_default(), CUERPO_NO_ENCONTRADO);
+    }
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .consultar_ultimo_documento
+            .load(Ordering::SeqCst),
+        0
+    );
 }

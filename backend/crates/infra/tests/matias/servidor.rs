@@ -37,6 +37,7 @@ pub struct Respuesta {
     cuerpo: String,
     cabeceras: Vec<(String, String)>,
     cortada: bool,
+    chunks: Option<Vec<Vec<u8>>>,
     retraso: Option<Duration>,
 }
 
@@ -51,6 +52,7 @@ impl Respuesta {
             cuerpo: cuerpo.to_owned(),
             cabeceras: Vec::new(),
             cortada: false,
+            chunks: None,
             retraso: None,
         }
     }
@@ -65,6 +67,11 @@ impl Respuesta {
         self
     }
 
+    pub fn con_chunked(mut self, chunks: Vec<Vec<u8>>) -> Self {
+        self.chunks = Some(chunks);
+        self
+    }
+
     pub fn con_cabecera(mut self, nombre: &str, valor: &str) -> Self {
         self.cabeceras.push((nombre.to_owned(), valor.to_owned()));
         self
@@ -75,6 +82,12 @@ impl Respuesta {
             Body::from_stream(stream::once(async {
                 Err::<Bytes, io::Error>(io::Error::other("corte simulado"))
             }))
+        } else if let Some(chunks) = self.chunks {
+            Body::from_stream(stream::iter(
+                chunks
+                    .into_iter()
+                    .map(|bloque| Ok::<Bytes, io::Error>(Bytes::from(bloque))),
+            ))
         } else {
             Body::from(self.cuerpo)
         };

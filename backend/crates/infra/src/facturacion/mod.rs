@@ -398,6 +398,65 @@ pub fn normalizar_track_id(valor: &str) -> Option<String> {
     Some(limpio.to_owned())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsultaUltimoDocumento {
+    pub resolution: String,
+    pub prefix: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct UltimoDocumentoValido {
+    pub uuid: Option<String>,
+    pub document_number: Option<String>,
+    pub prefix: Option<String>,
+    pub resolution: Option<String>,
+    pub document_key: Option<String>,
+    pub invoice_date: Option<String>,
+    pub is_valid: Option<bool>,
+    pub status: Option<String>,
+    pub resend: Option<u32>,
+    pub total: Option<rust_decimal::Decimal>,
+}
+
+impl fmt::Debug for UltimoDocumentoValido {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UltimoDocumentoValido")
+            .field("uuid", &self.uuid)
+            .field("document_number", &self.document_number)
+            .field("prefix", &self.prefix)
+            .field("resolution", &self.resolution)
+            .field("tiene_document_key", &self.document_key.is_some())
+            .field("invoice_date", &self.invoice_date)
+            .field("is_valid", &self.is_valid)
+            .field("status", &self.status)
+            .field("resend", &self.resend)
+            .field("total", &self.total)
+            .finish()
+    }
+}
+
+pub fn normalizar_resolucion(valor: &str) -> Option<String> {
+    normalizar_identificador_numeracion(valor)
+}
+
+pub fn normalizar_prefijo(valor: &str) -> Option<String> {
+    normalizar_identificador_numeracion(valor)
+}
+
+fn normalizar_identificador_numeracion(valor: &str) -> Option<String> {
+    let limpio = valor.trim();
+    if limpio.is_empty() || limpio.chars().count() > 50 {
+        return None;
+    }
+    if !limpio
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+'))
+    {
+        return None;
+    }
+    Some(limpio.to_owned())
+}
+
 pub struct TokenCandidato<'a> {
     pub empresa_id: Uuid,
     pub ambiente: Ambiente,
@@ -428,6 +487,11 @@ pub trait ProveedorFacturacion: Send + Sync {
         &self,
         track_id: &str,
     ) -> Result<Option<EstadoDianDocumento>, ErrorProveedor>;
+
+    async fn consultar_ultimo_documento(
+        &self,
+        consulta: &ConsultaUltimoDocumento,
+    ) -> Result<Option<UltimoDocumentoValido>, ErrorProveedor>;
 
     async fn descargar_documento(
         &self,

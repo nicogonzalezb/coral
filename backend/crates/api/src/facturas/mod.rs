@@ -19,6 +19,7 @@ mod respuesta_factura;
 mod respuestas;
 mod resultado_emision;
 mod solicitud;
+mod ultimo_documento;
 
 use axum::routing::{get, post};
 use axum::Router;
@@ -33,6 +34,7 @@ use estado_dian::estado_dian;
 use estado_proveedor::estado_proveedor;
 use historial::historial_proveedor;
 use liberacion::liberar_factura;
+use ultimo_documento::ultimo_documento_proveedor;
 
 pub fn rutas_facturas() -> Router<AppState> {
     Router::new()
@@ -47,6 +49,10 @@ pub fn rutas_facturas() -> Router<AppState> {
         .route(
             "/companies/{company_id}/invoices/provider-status",
             get(estado_proveedor),
+        )
+        .route(
+            "/companies/{company_id}/invoices/provider-last",
+            get(ultimo_documento_proveedor),
         )
         .route(
             "/companies/{company_id}/invoices/dian-status/{track_id}",

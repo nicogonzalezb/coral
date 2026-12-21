@@ -5,7 +5,7 @@ use url::form_urlencoded;
 
 use super::super::{Documento, ErrorProveedor, ReferenciaDocumento, TipoDocumento};
 use super::cliente::ClienteMatias;
-use super::transporte::Peticion;
+use super::transporte::{Peticion, MAX_BYTES_DOCUMENTO};
 
 pub async fn descargar(
     cliente: &ClienteMatias,
@@ -29,7 +29,8 @@ async fn descargar_pdf(
         "/documents/pdf/{}",
         codificar_segmento_ruta(track)
     ));
-    let mut peticion = Peticion::post_vacio("descargar_pdf", "/documents/pdf/{trackId}", ruta);
+    let mut peticion = Peticion::post_vacio("descargar_pdf", "/documents/pdf/{trackId}", ruta)
+        .con_max_bytes(MAX_BYTES_DOCUMENTO);
     let resp = cliente.enviar(&mut peticion).await?;
     if resp.estado == 404 {
         return Ok(None);
@@ -48,7 +49,8 @@ async fn descargar_xml(
         "/documents/xml/{}",
         codificar_segmento_ruta(track)
     ));
-    let mut peticion = Peticion::get("descargar_xml", "/documents/xml/{trackId}", ruta);
+    let mut peticion = Peticion::get("descargar_xml", "/documents/xml/{trackId}", ruta)
+        .con_max_bytes(MAX_BYTES_DOCUMENTO);
     let resp = cliente.enviar(&mut peticion).await?;
     if resp.estado == 404 {
         return Ok(None);

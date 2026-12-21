@@ -5,9 +5,9 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use coral_infra::facturacion::{
-    ConsultaEstadoInterno, ErrorProveedor, EstadoRemoto, EstadoValidacionMatias, FiltroHistorial,
-    MotivoNoEnvio, NumeroConsultaEstado, ProveedorFacturacion, ReferenciaDocumento,
-    ResultadoEmision, TipoDocumento,
+    ConsultaEstadoInterno, ConsultaUltimoDocumento, ErrorProveedor, EstadoRemoto,
+    EstadoValidacionMatias, FiltroHistorial, MotivoNoEnvio, NumeroConsultaEstado,
+    ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision, TipoDocumento,
 };
 use matias::cuerpos::{
     emision_autorizada, identidades, monedas, solicitud_dos_por_ciento_cinco, RUTA_EMISION,
@@ -16,6 +16,7 @@ use matias::cuerpos::{
 use matias::logs::captura_global;
 use matias::servidor::{contador_secundario, MockMatias, Respuesta};
 use matias::TOKEN_FALSO;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -1959,4 +1960,426 @@ async fn estado_dian_en_habilitacion_rechaza_sin_enviar_peticion_http() {
         .await
         .expect_err("cliente sandbox real debe rechazarse");
     assert!(matches!(err_real, ErrorProveedor::SoloProduccion));
+}
+
+#[tokio::test]
+async fn ultimo_documento_sobres_data_records_data_record_y_data() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let consulta = ConsultaUltimoDocumento {
+        resolution: "18760000001".to_owned(),
+        prefix: Some("SETP".to_owned()),
+    };
+
+    let cufe_sq2 = "CUFE-ULTIMO-SECRETO-SQ2-999";
+    let sobre_data_records = json!({
+        "success": true,
+        "dataRecords": {
+            "data": {
+                "uuid": "ship-last-001",
+                "document_number": "SETP990000836",
+                "prefix": "SETP",
+                "resolution": 18760000001u64,
+                "document_key": cufe_sq2,
+                "invoice_date": "29-09-2026",
+                "is_valid": 1,
+                "status": 1,
+                "resend": 0,
+                "jsonData": {
+                    "legal_monetary_totals": {
+                        "payable_amount": "9876543210.99"
+                    }
+                }
+            }
+        }
+    });
+    mock.responder(
+        "GET",
+        "/documents/last",
+        Respuesta::ok(&sobre_data_records.to_string()),
+    );
+    let doc1 = cliente
+        .consultar_ultimo_documento(&consulta)
+        .await
+        .expect("dataRecords")
+        .expect("encontrado");
+    assert_eq!(doc1.uuid.as_deref(), Some("ship-last-001"));
+    assert_eq!(doc1.document_number.as_deref(), Some("SETP990000836"));
+    assert_eq!(doc1.prefix.as_deref(), Some("SETP"));
+    assert_eq!(doc1.resolution.as_deref(), Some("18760000001"));
+    assert_eq!(doc1.document_key.as_deref(), Some(cufe_sq2));
+    assert_eq!(doc1.invoice_date.as_deref(), Some("29-09-2026"));
+    assert_eq!(doc1.is_valid, Some(true));
+    assert_eq!(doc1.status.as_deref(), Some("1"));
+    assert_eq!(doc1.resend, Some(0));
+    assert_eq!(
+        doc1.total,
+        Some(Decimal::from_str_exact("9876543210.99").unwrap())
+    );
+    let debug1 = format!("{doc1:?}");
+    assert!(!debug1.contains(cufe_sq2));
+    assert!(debug1.contains("tiene_document_key: true"));
+
+    let sobre_data_record = json!({
+        "success": true,
+        "dataRecord": {
+            "uuid": "ship-last-002",
+            "number": "SETP990000837",
+            "prefix": "SETP",
+            "resolution_number": "18760000001",
+            "XmlDocumentKey": "CUFE-ULTIMO-SECRETO-DR-888",
+            "issue_date": "30-09-2026",
+            "is_valid": 0,
+            "validation_state": "VALID",
+            "resend": "1",
+            "payable_amount": "150000.05"
+        }
+    });
+    mock.responder(
+        "GET",
+        "/documents/last",
+        Respuesta::ok(&sobre_data_record.to_string()),
+    );
+    let doc2 = cliente
+        .consultar_ultimo_documento(&consulta)
+        .await
+        .expect("dataRecord")
+        .expect("encontrado");
+    assert_eq!(doc2.document_number.as_deref(), Some("SETP990000837"));
+    assert_eq!(doc2.is_valid, Some(false));
+    assert_eq!(doc2.status.as_deref(), Some("VALID"));
+    assert_eq!(doc2.resend, Some(1));
+    assert_eq!(
+        doc2.total,
+        Some(Decimal::from_str_exact("150000.05").unwrap())
+    );
+
+    let sobre_data = json!({
+        "success": true,
+        "data": {
+            "uuid": "ship-last-003",
+            "document_number": "SETP990000838",
+            "xml_document_key": "CUFE-ULTIMO-SECRETO-DATA-777",
+            "is_valid": true,
+            "total": "2500.75"
+        }
+    });
+    mock.responder(
+        "GET",
+        "/documents/last",
+        Respuesta::ok(&sobre_data.to_string()),
+    );
+    let doc3 = cliente
+        .consultar_ultimo_documento(&consulta)
+        .await
+        .expect("data")
+        .expect("encontrado");
+    assert_eq!(doc3.document_number.as_deref(), Some("SETP990000838"));
+    assert_eq!(doc3.is_valid, Some(true));
+    assert_eq!(
+        doc3.total,
+        Some(Decimal::from_str_exact("2500.75").unwrap())
+    );
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(cufe_sq2));
+    assert!(!texto_logs.contains("CUFE-ULTIMO-SECRETO-DR-888"));
+    assert!(!texto_logs.contains("CUFE-ULTIMO-SECRETO-DATA-777"));
+    assert!(texto_logs.contains("consultar_ultimo_documento"));
+}
+
+#[tokio::test]
+async fn ultimo_documento_query_con_y_sin_prefijo_y_encoding_mas() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+
+    let solo_res = ConsultaUltimoDocumento {
+        resolution: " 18760000001 ".to_owned(),
+        prefix: None,
+    };
+    mock.responder(
+        "GET",
+        "/documents/last",
+        Respuesta::ok(r#"{"success":true,"data":null}"#),
+    );
+    assert_eq!(
+        cliente
+            .consultar_ultimo_documento(&solo_res)
+            .await
+            .expect("solo resolution"),
+        None
+    );
+
+    let prefijo_blanco = ConsultaUltimoDocumento {
+        resolution: "18760000001".to_owned(),
+        prefix: Some("   ".to_owned()),
+    };
+    mock.responder(
+        "GET",
+        "/documents/last",
+        Respuesta::ok(r#"{"success":true,"data":null}"#),
+    );
+    assert_eq!(
+        cliente
+            .consultar_ultimo_documento(&prefijo_blanco)
+            .await
+            .expect("prefijo blanco"),
+        None
+    );
+
+    let con_mas = ConsultaUltimoDocumento {
+        resolution: "1876+001".to_owned(),
+        prefix: Some("FE+A".to_owned()),
+    };
+    mock.responder(
+        "GET",
+        "/documents/last",
+        Respuesta::ok(r#"{"success":true,"data":null}"#),
+    );
+    assert_eq!(
+        cliente
+            .consultar_ultimo_documento(&con_mas)
+            .await
+            .expect("con prefijo"),
+        None
+    );
+
+    let peticiones = mock.peticiones_de("GET", "/documents/last");
+    assert_eq!(peticiones.len(), 3);
+    assert_eq!(
+        peticiones[0].consulta.as_deref(),
+        Some("resolution=18760000001")
+    );
+    assert_eq!(
+        peticiones[1].consulta.as_deref(),
+        Some("resolution=18760000001")
+    );
+    assert_eq!(
+        peticiones[2].consulta.as_deref(),
+        Some("resolution=1876%2B001&prefix=FE%2BA")
+    );
+}
+
+#[tokio::test]
+async fn ultimo_documento_vacio_null_y_404_retornan_none() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let consulta = ConsultaUltimoDocumento {
+        resolution: "18760000001".to_owned(),
+        prefix: Some("SETP".to_owned()),
+    };
+
+    mock.responder("GET", "/documents/last", Respuesta::estado(404, "{}"));
+    assert_eq!(
+        cliente
+            .consultar_ultimo_documento(&consulta)
+            .await
+            .expect("404 ok"),
+        None
+    );
+
+    for cuerpo in [
+        r#"{"success":true,"dataRecords":{"data":null}}"#,
+        r#"{"success":true,"dataRecords":{"data":[]}}"#,
+        r#"{"success":true,"dataRecord":null}"#,
+        r#"{"success":true,"data":null}"#,
+        r#"{"success":true,"data":[]}"#,
+    ] {
+        mock.responder("GET", "/documents/last", Respuesta::ok(cuerpo));
+        assert_eq!(
+            cliente
+                .consultar_ultimo_documento(&consulta)
+                .await
+                .expect("vacio ok"),
+            None
+        );
+    }
+}
+
+#[tokio::test]
+async fn ultimo_documento_errores_http_y_json_invalido_sin_filtrar_secretos() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let consulta = ConsultaUltimoDocumento {
+        resolution: "18760000001".to_owned(),
+        prefix: Some("SETP".to_owned()),
+    };
+    let marca_secreta = "SECRETO_ULTIMO_DOC_NO_LOGUEAR_54321";
+
+    for codigo in [401u16, 403] {
+        mock.responder(
+            "GET",
+            "/documents/last",
+            Respuesta::estado(codigo, &format!(r#"{{"error":"{marca_secreta}"}}"#)),
+        );
+        let err = cliente
+            .consultar_ultimo_documento(&consulta)
+            .await
+            .expect_err("token invalido");
+        assert!(matches!(err, ErrorProveedor::TokenInvalido));
+    }
+
+    mock.responder(
+        "GET",
+        "/documents/last",
+        Respuesta::estado(429, &format!(r#"{{"error":"{marca_secreta}"}}"#)),
+    );
+    let err_429 = cliente
+        .consultar_ultimo_documento(&consulta)
+        .await
+        .expect_err("limite");
+    assert!(matches!(err_429, ErrorProveedor::Limite { .. }));
+
+    for codigo in [500u16, 502, 503] {
+        mock.responder(
+            "GET",
+            "/documents/last",
+            Respuesta::estado(codigo, &format!(r#"{{"error":"{marca_secreta}"}}"#)),
+        );
+        let err = cliente
+            .consultar_ultimo_documento(&consulta)
+            .await
+            .expect_err("no disponible");
+        assert!(matches!(err, ErrorProveedor::NoDisponible));
+    }
+
+    mock.responder(
+        "GET",
+        "/documents/last",
+        Respuesta::ok(&format!("json-roto-{marca_secreta}")),
+    );
+    let err_json = cliente
+        .consultar_ultimo_documento(&consulta)
+        .await
+        .expect_err("json roto");
+    assert!(matches!(err_json, ErrorProveedor::RespuestaInvalida));
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(marca_secreta));
+}
+
+#[tokio::test]
+async fn ultimo_documento_valida_resolucion_y_prefijo_antes_de_enviar_http() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+
+    for resolucion_invalida in ["", "   ", "1876/001", "1876\n001", "1876?x=1", "../1876"] {
+        let consulta = ConsultaUltimoDocumento {
+            resolution: resolucion_invalida.to_owned(),
+            prefix: Some("SETP".to_owned()),
+        };
+        let err = cliente
+            .consultar_ultimo_documento(&consulta)
+            .await
+            .expect_err("resolucion invalida");
+        assert!(matches!(
+            err,
+            ErrorProveedor::ConfiguracionIncompleta("resolución inválida")
+        ));
+    }
+
+    for prefijo_invalido in ["SE/TP", "SE\nTP", "SE&TP", "SE TP"] {
+        let consulta = ConsultaUltimoDocumento {
+            resolution: "18760000001".to_owned(),
+            prefix: Some(prefijo_invalido.to_owned()),
+        };
+        let err = cliente
+            .consultar_ultimo_documento(&consulta)
+            .await
+            .expect_err("prefijo invalido");
+        assert!(matches!(
+            err,
+            ErrorProveedor::ConfiguracionIncompleta("prefijo inválido")
+        ));
+    }
+
+    assert!(mock.peticiones().is_empty());
+}
+
+#[tokio::test]
+async fn ultimo_documento_rechaza_respuesta_excesiva_con_content_length() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let consulta = ConsultaUltimoDocumento {
+        resolution: "18760000001".to_owned(),
+        prefix: Some("SETP".to_owned()),
+    };
+    let marca_secreta = "SECRETO_CUERPO_EXCESIVO_CL_9911";
+    let mut cuerpo_excesivo = String::with_capacity(1024 * 1024 + 64);
+    cuerpo_excesivo.push_str(marca_secreta);
+    cuerpo_excesivo.push_str(&"x".repeat(1024 * 1024 + 1));
+
+    mock.responder("GET", "/documents/last", Respuesta::ok(&cuerpo_excesivo));
+
+    let err = cliente
+        .consultar_ultimo_documento(&consulta)
+        .await
+        .expect_err("respuesta excesiva con content-length");
+    assert!(matches!(err, ErrorProveedor::RespuestaInvalida));
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(marca_secreta));
+    let empresa_str = empresa_id.to_string();
+    let linea = texto_logs
+        .lines()
+        .find(|l| l.contains(&empresa_str) && l.contains("WARN"))
+        .expect("log warn de respuesta excesiva");
+    assert!(linea.contains("operacion=\"consultar_ultimo_documento\""));
+    assert!(linea.contains("ruta=\"/documents/last\""));
+    assert!(linea.contains("status=200"));
+    assert!(linea.contains("max_bytes=1048576"));
+}
+
+#[tokio::test]
+async fn ultimo_documento_rechaza_respuesta_excesiva_chunked() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let consulta = ConsultaUltimoDocumento {
+        resolution: "18760000001".to_owned(),
+        prefix: Some("SETP".to_owned()),
+    };
+    let marca_secreta = "SECRETO_CUERPO_EXCESIVO_CHUNKED_8822";
+    let mut primer_chunk = marca_secreta.as_bytes().to_vec();
+    primer_chunk.resize(256 * 1024, b'a');
+    let chunks = vec![
+        primer_chunk,
+        vec![b'b'; 256 * 1024],
+        vec![b'c'; 256 * 1024],
+        vec![b'd'; 256 * 1024],
+        vec![b'e'; 1024],
+    ];
+
+    mock.responder(
+        "GET",
+        "/documents/last",
+        Respuesta::ok("").con_chunked(chunks),
+    );
+
+    let err = cliente
+        .consultar_ultimo_documento(&consulta)
+        .await
+        .expect_err("respuesta excesiva chunked");
+    assert!(matches!(err, ErrorProveedor::RespuestaInvalida));
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(marca_secreta));
+    let empresa_str = empresa_id.to_string();
+    let linea = texto_logs
+        .lines()
+        .find(|l| l.contains(&empresa_str) && l.contains("WARN"))
+        .expect("log warn de respuesta excesiva chunked");
+    assert!(linea.contains("operacion=\"consultar_ultimo_documento\""));
+    assert!(linea.contains("ruta=\"/documents/last\""));
+    assert!(linea.contains("status=200"));
+    assert!(linea.contains("max_bytes=1048576"));
 }

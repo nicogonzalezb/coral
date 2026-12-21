@@ -10,6 +10,8 @@ use super::super::ErrorProveedor;
 use super::cliente::ClienteMatias;
 
 const MAX_RETRY_AFTER_SECS: u64 = 3600;
+const MAX_BYTES_JSON: usize = 1024 * 1024;
+pub(super) const MAX_BYTES_DOCUMENTO: usize = 20 * 1024 * 1024;
 
 pub(super) struct Peticion {
     metodo: Method,
@@ -18,6 +20,7 @@ pub(super) struct Peticion {
     ruta: String,
     cuerpo: Option<Vec<u8>>,
     reintentar_conexion: bool,
+    max_bytes: usize,
 }
 
 impl Drop for Peticion {
@@ -41,6 +44,7 @@ impl Peticion {
             ruta: ruta.into(),
             cuerpo: None,
             reintentar_conexion: true,
+            max_bytes: MAX_BYTES_JSON,
         }
     }
 
@@ -57,6 +61,7 @@ impl Peticion {
             ruta: ruta.into(),
             cuerpo: Some(cuerpo),
             reintentar_conexion: false,
+            max_bytes: MAX_BYTES_JSON,
         }
     }
 
@@ -73,6 +78,7 @@ impl Peticion {
             ruta: ruta.into(),
             cuerpo: Some(cuerpo),
             reintentar_conexion: false,
+            max_bytes: MAX_BYTES_JSON,
         }
     }
 
@@ -88,7 +94,13 @@ impl Peticion {
             ruta: ruta.into(),
             cuerpo: None,
             reintentar_conexion: true,
+            max_bytes: MAX_BYTES_JSON,
         }
+    }
+
+    pub(super) fn con_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes;
+        self
     }
 }
 
@@ -243,19 +255,42 @@ async fn leer_respuesta(
     cliente: &ClienteMatias,
     peticion: &Peticion,
     inicio: Instant,
-    respuesta: reqwest::Response,
+    mut respuesta: reqwest::Response,
 ) -> Result<RespuestaHttp, ErrorProveedor> {
     let estado = respuesta.status().as_u16();
-    let latencia_ms = u64::try_from(inicio.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let cuerpo = respuesta
-        .bytes()
+    if respuesta
+        .content_length()
+        .is_some_and(|content_length| content_length > peticion.max_bytes as u64)
+    {
+        registrar_respuesta_excesiva(cliente, peticion, estado);
+        return Err(ErrorProveedor::RespuestaInvalida);
+    }
+    let mut cuerpo = Vec::new();
+    while let Some(chunk) = respuesta
+        .chunk()
         .await
-        .map_err(|_| ErrorProveedor::NoDisponible)?;
+        .map_err(|_| ErrorProveedor::NoDisponible)?
+    {
+        if cuerpo.len().saturating_add(chunk.len()) > peticion.max_bytes {
+            registrar_respuesta_excesiva(cliente, peticion, estado);
+            return Err(ErrorProveedor::RespuestaInvalida);
+        }
+        cuerpo.extend_from_slice(&chunk);
+    }
+    let latencia_ms = u64::try_from(inicio.elapsed().as_millis()).unwrap_or(u64::MAX);
     registrar_llamada(cliente, peticion, estado, latencia_ms);
-    Ok(RespuestaHttp {
-        estado,
-        cuerpo: cuerpo.to_vec(),
-    })
+    Ok(RespuestaHttp { estado, cuerpo })
+}
+
+fn registrar_respuesta_excesiva(cliente: &ClienteMatias, peticion: &Peticion, status: u16) {
+    tracing::warn!(
+        operacion = peticion.operacion,
+        ruta = peticion.plantilla,
+        status,
+        max_bytes = peticion.max_bytes,
+        empresa_id = %cliente.empresa_id,
+        "respuesta del proveedor excede el tamaño máximo permitido"
+    );
 }
 
 fn registrar_llamada(cliente: &ClienteMatias, peticion: &Peticion, estado: u16, latencia_ms: u64) {

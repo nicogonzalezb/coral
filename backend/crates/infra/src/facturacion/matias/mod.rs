@@ -12,6 +12,7 @@ mod respuestas;
 mod titular;
 mod token;
 mod transporte;
+mod ultimo_documento;
 
 pub use fabrica::FabricaProveedorMatias;
 

@@ -24,6 +24,7 @@ uuid = { version = "1", features = ["serde", "v4"] }
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 coral-infra = { path = "../infra", features = ["pruebas"] }
+rust_decimal = "1"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 base64 = "0.22"
