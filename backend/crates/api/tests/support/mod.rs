@@ -11,9 +11,9 @@ pub use escenario::{
 
 pub use emision_seed::{sembrar_resolucion_y_token, sembrar_solo_resolucion};
 pub use proveedor_falso::{
-    documento_pdf, emitir_autorizada_sin_cufe, resultado_autorizado_default, resultado_desconocido,
-    resultado_iva_vacio, resultado_rechazado, ContadoresProveedor, EstadoProveedorFalso,
-    FabricaProveedorFalsa,
+    documento_attached_xml, documento_attached_zip, documento_pdf, emitir_autorizada_sin_cufe,
+    resultado_autorizado_default, resultado_desconocido, resultado_iva_vacio, resultado_rechazado,
+    ContadoresProveedor, EstadoProveedorFalso, FabricaProveedorFalsa,
 };
 
 use std::collections::HashMap;

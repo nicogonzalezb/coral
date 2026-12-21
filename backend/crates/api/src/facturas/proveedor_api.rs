@@ -19,6 +19,7 @@ pub fn tipo_documento_desde_kind(kind: &str) -> Result<TipoDocumento, ErrorApi> 
     match kind {
         "pdf" => Ok(TipoDocumento::Pdf),
         "xml" => Ok(TipoDocumento::Xml),
+        "attached" => Ok(TipoDocumento::Attached),
         _ => Err(ErrorApi::no_encontrado()),
     }
 }

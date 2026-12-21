@@ -166,6 +166,7 @@ pub struct ReferenciaDocumento {
 pub enum TipoDocumento {
     Pdf,
     Xml,
+    Attached,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

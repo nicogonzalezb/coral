@@ -1603,3 +1603,310 @@ async fn documentos_autorizada_sin_cufe_404_sin_proveedor() {
         0
     );
 }
+
+#[tokio::test]
+async fn documentos_attached_xml_y_zip_con_regenerate_200() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    emitir(&e, id, &Uuid::new_v4().to_string()).await;
+
+    *e.fabrica.estado.descargar_respuesta.lock().unwrap() = Some(support::documento_attached_xml());
+    let sin_param = doc(&e, id, "attached").await;
+    assert_eq!(sin_param.status(), StatusCode::OK);
+    assert_eq!(
+        sin_param
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/xml")
+    );
+    assert_eq!(
+        sin_param
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"FV-1-attached.xml\"")
+    );
+    assert_eq!(
+        sin_param.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    assert_eq!(
+        sin_param.headers()[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+
+    let con_false = doc_con_query(&e, id, "attached", "regenerate=false").await;
+    assert_eq!(con_false.status(), StatusCode::OK);
+    assert_eq!(
+        con_false
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/xml")
+    );
+
+    *e.fabrica.estado.descargar_respuesta.lock().unwrap() = Some(support::documento_attached_zip());
+    let con_true = doc_con_query(&e, id, "attached", "regenerate=true").await;
+    assert_eq!(con_true.status(), StatusCode::OK);
+    assert_eq!(
+        con_true
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/zip")
+    );
+    assert_eq!(
+        con_true
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"FV-1-attached.zip\"")
+    );
+    assert_eq!(
+        con_true.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    assert_eq!(
+        con_true.headers()[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+
+    let llamadas = e.fabrica.estado.descargas_documento.lock().unwrap().clone();
+    assert_eq!(
+        llamadas,
+        vec![
+            (
+                TipoDocumento::Attached,
+                OpcionesDescarga { regenerate: false }
+            ),
+            (
+                TipoDocumento::Attached,
+                OpcionesDescarga { regenerate: false }
+            ),
+            (
+                TipoDocumento::Attached,
+                OpcionesDescarga { regenerate: true }
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn documentos_attached_regenerate_invalido_422_sin_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+
+    for query in ["regenerate=invalid", "regenerate=true&regenerate=false"] {
+        let resp = doc_con_query(&e, id, "attached", query).await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let json: Value = resp.json().await.expect("json");
+        assert_eq!(
+            json["detail"][0]["loc"],
+            serde_json::json!(["query", "regenerate"])
+        );
+    }
+
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .descargar_documento
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn documentos_attached_proveedor_vacio_404() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    emitir(&e, id, &Uuid::new_v4().to_string()).await;
+    *e.fabrica.estado.descargar_respuesta.lock().unwrap() = None;
+
+    let resp = doc(&e, id, "attached").await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn documentos_attached_borrador_404_sin_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+
+    let resp = doc(&e, id, "attached").await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .descargar_documento
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn documentos_attached_autorizada_sin_pdf_ni_xml_con_cufe_200() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    let factura_uuid = Uuid::parse_str(id).expect("uuid");
+
+    sqlx::query("UPDATE facturas SET estado = 'submitting' WHERE id = $1")
+        .bind(factura_uuid)
+        .execute(&e.admin)
+        .await
+        .expect("update submitting");
+    sqlx::query(
+        "UPDATE facturas SET estado = 'authorized', numero = 'FV-SOLO-CUFE', cufe = 'cufe-solo-attached', tiene_pdf = false, tiene_xml = false WHERE id = $1",
+    )
+    .bind(factura_uuid)
+    .execute(&e.admin)
+    .await
+    .expect("update authorized sin pdf ni xml");
+
+    *e.fabrica.estado.descargar_respuesta.lock().unwrap() = Some(support::documento_attached_xml());
+    let resp = doc(&e, id, "attached").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"FV-SOLO-CUFE-attached.xml\"")
+    );
+}
+
+#[tokio::test]
+async fn documentos_attached_autorizada_sin_cufe_404_sin_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+
+    for (numero, cufe) in [("FV-ATT-SIN-CUFE-1", ""), ("FV-ATT-SIN-CUFE-2", "   ")] {
+        let inv = crear_borrador(&e).await;
+        let id = inv["id"].as_str().unwrap();
+        let factura_uuid = Uuid::parse_str(id).expect("uuid");
+
+        sqlx::query("UPDATE facturas SET estado = 'submitting' WHERE id = $1")
+            .bind(factura_uuid)
+            .execute(&e.admin)
+            .await
+            .expect("update submitting");
+        sqlx::query(
+            "UPDATE facturas SET estado = 'authorized', numero = $2, cufe = $3, tiene_pdf = true, tiene_xml = true WHERE id = $1",
+        )
+        .bind(factura_uuid)
+        .bind(numero)
+        .bind(cufe)
+        .execute(&e.admin)
+        .await
+        .expect("update authorized sin cufe");
+
+        let resp = doc(&e, id, "attached").await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .descargar_documento
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn documentos_attached_no_miembro_404_uniforme_sin_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+
+    let urls = [
+        format!(
+            "{}/companies/{}/invoices/{}/documents/attached",
+            e.base, e.empresa, id
+        ),
+        format!(
+            "{}/companies/{}/invoices/{}/documents/attached?regenerate=true",
+            e.base, e.empresa, id
+        ),
+        format!(
+            "{}/companies/{}/invoices/{}/documents/attached?regenerate=invalid",
+            e.base, e.empresa, id
+        ),
+        format!(
+            "{}/companies/{}/invoices/{}/documents/attached?regenerate=true&regenerate=false",
+            e.base, e.empresa, id
+        ),
+    ];
+
+    for url in urls {
+        let resp = e
+            .cliente
+            .get(url)
+            .bearer_auth(&e.token_ext)
+            .send()
+            .await
+            .expect("attached ext");
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(resp.text().await.unwrap_or_default(), CUERPO_NO_ENCONTRADO);
+    }
+
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .descargar_documento
+            .load(Ordering::SeqCst),
+        0
+    );
+}

@@ -2836,3 +2836,390 @@ async fn descargar_pdf_regenerate_true_errores_http_sin_fuga_de_secretos() {
     assert_sin_token(&texto_logs);
     assert!(!texto_logs.contains(marca_secreta));
 }
+
+#[tokio::test]
+async fn descargar_attached_json_formatos_validos_e_invalidos() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-ATTACHED-JSON";
+    let ruta = format!("/documents/attached/{track}");
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    let xml_directo = "<AttachedDocument><ID>1</ID></AttachedDocument>";
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok(&json!({ "success": true, "attachedDocument": xml_directo }).to_string()),
+    );
+    let doc_xml = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Attached,
+            OpcionesDescarga::default(),
+        )
+        .await
+        .expect("xml directo")
+        .expect("documento");
+    assert_eq!(doc_xml.content_type, "application/xml");
+    assert_eq!(doc_xml.bytes, xml_directo.as_bytes());
+
+    let xml_b64_bytes = b"<?xml version=\"1.0\"?><AttachedDocument><ID>2</ID></AttachedDocument>";
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok(&json!({ "attachedDocument": STANDARD.encode(xml_b64_bytes) }).to_string()),
+    );
+    let doc_xml_b64 = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Attached,
+            OpcionesDescarga::default(),
+        )
+        .await
+        .expect("xml b64")
+        .expect("documento");
+    assert_eq!(doc_xml_b64.content_type, "application/xml");
+    assert_eq!(doc_xml_b64.bytes, xml_b64_bytes);
+
+    let zip_bytes = b"PK\x03\x04\x14\x00adjunto-dian";
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok(&json!({ "attachedDocument": STANDARD.encode(zip_bytes) }).to_string()),
+    );
+    let doc_zip_b64 = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Attached,
+            OpcionesDescarga::default(),
+        )
+        .await
+        .expect("zip b64")
+        .expect("documento");
+    assert_eq!(doc_zip_b64.content_type, "application/zip");
+    assert_eq!(doc_zip_b64.bytes, zip_bytes);
+
+    for (campo, payload) in [
+        ("data", STANDARD.encode(zip_bytes)),
+        ("xml", xml_directo.to_owned()),
+        ("content", STANDARD.encode(xml_b64_bytes)),
+    ] {
+        mock.responder(
+            "POST",
+            &ruta,
+            Respuesta::ok(&json!({ "attachedDocument": { campo: payload } }).to_string()),
+        );
+        let doc = cliente
+            .descargar_documento(
+                &referencia,
+                TipoDocumento::Attached,
+                OpcionesDescarga::default(),
+            )
+            .await
+            .expect("objeto attached")
+            .expect("documento");
+        if campo == "data" {
+            assert_eq!(doc.content_type, "application/zip");
+            assert_eq!(doc.bytes, zip_bytes);
+        } else {
+            assert_eq!(doc.content_type, "application/xml");
+        }
+    }
+
+    for cuerpo_invalido in [
+        json!({ "success": false, "attachedDocument": xml_directo }).to_string(),
+        json!({ "attachedDocument": Value::Null }).to_string(),
+        json!({ "attachedDocument": "" }).to_string(),
+        json!({ "attachedDocument": "no-es-base64!!!" }).to_string(),
+        json!({ "attachedDocument": STANDARD.encode(b"texto-invalido") }).to_string(),
+    ] {
+        mock.responder("POST", &ruta, Respuesta::ok(&cuerpo_invalido));
+        let err = cliente
+            .descargar_documento(
+                &referencia,
+                TipoDocumento::Attached,
+                OpcionesDescarga::default(),
+            )
+            .await
+            .expect_err("respuesta invalida");
+        assert!(matches!(err, ErrorProveedor::RespuestaInvalida));
+    }
+}
+
+#[tokio::test]
+async fn descargar_attached_binario_zip_y_xml_directo() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-ATTACHED-BIN";
+    let ruta = format!("/documents/attached/{track}");
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    let zip_bin = b"PK\x03\x04\x14\x00\x00\x00zip-crudo".to_vec();
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok("")
+            .con_cabecera("content-type", "application/zip")
+            .con_chunked(vec![zip_bin.clone()]),
+    );
+    let doc_zip = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Attached,
+            OpcionesDescarga::default(),
+        )
+        .await
+        .expect("zip crudo")
+        .expect("documento");
+    assert_eq!(doc_zip.content_type, "application/zip");
+    assert_eq!(doc_zip.bytes, zip_bin);
+
+    let xml_crudo = "<?xml version=\"1.0\"?><AttachedDocument/>";
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok(xml_crudo).con_cabecera("content-type", "application/xml"),
+    );
+    let doc_xml = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Attached,
+            OpcionesDescarga::default(),
+        )
+        .await
+        .expect("xml crudo")
+        .expect("documento");
+    assert_eq!(doc_xml.content_type, "application/xml");
+    assert_eq!(doc_xml.bytes, xml_crudo.as_bytes());
+}
+
+#[tokio::test]
+async fn descargar_attached_regenerate_false_vs_true() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-ATTACHED-REGEN";
+    let ruta = format!("/documents/attached/{track}");
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    mock.responder("POST", &ruta, Respuesta::ok("<AttachedDocument/>"));
+    mock.responder("POST", &ruta, Respuesta::ok("<AttachedDocument/>"));
+
+    let _ = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Attached,
+            OpcionesDescarga { regenerate: false },
+        )
+        .await
+        .expect("regenerate false")
+        .expect("documento");
+
+    let _ = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Attached,
+            OpcionesDescarga { regenerate: true },
+        )
+        .await
+        .expect("regenerate true")
+        .expect("documento");
+
+    let reqs = mock.peticiones_de("POST", &ruta);
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0].cuerpo.is_empty());
+    assert_eq!(
+        json_del_cuerpo(&reqs[1].cuerpo),
+        json!({ "regenerate": true })
+    );
+    assert!(reqs[1]
+        .content_type
+        .as_deref()
+        .is_some_and(|ct| ct.contains("application/json")));
+}
+
+#[tokio::test]
+async fn descargar_attached_404_devuelve_none() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let track = "TRACK-ATTACHED-404";
+    let ruta = format!("/documents/attached/{track}");
+    mock.responder("POST", &ruta, Respuesta::estado(404, "{}"));
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    let resultado = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Attached,
+            OpcionesDescarga::default(),
+        )
+        .await
+        .expect("404 ok");
+    assert!(resultado.is_none());
+    assert_eq!(mock.llamadas("POST", &ruta), 1);
+}
+
+#[tokio::test]
+async fn descargar_attached_errores_http_sin_fuga_de_secretos() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-ATTACHED-ERRORES";
+    let marca_secreta = "SECRETO_ATTACHED_ERR_55443";
+    let cuerpo_con_secreto = format!(r#"{{"error":"{marca_secreta}","echo":"{TOKEN_FALSO}"}}"#);
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+    let opciones = OpcionesDescarga { regenerate: true };
+    let ruta = format!("/documents/attached/{track}");
+
+    for codigo in [401u16, 403] {
+        mock.responder(
+            "POST",
+            &ruta,
+            Respuesta::estado(codigo, &cuerpo_con_secreto),
+        );
+        let err = cliente
+            .descargar_documento(&referencia, TipoDocumento::Attached, opciones)
+            .await
+            .expect_err("token invalido");
+        assert!(matches!(err, ErrorProveedor::TokenInvalido));
+        let texto_err = format!("{err:?} {err}");
+        assert_sin_token(&texto_err);
+        assert!(!texto_err.contains(marca_secreta));
+    }
+
+    mock.responder("POST", &ruta, Respuesta::estado(429, &cuerpo_con_secreto));
+    let err_429 = cliente
+        .descargar_documento(&referencia, TipoDocumento::Attached, opciones)
+        .await
+        .expect_err("limite");
+    assert!(matches!(err_429, ErrorProveedor::Limite { .. }));
+    let texto_err_429 = format!("{err_429:?} {err_429}");
+    assert_sin_token(&texto_err_429);
+    assert!(!texto_err_429.contains(marca_secreta));
+
+    mock.responder("POST", &ruta, Respuesta::estado(500, &cuerpo_con_secreto));
+    let err_500 = cliente
+        .descargar_documento(&referencia, TipoDocumento::Attached, opciones)
+        .await
+        .expect_err("no disponible");
+    assert!(matches!(err_500, ErrorProveedor::NoDisponible));
+    let texto_err_500 = format!("{err_500:?} {err_500}");
+    assert_sin_token(&texto_err_500);
+    assert!(!texto_err_500.contains(marca_secreta));
+
+    assert_eq!(mock.llamadas("POST", &ruta), 4);
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(marca_secreta));
+}
+
+#[tokio::test]
+async fn descargar_attached_rechaza_content_length_excesivo() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-ATTACHED-CL-EXCESIVO";
+    let marca_secreta = "SECRETO_ATTACHED_CL_66221";
+    let limite_excedido = 20 * 1024 * 1024 + 1;
+    let prefijo = format!("{marca_secreta}-{TOKEN_FALSO}");
+    let mut cuerpo_excesivo = String::with_capacity(limite_excedido);
+    cuerpo_excesivo.push_str(&prefijo);
+    cuerpo_excesivo.push_str(&"x".repeat(limite_excedido - prefijo.len()));
+    let ruta = format!("/documents/attached/{track}");
+    mock.responder("POST", &ruta, Respuesta::ok(&cuerpo_excesivo));
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    let err = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Attached,
+            OpcionesDescarga::default(),
+        )
+        .await
+        .expect_err("content-length excesivo");
+    assert!(matches!(err, ErrorProveedor::RespuestaInvalida));
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(marca_secreta));
+    let empresa_str = empresa_id.to_string();
+    let linea = texto_logs
+        .lines()
+        .find(|l| l.contains(&empresa_str) && l.contains("WARN"))
+        .expect("log warn de respuesta excesiva attached");
+    assert!(linea.contains("operacion=\"descargar_attached\""));
+    assert!(linea.contains("max_bytes=20971520"));
+}
+
+#[tokio::test]
+async fn descargar_attached_rechaza_cufe_invalido_sin_hacer_http() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+
+    for cufe in ["..", "a/b"] {
+        let referencia = ReferenciaDocumento {
+            factura_id: Uuid::new_v4(),
+            cufe: Some(cufe.to_owned()),
+            referencia_proveedor: None,
+            numero: None,
+        };
+        let err = cliente
+            .descargar_documento(
+                &referencia,
+                TipoDocumento::Attached,
+                OpcionesDescarga::default(),
+            )
+            .await
+            .expect_err("cufe invalido attached");
+        assert!(matches!(
+            err,
+            ErrorProveedor::ConfiguracionIncompleta("CUFE inválido")
+        ));
+    }
+
+    assert!(mock.peticiones().is_empty());
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    let empresa_str = empresa_id.to_string();
+    assert!(texto_logs.lines().any(|l| {
+        l.contains(&empresa_str)
+            && l.contains("operacion=\"descargar_attached\"")
+            && l.contains("motivo=\"cufe_invalido\"")
+    }));
+}

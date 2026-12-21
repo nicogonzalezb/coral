@@ -347,6 +347,20 @@ pub fn documento_pdf() -> Documento {
     }
 }
 
+pub fn documento_attached_xml() -> Documento {
+    Documento {
+        content_type: "application/xml".to_owned(),
+        bytes: b"<AttachedDocument/>".to_vec(),
+    }
+}
+
+pub fn documento_attached_zip() -> Documento {
+    Documento {
+        content_type: "application/zip".to_owned(),
+        bytes: vec![0x50, 0x4B, 0x03, 0x04],
+    }
+}
+
 fn clone_resultado_historial(
     valor: &Result<PaginaHistorial, ErrorProveedor>,
 ) -> Result<PaginaHistorial, ErrorProveedor> {

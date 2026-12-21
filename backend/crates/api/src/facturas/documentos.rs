@@ -143,7 +143,7 @@ fn validar_regenerate(valor: Option<&str>, tipo: TipoDocumento) -> Result<bool, 
     };
     if tipo == TipoDocumento::Xml && regenerate {
         return Err(error_campo_regenerate(
-            "El parámetro regenerate solo aplica para documentos PDF.",
+            "El parámetro regenerate solo aplica para documentos PDF y attached.",
         ));
     }
     Ok(regenerate)
@@ -183,6 +183,7 @@ fn validar_documento_disponible(
     let disponible = match tipo {
         TipoDocumento::Pdf => factura.tiene_pdf,
         TipoDocumento::Xml => factura.tiene_xml,
+        TipoDocumento::Attached => true,
     };
     let tiene_cufe = factura
         .cufe
@@ -215,7 +216,7 @@ fn respuesta_binaria(
     bytes: Vec<u8>,
     content_type: &str,
 ) -> Response {
-    let nombre = nombre_adjunto(factura, tipo);
+    let nombre = nombre_adjunto(factura, tipo, content_type);
     let disposition = format!("attachment; filename=\"{nombre}\"");
     let mut resp = Response::new(Body::from(bytes));
     *resp.status_mut() = StatusCode::OK;
@@ -246,14 +247,22 @@ fn impedir_cache_y_olfateo(cabeceras: &mut axum::http::HeaderMap) {
     );
 }
 
-fn nombre_adjunto(factura: &FacturaRegistro, tipo: TipoDocumento) -> String {
+fn nombre_adjunto(factura: &FacturaRegistro, tipo: TipoDocumento, content_type: &str) -> String {
     let id_texto = factura.id.to_string();
-    let base = factura.numero.as_deref().unwrap_or(id_texto.as_str());
-    let ext = match tipo {
-        TipoDocumento::Pdf => "pdf",
-        TipoDocumento::Xml => "xml",
-    };
-    format!("{}.{}", sanitizar_nombre_archivo(base), ext)
+    let base = sanitizar_nombre_archivo(factura.numero.as_deref().unwrap_or(id_texto.as_str()));
+    match tipo {
+        TipoDocumento::Pdf => format!("{base}.pdf"),
+        TipoDocumento::Xml => format!("{base}.xml"),
+        TipoDocumento::Attached => {
+            let ext = if es_zip(content_type) { "zip" } else { "xml" };
+            format!("{base}-attached.{ext}")
+        }
+    }
+}
+
+fn es_zip(content_type: &str) -> bool {
+    let mime = content_type.split(';').next().map(str::trim).unwrap_or("");
+    mime.eq_ignore_ascii_case("application/zip")
 }
 
 fn insertar_cabecera(
@@ -278,7 +287,7 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
-    use super::{validar_documento_disponible, validar_regenerate};
+    use super::{nombre_adjunto, validar_documento_disponible, validar_regenerate};
     use crate::facturas::errores::ErrorApi;
     use coral_infra::facturacion::TipoDocumento;
     use coral_infra::facturas::FacturaRegistro;
@@ -412,5 +421,89 @@ mod tests {
             validar_documento_disponible(&cufe_espacios, TipoDocumento::Pdf),
             Err(ErrorApi::NoEncontrado)
         ));
+    }
+
+    #[test]
+    fn validar_regenerate_acepta_valores_validos_en_attached() {
+        assert!(!validar_regenerate(None, TipoDocumento::Attached).unwrap());
+        assert!(!validar_regenerate(Some("false"), TipoDocumento::Attached).unwrap());
+        assert!(validar_regenerate(Some("true"), TipoDocumento::Attached).unwrap());
+
+        let err = validar_regenerate(Some("invalid"), TipoDocumento::Attached).unwrap_err();
+        match err {
+            ErrorApi::Validacion(errores) => {
+                assert_eq!(errores.len(), 1);
+                assert_eq!(errores[0].loc, vec![json!("query"), json!("regenerate")]);
+            }
+            otro => panic!("se esperaba Validacion, se obtuvo {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn validar_documento_disponible_attached_exige_autorizada_y_cufe_sin_banderas() {
+        let sin_pdf_ni_xml =
+            factura_prueba(EstadoFactura::Authorized, false, false, Some("cufe-123"));
+        assert!(validar_documento_disponible(&sin_pdf_ni_xml, TipoDocumento::Attached).is_ok());
+
+        let borrador = factura_prueba(EstadoFactura::Draft, true, true, Some("cufe-123"));
+        assert!(matches!(
+            validar_documento_disponible(&borrador, TipoDocumento::Attached),
+            Err(ErrorApi::NoEncontrado)
+        ));
+
+        let sin_cufe = factura_prueba(EstadoFactura::Authorized, true, true, None);
+        assert!(matches!(
+            validar_documento_disponible(&sin_cufe, TipoDocumento::Attached),
+            Err(ErrorApi::NoEncontrado)
+        ));
+
+        let cufe_vacio = factura_prueba(EstadoFactura::Authorized, true, true, Some(""));
+        assert!(matches!(
+            validar_documento_disponible(&cufe_vacio, TipoDocumento::Attached),
+            Err(ErrorApi::NoEncontrado)
+        ));
+
+        let cufe_espacios = factura_prueba(EstadoFactura::Authorized, true, true, Some("   "));
+        assert!(matches!(
+            validar_documento_disponible(&cufe_espacios, TipoDocumento::Attached),
+            Err(ErrorApi::NoEncontrado)
+        ));
+    }
+
+    #[test]
+    fn nombre_adjunto_genera_extension_correcta_para_pdf_xml_y_attached() {
+        let factura = factura_prueba(EstadoFactura::Authorized, true, true, Some("cufe-123"));
+        assert_eq!(
+            nombre_adjunto(&factura, TipoDocumento::Pdf, "application/pdf"),
+            "FV-1.pdf"
+        );
+        assert_eq!(
+            nombre_adjunto(&factura, TipoDocumento::Xml, "application/xml"),
+            "FV-1.xml"
+        );
+        assert_eq!(
+            nombre_adjunto(&factura, TipoDocumento::Attached, "application/xml"),
+            "FV-1-attached.xml"
+        );
+        assert_eq!(
+            nombre_adjunto(
+                &factura,
+                TipoDocumento::Attached,
+                "application/xml; charset=utf-8"
+            ),
+            "FV-1-attached.xml"
+        );
+        assert_eq!(
+            nombre_adjunto(&factura, TipoDocumento::Attached, "application/zip"),
+            "FV-1-attached.zip"
+        );
+        assert_eq!(
+            nombre_adjunto(
+                &factura,
+                TipoDocumento::Attached,
+                "APPLICATION/ZIP; charset=binary"
+            ),
+            "FV-1-attached.zip"
+        );
     }
 }
