@@ -24,7 +24,9 @@ impl FalloTitular {
             | ErrorProveedor::NoDisponible
             | ErrorProveedor::RespuestaInvalida
             | ErrorProveedor::Limite { .. }
-            | ErrorProveedor::SoloProduccion => Self::SinVerificar,
+            | ErrorProveedor::SoloProduccion
+            | ErrorProveedor::CorreoRechazado
+            | ErrorProveedor::Prohibido => Self::SinVerificar,
         }
     }
 }

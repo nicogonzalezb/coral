@@ -1,6 +1,7 @@
 mod cache_catalogo;
 mod catalogos;
 mod cliente;
+mod correo;
 mod documentos;
 mod estado_dian;
 mod estado_interno;

@@ -7,8 +7,8 @@ use coral_infra::facturacion::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, DatosAutorizacion, Documento, EmisionPreparada,
     ErrorProveedor, EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FabricaProveedor,
     FiltroHistorial, OpcionesDescarga, PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento,
-    RegistroHistorial, ResultadoEmision, SolicitudEmision, TipoDocumento, TokenCandidato,
-    UltimoDocumentoValido,
+    RegistroHistorial, ResultadoEmision, ResultadoReenvioCorreo, SolicitudEmision, TipoDocumento,
+    TokenCandidato, UltimoDocumentoValido,
 };
 use uuid::Uuid;
 
@@ -23,6 +23,7 @@ pub struct ContadoresProveedor {
     pub consultar_ultimo_documento: AtomicUsize,
     pub descargar_documento: AtomicUsize,
     pub historial: AtomicUsize,
+    pub reenviar_correo: AtomicUsize,
     pub nit_titular: AtomicUsize,
 }
 
@@ -47,6 +48,8 @@ pub struct EstadoProveedorFalso {
     pub descargas_documento: Mutex<Vec<(TipoDocumento, OpcionesDescarga)>>,
     pub descargar_respuesta: Mutex<Option<Documento>>,
     pub historial_respuesta: Mutex<Result<PaginaHistorial, ErrorProveedor>>,
+    pub reenvios_correo: Mutex<Vec<(String, Vec<String>)>>,
+    pub reenviar_correo_colas: Mutex<Vec<Result<Option<ResultadoReenvioCorreo>, ErrorProveedor>>>,
 }
 
 impl EstadoProveedorFalso {
@@ -72,6 +75,8 @@ impl EstadoProveedorFalso {
             descargas_documento: Mutex::new(Vec::new()),
             descargar_respuesta: Mutex::new(Some(documento_pdf())),
             historial_respuesta: Mutex::new(Ok(pagina_historial_vacia())),
+            reenvios_correo: Mutex::new(Vec::new()),
+            reenviar_correo_colas: Mutex::new(Vec::new()),
         })
     }
 
@@ -290,6 +295,29 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
             .fetch_add(1, Ordering::SeqCst);
         clone_resultado_historial(&self.estado.historial_respuesta.lock().unwrap())
     }
+
+    async fn reenviar_correo(
+        &self,
+        track_id: &str,
+        destinatarios: &[String],
+    ) -> Result<Option<ResultadoReenvioCorreo>, ErrorProveedor> {
+        self.estado
+            .contadores
+            .reenviar_correo
+            .fetch_add(1, Ordering::SeqCst);
+        self.estado
+            .reenvios_correo
+            .lock()
+            .unwrap()
+            .push((track_id.to_owned(), destinatarios.to_vec()));
+        let mut cola = self.estado.reenviar_correo_colas.lock().unwrap();
+        if cola.is_empty() {
+            return Ok(Some(ResultadoReenvioCorreo {
+                recipients_count: destinatarios.len(),
+            }));
+        }
+        cola.remove(0)
+    }
 }
 
 pub fn resultado_desconocido() -> ResultadoEmision {
@@ -377,6 +405,8 @@ fn clone_resultado_historial(
             Err(ErrorProveedor::ConfiguracionIncompleta(m))
         }
         Err(ErrorProveedor::SoloProduccion) => Err(ErrorProveedor::SoloProduccion),
+        Err(ErrorProveedor::CorreoRechazado) => Err(ErrorProveedor::CorreoRechazado),
+        Err(ErrorProveedor::Prohibido) => Err(ErrorProveedor::Prohibido),
     }
 }
 

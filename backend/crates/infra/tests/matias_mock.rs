@@ -7,7 +7,8 @@ use base64::Engine;
 use coral_infra::facturacion::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, ErrorProveedor, EstadoRemoto,
     EstadoValidacionMatias, FiltroHistorial, MotivoNoEnvio, NumeroConsultaEstado, OpcionesDescarga,
-    ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision, TipoDocumento,
+    ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision, ResultadoReenvioCorreo,
+    TipoDocumento,
 };
 use matias::cuerpos::{
     emision_autorizada, identidades, monedas, solicitud_dos_por_ciento_cinco, RUTA_EMISION,
@@ -3221,5 +3222,267 @@ async fn descargar_attached_rechaza_cufe_invalido_sin_hacer_http() {
         l.contains(&empresa_str)
             && l.contains("operacion=\"descargar_attached\"")
             && l.contains("motivo=\"cufe_invalido\"")
+    }));
+}
+
+#[tokio::test]
+async fn reenviar_correo_200_y_202_sanitiza_deduplica_y_no_filtra_logs() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-SENDMAIL-SECRETO-9911";
+    let ruta = format!("/documents/sendmail/{track}");
+    let destinatarios = vec![
+        "  Facturacion@ClienteSecreto.COM ".to_owned(),
+        "tesoreria@clientesecreto.com".to_owned(),
+        "facturacion@clientesecreto.com".to_owned(),
+    ];
+
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok(r#"{"success":true,"message":"sent"}"#),
+    );
+    mock.responder("POST", &ruta, Respuesta::estado(202, ""));
+
+    let res_200 = cliente
+        .reenviar_correo(track, &destinatarios)
+        .await
+        .expect("200 ok")
+        .expect("resultado 200");
+    assert_eq!(
+        res_200,
+        ResultadoReenvioCorreo {
+            recipients_count: 2
+        }
+    );
+
+    let res_202 = cliente
+        .reenviar_correo(track, &destinatarios)
+        .await
+        .expect("202 ok")
+        .expect("resultado 202");
+    assert_eq!(
+        res_202,
+        ResultadoReenvioCorreo {
+            recipients_count: 2
+        }
+    );
+
+    let reqs = mock.peticiones_de("POST", &ruta);
+    assert_eq!(reqs.len(), 2);
+    let esperado = "facturacion@clientesecreto.com,tesoreria@clientesecreto.com";
+    for req in &reqs {
+        assert_eq!(
+            req.autorizacion.as_deref(),
+            Some("Bearer token-ficticio-matias-no-real")
+        );
+        assert!(req
+            .content_type
+            .as_deref()
+            .is_some_and(|ct| ct.contains("application/json")));
+        let cuerpo = json_del_cuerpo(&req.cuerpo);
+        assert_eq!(cuerpo["email_to"], esperado);
+        assert_eq!(cuerpo["email"], esperado);
+    }
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains("facturacion@clientesecreto.com"));
+    assert!(!texto_logs.contains("tesoreria@clientesecreto.com"));
+    assert!(!texto_logs.contains("ClienteSecreto"));
+    assert!(!texto_logs.contains(track));
+    let empresa_str = empresa_id.to_string();
+    assert!(texto_logs.lines().any(|l| {
+        l.contains(&empresa_str)
+            && l.contains("operacion=\"reenviar_correo\"")
+            && l.contains("destinatarios_count=2")
+            && l.contains("status=200")
+    }));
+}
+
+#[tokio::test]
+async fn reenviar_correo_200_con_success_false_es_respuesta_invalida() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let track = "TRACK-SENDMAIL-FALSE";
+    let ruta = format!("/documents/sendmail/{track}");
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok(r#"{"success":false,"message":"no enviado"}"#),
+    );
+    let destinatarios = vec!["facturacion@ejemplo.com".to_owned()];
+
+    let err = cliente
+        .reenviar_correo(track, &destinatarios)
+        .await
+        .expect_err("success false");
+    assert!(matches!(err, ErrorProveedor::RespuestaInvalida));
+    assert_eq!(mock.llamadas("POST", &ruta), 1);
+}
+
+#[tokio::test]
+async fn reenviar_correo_400_es_correo_rechazado_sin_filtrar_correos_ni_cuerpo() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-SENDMAIL-400";
+    let ruta = format!("/documents/sendmail/{track}");
+    let correo_secreto = "suprimido.privado@clientesecreto400.com";
+    let marca_cuerpo = "MARCA_CRUDA_PROVEEDOR_400_9981";
+    let cuerpo_error = format!(
+        r#"{{"message":"{marca_cuerpo}","email":"{correo_secreto}","token":"{TOKEN_FALSO}"}}"#
+    );
+    mock.responder("POST", &ruta, Respuesta::estado(400, &cuerpo_error));
+
+    let err = cliente
+        .reenviar_correo(track, &[correo_secreto.to_owned()])
+        .await
+        .expect_err("400 rechazado");
+    assert!(matches!(err, ErrorProveedor::CorreoRechazado));
+    let texto_err = format!("{err:?} {err}");
+    assert_sin_token(&texto_err);
+    assert!(!texto_err.contains(correo_secreto));
+    assert!(!texto_err.contains(marca_cuerpo));
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(correo_secreto));
+    assert!(!texto_logs.contains(marca_cuerpo));
+    assert!(!texto_logs.contains(track));
+}
+
+#[tokio::test]
+async fn reenviar_correo_mapea_401_403_404_429_500() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let track = "TRACK-SENDMAIL-ESTADOS";
+    let ruta = format!("/documents/sendmail/{track}");
+    let destinatarios = vec!["facturacion@ejemplo.com".to_owned()];
+
+    mock.responder("POST", &ruta, Respuesta::estado(401, "{}"));
+    let err_401 = cliente
+        .reenviar_correo(track, &destinatarios)
+        .await
+        .expect_err("401");
+    assert!(matches!(err_401, ErrorProveedor::TokenInvalido));
+
+    mock.responder("POST", &ruta, Respuesta::estado(403, "{}"));
+    let err_403 = cliente
+        .reenviar_correo(track, &destinatarios)
+        .await
+        .expect_err("403");
+    assert!(matches!(err_403, ErrorProveedor::Prohibido));
+
+    mock.responder("POST", &ruta, Respuesta::estado(404, "{}"));
+    let res_404 = cliente
+        .reenviar_correo(track, &destinatarios)
+        .await
+        .expect("404 ok");
+    assert!(res_404.is_none());
+
+    mock.responder("POST", &ruta, Respuesta::estado(429, "{}"));
+    let err_429 = cliente
+        .reenviar_correo(track, &destinatarios)
+        .await
+        .expect_err("429");
+    assert!(matches!(err_429, ErrorProveedor::Limite { .. }));
+
+    mock.responder("POST", &ruta, Respuesta::estado(500, "{}"));
+    let err_500 = cliente
+        .reenviar_correo(track, &destinatarios)
+        .await
+        .expect_err("500");
+    assert!(matches!(err_500, ErrorProveedor::NoDisponible));
+
+    assert_eq!(mock.llamadas("POST", &ruta), 5);
+}
+
+#[tokio::test]
+async fn reenviar_correo_rechaza_content_length_excesivo() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-SENDMAIL-CL-EXCESIVO";
+    let ruta = format!("/documents/sendmail/{track}");
+    let marca_secreta = "SECRETO_SENDMAIL_CL_77441";
+    let limite_excedido = 1024 * 1024 + 1;
+    let prefijo = format!("{marca_secreta}-{TOKEN_FALSO}");
+    let mut cuerpo_excesivo = String::with_capacity(limite_excedido);
+    cuerpo_excesivo.push_str(&prefijo);
+    cuerpo_excesivo.push_str(&"x".repeat(limite_excedido - prefijo.len()));
+    mock.responder("POST", &ruta, Respuesta::ok(&cuerpo_excesivo));
+
+    let err = cliente
+        .reenviar_correo(track, &["facturacion@ejemplo.com".to_owned()])
+        .await
+        .expect_err("content-length excesivo");
+    assert!(matches!(err, ErrorProveedor::RespuestaInvalida));
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(marca_secreta));
+    assert!(!texto_logs.contains(track));
+    let empresa_str = empresa_id.to_string();
+    assert!(texto_logs.lines().any(|l| {
+        l.contains(&empresa_str)
+            && l.contains("operacion=\"reenviar_correo\"")
+            && l.contains("max_bytes=1048576")
+    }));
+}
+
+#[tokio::test]
+async fn reenviar_correo_validacion_previa_no_hace_http() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let validos = vec!["facturacion@ejemplo.com".to_owned()];
+
+    for track_invalido in ["..", "a/b"] {
+        let err = cliente
+            .reenviar_correo(track_invalido, &validos)
+            .await
+            .expect_err("track invalido");
+        assert!(matches!(
+            err,
+            ErrorProveedor::ConfiguracionIncompleta("CUFE inválido")
+        ));
+    }
+
+    for invalidos in [
+        vec![],
+        vec!["correo-invalido".to_owned()],
+        vec!["a@b.co".to_owned()],
+        vec!["a@ejemplo.com,b@ejemplo.com".to_owned()],
+    ] {
+        let err = cliente
+            .reenviar_correo("TRACK-VALIDO-123", &invalidos)
+            .await
+            .expect_err("destinatarios invalidos");
+        assert!(matches!(
+            err,
+            ErrorProveedor::ConfiguracionIncompleta("destinatarios de correo inválidos")
+        ));
+    }
+
+    assert!(mock.peticiones().is_empty());
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains("correo-invalido"));
+    let empresa_str = empresa_id.to_string();
+    assert!(texto_logs.lines().any(|l| {
+        l.contains(&empresa_str)
+            && l.contains("operacion=\"reenviar_correo\"")
+            && l.contains("motivo=\"track_id_invalido\"")
+    }));
+    assert!(texto_logs.lines().any(|l| {
+        l.contains(&empresa_str)
+            && l.contains("operacion=\"reenviar_correo\"")
+            && l.contains("motivo=\"destinatarios_invalidos\"")
     }));
 }

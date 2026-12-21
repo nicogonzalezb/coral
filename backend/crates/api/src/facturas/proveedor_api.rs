@@ -38,6 +38,8 @@ pub fn error_proveedor_emision(err: ErrorProveedor) -> ErrorApi {
             detalle_configuracion(detalle),
         ),
         ErrorProveedor::SoloProduccion => solo_produccion(),
+        ErrorProveedor::CorreoRechazado => correo_rechazado(),
+        ErrorProveedor::Prohibido => proveedor_prohibido(),
     }
 }
 
@@ -69,10 +71,28 @@ pub fn error_proveedor_consulta(err: ErrorProveedor) -> ErrorApi {
             ErrorApi::LimiteProveedor { retry_after_secs }
         }
         ErrorProveedor::SoloProduccion => solo_produccion(),
+        ErrorProveedor::CorreoRechazado => correo_rechazado(),
+        ErrorProveedor::Prohibido => proveedor_prohibido(),
         ErrorProveedor::NoDisponible
         | ErrorProveedor::RespuestaInvalida
         | ErrorProveedor::ConfiguracionIncompleta(_) => ErrorApi::Proveedor,
     }
+}
+
+fn correo_rechazado() -> ErrorApi {
+    ErrorApi::ConCodigo(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "email_recipient_rejected",
+        "El proveedor rechazó uno o más destinatarios de correo.",
+    )
+}
+
+fn proveedor_prohibido() -> ErrorApi {
+    ErrorApi::ConCodigo(
+        StatusCode::FORBIDDEN,
+        "provider_forbidden",
+        "La cuenta del proveedor no tiene permiso para esta operación.",
+    )
 }
 
 fn solo_produccion() -> ErrorApi {

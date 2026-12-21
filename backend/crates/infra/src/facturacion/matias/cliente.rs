@@ -22,6 +22,7 @@ use super::super::{
 };
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::catalogos::codigo_dian_documento_ui;
+use super::correo::reenviar_correo;
 use super::documentos::descargar;
 use super::estado_dian::consultar_estado_dian;
 use super::estado_interno::consultar_estado_interno;
@@ -347,6 +348,14 @@ impl ProveedorFacturacion for ClienteMatias {
         filtro: &super::super::FiltroHistorial,
     ) -> Result<super::super::PaginaHistorial, ErrorProveedor> {
         consultar_historial(self, filtro).await
+    }
+
+    async fn reenviar_correo(
+        &self,
+        track_id: &str,
+        destinatarios: &[String],
+    ) -> Result<Option<super::super::ResultadoReenvioCorreo>, ErrorProveedor> {
+        reenviar_correo(self, track_id, destinatarios).await
     }
 }
 

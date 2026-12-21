@@ -4,6 +4,7 @@ mod calculo;
 mod conciliacion;
 mod config_emision;
 mod consulta;
+mod correo;
 pub(crate) mod cuerpo;
 mod documentos;
 mod emision;
@@ -28,6 +29,7 @@ use crate::app::AppState;
 use borradores::{actualizar_factura, crear_factura, listar_facturas, obtener_factura};
 use calculo::calcular_totales;
 use conciliacion::conciliar_factura;
+use correo::reenviar_correo;
 use documentos::descargar_documento;
 use emision::emitir_factura;
 use estado_dian::estado_dian;
@@ -73,6 +75,10 @@ pub fn rutas_facturas() -> Router<AppState> {
         .route(
             "/companies/{company_id}/invoices/{invoice_id}/release",
             post(liberar_factura),
+        )
+        .route(
+            "/companies/{company_id}/invoices/{invoice_id}/send-email",
+            post(reenviar_correo),
         )
         .route(
             "/companies/{company_id}/invoices/{invoice_id}/documents/{kind}",

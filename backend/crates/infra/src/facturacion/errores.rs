@@ -16,4 +16,8 @@ pub enum ErrorProveedor {
     Limite { retry_after_secs: Option<u64> },
     #[error("la operación solo está disponible en producción")]
     SoloProduccion,
+    #[error("el proveedor rechazó uno o más destinatarios de correo")]
+    CorreoRechazado,
+    #[error("el proveedor prohibió la operación")]
+    Prohibido,
 }

@@ -1910,3 +1910,350 @@ async fn documentos_attached_no_miembro_404_uniforme_sin_proveedor() {
         0
     );
 }
+
+async fn reenviar_correo_req(
+    e: &EscenarioEmision,
+    id: &str,
+    token: &str,
+    body: serde_json::Value,
+) -> reqwest::Response {
+    e.cliente
+        .post(format!(
+            "{}/companies/{}/invoices/{}/send-email",
+            e.base, e.empresa, id
+        ))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .expect("send-email")
+}
+
+#[tokio::test]
+async fn reenviar_correo_autorizada_200_sanitiza_y_deduplica_para_admin_y_facturador() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    emitir(&e, id, &Uuid::new_v4().to_string()).await;
+
+    let resp_admin = reenviar_correo_req(
+        &e,
+        id,
+        &e.token,
+        serde_json::json!({
+            "emails": [
+                "  Cliente@Ejemplo.CO ",
+                "cliente@ejemplo.co",
+                "CONTABILIDAD@Ejemplo.co"
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(resp_admin.status(), StatusCode::OK);
+    let json_admin: Value = resp_admin.json().await.expect("json admin");
+    assert_eq!(json_admin["sent"], true);
+    assert_eq!(json_admin["recipients_count"], 2);
+
+    let resp_facturador = reenviar_correo_req(
+        &e,
+        id,
+        &e.token_facturador,
+        serde_json::json!({
+            "emails": ["facturacion@ejemplo.co"]
+        }),
+    )
+    .await;
+    assert_eq!(resp_facturador.status(), StatusCode::OK);
+    let json_facturador: Value = resp_facturador.json().await.expect("json facturador");
+    assert_eq!(json_facturador["sent"], true);
+    assert_eq!(json_facturador["recipients_count"], 1);
+
+    let envios = e.fabrica.estado.reenvios_correo.lock().unwrap().clone();
+    assert_eq!(
+        envios,
+        vec![
+            (
+                "cufe-prueba".to_owned(),
+                vec![
+                    "cliente@ejemplo.co".to_owned(),
+                    "contabilidad@ejemplo.co".to_owned(),
+                ]
+            ),
+            (
+                "cufe-prueba".to_owned(),
+                vec!["facturacion@ejemplo.co".to_owned()]
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn reenviar_correo_validacion_422_sin_llamar_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    emitir(&e, id, &Uuid::new_v4().to_string()).await;
+    let para_empresa_antes = e
+        .fabrica
+        .estado
+        .contadores
+        .para_empresa
+        .load(Ordering::SeqCst);
+
+    let casos = [
+        serde_json::json!({ "emails": [] }),
+        serde_json::json!({ "emails": ["no-es-correo"] }),
+        serde_json::json!({ "emails": ["a@b.co"] }),
+    ];
+    for cuerpo in casos {
+        let resp = reenviar_correo_req(&e, id, &e.token, cuerpo).await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let json: Value = resp.json().await.expect("json 422");
+        assert_eq!(
+            json["detail"][0]["loc"],
+            serde_json::json!(["body", "emails"])
+        );
+    }
+
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        para_empresa_antes
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .reenviar_correo
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn reenviar_correo_borrador_409_sin_llamar_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+
+    let resp = reenviar_correo_req(
+        &e,
+        id,
+        &e.token,
+        serde_json::json!({ "emails": ["cliente@ejemplo.co"] }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let json: Value = resp.json().await.expect("json 409");
+    assert_eq!(json["code"], "invoice_not_authorized");
+
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .reenviar_correo
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn reenviar_correo_autorizada_sin_cufe_409_sin_llamar_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    let factura_uuid = Uuid::parse_str(id).expect("uuid");
+
+    sqlx::query("UPDATE facturas SET estado = 'submitting' WHERE id = $1")
+        .bind(factura_uuid)
+        .execute(&e.admin)
+        .await
+        .expect("update submitting");
+    sqlx::query(
+        "UPDATE facturas SET estado = 'authorized', numero = 'FV-SIN-CUFE-EMAIL', cufe = '   ' WHERE id = $1",
+    )
+    .bind(factura_uuid)
+    .execute(&e.admin)
+    .await
+    .expect("update authorized sin cufe");
+
+    let resp = reenviar_correo_req(
+        &e,
+        id,
+        &e.token,
+        serde_json::json!({ "emails": ["cliente@ejemplo.co"] }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let json: Value = resp.json().await.expect("json 409 cufe");
+    assert_eq!(json["code"], "invoice_missing_cufe");
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .reenviar_correo
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn reenviar_correo_no_encontrado_404_proveedor_y_factura_inexistente() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    emitir(&e, id, &Uuid::new_v4().to_string()).await;
+
+    e.fabrica
+        .estado
+        .reenviar_correo_colas
+        .lock()
+        .unwrap()
+        .push(Ok(None));
+    let resp_proveedor = reenviar_correo_req(
+        &e,
+        id,
+        &e.token,
+        serde_json::json!({ "emails": ["cliente@ejemplo.co"] }),
+    )
+    .await;
+    assert_eq!(resp_proveedor.status(), StatusCode::NOT_FOUND);
+
+    let inexistente = Uuid::new_v4().to_string();
+    let resp_factura = reenviar_correo_req(
+        &e,
+        &inexistente,
+        &e.token,
+        serde_json::json!({ "emails": ["cliente@ejemplo.co"] }),
+    )
+    .await;
+    assert_eq!(resp_factura.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .reenviar_correo
+            .load(Ordering::SeqCst),
+        1
+    );
+}
+
+#[tokio::test]
+async fn reenviar_correo_rechazado_422_sin_filtrar_destinatarios() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    emitir(&e, id, &Uuid::new_v4().to_string()).await;
+
+    e.fabrica
+        .estado
+        .reenviar_correo_colas
+        .lock()
+        .unwrap()
+        .push(Err(ErrorProveedor::CorreoRechazado));
+    let correo = "destinatario.privado@ejemplo.co";
+    let resp =
+        reenviar_correo_req(&e, id, &e.token, serde_json::json!({ "emails": [correo] })).await;
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let texto = resp.text().await.expect("texto 422");
+    assert!(!texto.contains(correo));
+    let json: Value = serde_json::from_str(&texto).expect("json 422");
+    assert_eq!(json["code"], "email_recipient_rejected");
+}
+
+#[tokio::test]
+async fn reenviar_correo_prohibido_403_por_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    emitir(&e, id, &Uuid::new_v4().to_string()).await;
+
+    e.fabrica
+        .estado
+        .reenviar_correo_colas
+        .lock()
+        .unwrap()
+        .push(Err(ErrorProveedor::Prohibido));
+    let resp = reenviar_correo_req(
+        &e,
+        id,
+        &e.token,
+        serde_json::json!({ "emails": ["cliente@ejemplo.co"] }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let json: Value = resp.json().await.expect("json 403");
+    assert_eq!(json["code"], "provider_forbidden");
+}
+
+#[tokio::test]
+async fn reenviar_correo_no_miembro_404_uniforme_incluso_con_json_invalido_sin_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+
+    for cuerpo in [
+        "{invalido",
+        r#"{"emails":[]}"#,
+        r#"{"emails":["cliente@ejemplo.co"]}"#,
+    ] {
+        let resp = e
+            .cliente
+            .post(format!(
+                "{}/companies/{}/invoices/{}/send-email",
+                e.base, e.empresa, id
+            ))
+            .bearer_auth(&e.token_ext)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(cuerpo)
+            .send()
+            .await
+            .expect("send-email ext");
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(resp.text().await.unwrap_or_default(), CUERPO_NO_ENCONTRADO);
+    }
+
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .reenviar_correo
+            .load(Ordering::SeqCst),
+        0
+    );
+}

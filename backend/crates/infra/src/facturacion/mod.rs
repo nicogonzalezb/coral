@@ -4,6 +4,7 @@ pub mod matias;
 
 pub use errores::ErrorProveedor;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -463,6 +464,123 @@ fn normalizar_identificador_numeracion(valor: &str) -> Option<String> {
     Some(limpio.to_owned())
 }
 
+pub const MAX_DESTINATARIOS_CORREO: usize = 20;
+pub const MIN_LONGITUD_CADENA_CORREOS: usize = 11;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResultadoReenvioCorreo {
+    pub recipients_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorDestinatariosCorreo {
+    ListaVacia,
+    DemasiadosDestinatarios,
+    FormatoInvalido,
+    LongitudInsuficiente,
+}
+
+impl ErrorDestinatariosCorreo {
+    pub fn mensaje(self) -> &'static str {
+        match self {
+            Self::ListaVacia => "debe indicar al menos un destinatario de correo",
+            Self::DemasiadosDestinatarios => "no puede indicar más de 20 destinatarios de correo",
+            Self::FormatoInvalido => "uno o más destinatarios de correo tienen formato inválido",
+            Self::LongitudInsuficiente => "la lista de destinatarios de correo es demasiado corta",
+        }
+    }
+}
+
+pub fn normalizar_destinatarios_correo(
+    destinatarios: &[String],
+) -> Result<Vec<String>, ErrorDestinatariosCorreo> {
+    if destinatarios.is_empty() {
+        return Err(ErrorDestinatariosCorreo::ListaVacia);
+    }
+    if destinatarios.len() > MAX_DESTINATARIOS_CORREO {
+        return Err(ErrorDestinatariosCorreo::DemasiadosDestinatarios);
+    }
+    let mut vistos = HashSet::with_capacity(destinatarios.len());
+    let mut normalizados = Vec::with_capacity(destinatarios.len());
+    for item in destinatarios {
+        if item.chars().any(char::is_control) {
+            return Err(ErrorDestinatariosCorreo::FormatoInvalido);
+        }
+        let limpio = item.trim().to_ascii_lowercase();
+        if !es_correo_valido(&limpio) {
+            return Err(ErrorDestinatariosCorreo::FormatoInvalido);
+        }
+        if vistos.insert(limpio.clone()) {
+            normalizados.push(limpio);
+        }
+    }
+    if normalizados.join(",").len() < MIN_LONGITUD_CADENA_CORREOS {
+        return Err(ErrorDestinatariosCorreo::LongitudInsuficiente);
+    }
+    Ok(normalizados)
+}
+
+fn es_correo_valido(correo: &str) -> bool {
+    if correo.is_empty() || correo.len() > 254 {
+        return false;
+    }
+    if correo
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == ',' || c == ';')
+    {
+        return false;
+    }
+    let mut partes = correo.split('@');
+    let (Some(local), Some(dominio), None) = (partes.next(), partes.next(), partes.next()) else {
+        return false;
+    };
+    es_parte_local_valida(local) && es_dominio_correo_valido(dominio)
+}
+
+fn es_parte_local_valida(local: &str) -> bool {
+    if local.is_empty() || local.len() > 64 {
+        return false;
+    }
+    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
+        return false;
+    }
+    local
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-'))
+}
+
+fn es_dominio_correo_valido(dominio: &str) -> bool {
+    if dominio.is_empty() || dominio.len() > 253 {
+        return false;
+    }
+    if !dominio.contains('.')
+        || dominio.starts_with('.')
+        || dominio.ends_with('.')
+        || dominio.contains("..")
+    {
+        return false;
+    }
+    let etiquetas: Vec<&str> = dominio.split('.').collect();
+    for etiqueta in &etiquetas {
+        if etiqueta.is_empty() || etiqueta.len() > 63 {
+            return false;
+        }
+        if etiqueta.starts_with('-') || etiqueta.ends_with('-') {
+            return false;
+        }
+        if !etiqueta
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return false;
+        }
+    }
+    let Some(tld) = etiquetas.last() else {
+        return false;
+    };
+    tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
+}
+
 pub struct TokenCandidato<'a> {
     pub empresa_id: Uuid,
     pub ambiente: Ambiente,
@@ -507,6 +625,12 @@ pub trait ProveedorFacturacion: Send + Sync {
     ) -> Result<Option<Documento>, ErrorProveedor>;
 
     async fn historial(&self, filtro: &FiltroHistorial) -> Result<PaginaHistorial, ErrorProveedor>;
+
+    async fn reenviar_correo(
+        &self,
+        track_id: &str,
+        destinatarios: &[String],
+    ) -> Result<Option<ResultadoReenvioCorreo>, ErrorProveedor>;
 
     async fn nit_titular(&self) -> Result<String, ErrorProveedor>;
 }
