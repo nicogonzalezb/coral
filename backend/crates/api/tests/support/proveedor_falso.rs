@@ -6,8 +6,9 @@ use async_trait::async_trait;
 use coral_infra::facturacion::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, DatosAutorizacion, Documento, EmisionPreparada,
     ErrorProveedor, EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FabricaProveedor,
-    FiltroHistorial, PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento, RegistroHistorial,
-    ResultadoEmision, SolicitudEmision, TipoDocumento, TokenCandidato, UltimoDocumentoValido,
+    FiltroHistorial, OpcionesDescarga, PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento,
+    RegistroHistorial, ResultadoEmision, SolicitudEmision, TipoDocumento, TokenCandidato,
+    UltimoDocumentoValido,
 };
 use uuid::Uuid;
 
@@ -43,6 +44,7 @@ pub struct EstadoProveedorFalso {
     pub consultas_estado_dian: Mutex<Vec<String>>,
     pub ultimo_documento_colas: Mutex<Vec<Result<Option<UltimoDocumentoValido>, ErrorProveedor>>>,
     pub consultas_ultimo_documento: Mutex<Vec<ConsultaUltimoDocumento>>,
+    pub descargas_documento: Mutex<Vec<(TipoDocumento, OpcionesDescarga)>>,
     pub descargar_respuesta: Mutex<Option<Documento>>,
     pub historial_respuesta: Mutex<Result<PaginaHistorial, ErrorProveedor>>,
 }
@@ -67,6 +69,7 @@ impl EstadoProveedorFalso {
             consultas_estado_dian: Mutex::new(Vec::new()),
             ultimo_documento_colas: Mutex::new(Vec::new()),
             consultas_ultimo_documento: Mutex::new(Vec::new()),
+            descargas_documento: Mutex::new(Vec::new()),
             descargar_respuesta: Mutex::new(Some(documento_pdf())),
             historial_respuesta: Mutex::new(Ok(pagina_historial_vacia())),
         })
@@ -265,12 +268,18 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
     async fn descargar_documento(
         &self,
         _: &ReferenciaDocumento,
-        _: TipoDocumento,
+        tipo: TipoDocumento,
+        opciones: OpcionesDescarga,
     ) -> Result<Option<Documento>, ErrorProveedor> {
         self.estado
             .contadores
             .descargar_documento
             .fetch_add(1, Ordering::SeqCst);
+        self.estado
+            .descargas_documento
+            .lock()
+            .unwrap()
+            .push((tipo, opciones));
         Ok(self.estado.descargar_respuesta.lock().unwrap().clone())
     }
 

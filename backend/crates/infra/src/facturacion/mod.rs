@@ -168,6 +168,11 @@ pub enum TipoDocumento {
     Xml,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpcionesDescarga {
+    pub regenerate: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Documento {
     pub content_type: String,
@@ -497,6 +502,7 @@ pub trait ProveedorFacturacion: Send + Sync {
         &self,
         referencia: &ReferenciaDocumento,
         tipo: TipoDocumento,
+        opciones: OpcionesDescarga,
     ) -> Result<Option<Documento>, ErrorProveedor>;
 
     async fn historial(&self, filtro: &FiltroHistorial) -> Result<PaginaHistorial, ErrorProveedor>;

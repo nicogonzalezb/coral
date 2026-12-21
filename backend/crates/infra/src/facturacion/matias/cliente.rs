@@ -17,8 +17,8 @@ use url::Host;
 use uuid::Uuid;
 
 use super::super::{
-    EmisionPreparada, ErrorProveedor, EstadoRemoto, MotivoNoEnvio, ProveedorFacturacion,
-    ReferenciaDocumento, ResultadoEmision, SolicitudEmision, TipoDocumento,
+    EmisionPreparada, ErrorProveedor, EstadoRemoto, MotivoNoEnvio, OpcionesDescarga,
+    ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision, SolicitudEmision, TipoDocumento,
 };
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::catalogos::codigo_dian_documento_ui;
@@ -337,8 +337,9 @@ impl ProveedorFacturacion for ClienteMatias {
         &self,
         referencia: &ReferenciaDocumento,
         tipo: TipoDocumento,
+        opciones: OpcionesDescarga,
     ) -> Result<Option<super::super::Documento>, ErrorProveedor> {
-        descargar(self, referencia, tipo).await
+        descargar(self, referencia, tipo, opciones).await
     }
 
     async fn historial(

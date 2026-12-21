@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use axum::http::{header, StatusCode};
 use coral_infra::facturacion::{
     DatosAutorizacion, ErrorProveedor, EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto,
-    EstadoValidacionMatias, NumeroConsultaEstado, QrDocumento, ResultadoEmision,
-    UltimoDocumentoValido,
+    EstadoValidacionMatias, NumeroConsultaEstado, OpcionesDescarga, QrDocumento, ResultadoEmision,
+    TipoDocumento, UltimoDocumentoValido,
 };
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -1351,6 +1351,254 @@ async fn ultimo_documento_no_miembro_404_sin_llamar_proveedor() {
             .estado
             .contadores
             .consultar_ultimo_documento
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+async fn doc_con_query(
+    e: &EscenarioEmision,
+    id: &str,
+    kind: &str,
+    query: &str,
+) -> reqwest::Response {
+    e.cliente
+        .get(format!(
+            "{}/companies/{}/invoices/{}/documents/{}?{}",
+            e.base, e.empresa, id, kind, query
+        ))
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("doc con query")
+}
+
+#[tokio::test]
+async fn documentos_pdf_regenerate_false_true_y_defecto_200() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    emitir(&e, id, &Uuid::new_v4().to_string()).await;
+
+    let sin_param = doc(&e, id, "pdf").await;
+    assert_eq!(sin_param.status(), StatusCode::OK);
+    assert_eq!(
+        sin_param
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/pdf")
+    );
+
+    let con_false = doc_con_query(&e, id, "pdf", "regenerate=false").await;
+    assert_eq!(con_false.status(), StatusCode::OK);
+    assert_eq!(
+        con_false
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/pdf")
+    );
+
+    let con_true = doc_con_query(&e, id, "pdf", "regenerate=true").await;
+    assert_eq!(con_true.status(), StatusCode::OK);
+    assert_eq!(
+        con_true
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/pdf")
+    );
+
+    let llamadas = e.fabrica.estado.descargas_documento.lock().unwrap().clone();
+    assert_eq!(
+        llamadas,
+        vec![
+            (TipoDocumento::Pdf, OpcionesDescarga { regenerate: false }),
+            (TipoDocumento::Pdf, OpcionesDescarga { regenerate: false }),
+            (TipoDocumento::Pdf, OpcionesDescarga { regenerate: true }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn documentos_pdf_regenerate_invalido_422_sin_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+
+    for query in ["regenerate=invalid", "regenerate=true&regenerate=false"] {
+        let resp = doc_con_query(&e, id, "pdf", query).await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let json: Value = resp.json().await.expect("json");
+        assert_eq!(
+            json["detail"][0]["loc"],
+            serde_json::json!(["query", "regenerate"])
+        );
+    }
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .descargar_documento
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn documentos_xml_regenerate_true_422_sin_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+
+    let resp = doc_con_query(&e, id, "xml", "regenerate=true").await;
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let json: Value = resp.json().await.expect("json");
+    assert_eq!(
+        json["detail"][0]["loc"],
+        serde_json::json!(["query", "regenerate"])
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .descargar_documento
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn documentos_xml_regenerate_false_200() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    emitir(&e, id, &Uuid::new_v4().to_string()).await;
+
+    let resp = doc_con_query(&e, id, "xml", "regenerate=false").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let llamadas = e.fabrica.estado.descargas_documento.lock().unwrap().clone();
+    assert_eq!(
+        llamadas,
+        vec![(TipoDocumento::Xml, OpcionesDescarga { regenerate: false })]
+    );
+}
+
+#[tokio::test]
+async fn documentos_no_miembro_con_regenerate_404_uniforme_sin_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+
+    for (kind, query) in [
+        ("pdf", "regenerate=true"),
+        ("pdf", "regenerate=invalid"),
+        ("pdf", "regenerate=true&regenerate=false"),
+        ("xml", "regenerate=true"),
+    ] {
+        let resp = e
+            .cliente
+            .get(format!(
+                "{}/companies/{}/invoices/{}/documents/{}?{}",
+                e.base, e.empresa, id, kind, query
+            ))
+            .bearer_auth(&e.token_ext)
+            .send()
+            .await
+            .expect("doc ext");
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(resp.text().await.unwrap_or_default(), CUERPO_NO_ENCONTRADO);
+    }
+
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .descargar_documento
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn documentos_autorizada_sin_cufe_404_sin_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+
+    for (numero, cufe) in [("FV-SIN-CUFE-1", ""), ("FV-SIN-CUFE-2", "   ")] {
+        let inv = crear_borrador(&e).await;
+        let id = inv["id"].as_str().unwrap();
+        let factura_uuid = Uuid::parse_str(id).expect("uuid");
+
+        sqlx::query("UPDATE facturas SET estado = 'submitting' WHERE id = $1")
+            .bind(factura_uuid)
+            .execute(&e.admin)
+            .await
+            .expect("update submitting");
+        sqlx::query(
+            "UPDATE facturas SET estado = 'authorized', numero = $2, cufe = $3, tiene_pdf = true WHERE id = $1",
+        )
+        .bind(factura_uuid)
+        .bind(numero)
+        .bind(cufe)
+        .execute(&e.admin)
+        .await
+        .expect("update authorized sin cufe");
+
+        let resp = doc_con_query(&e, id, "pdf", "regenerate=true").await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .descargar_documento
             .load(Ordering::SeqCst),
         0
     );

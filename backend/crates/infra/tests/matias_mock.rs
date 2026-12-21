@@ -6,7 +6,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use coral_infra::facturacion::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, ErrorProveedor, EstadoRemoto,
-    EstadoValidacionMatias, FiltroHistorial, MotivoNoEnvio, NumeroConsultaEstado,
+    EstadoValidacionMatias, FiltroHistorial, MotivoNoEnvio, NumeroConsultaEstado, OpcionesDescarga,
     ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision, TipoDocumento,
 };
 use matias::cuerpos::{
@@ -664,14 +664,14 @@ async fn descargar_pdf_y_xml() {
         numero: None,
     };
     let pdf = cliente
-        .descargar_documento(&referencia, TipoDocumento::Pdf)
+        .descargar_documento(&referencia, TipoDocumento::Pdf, OpcionesDescarga::default())
         .await
         .expect("pdf")
         .expect("algún pdf");
     assert_eq!(pdf.content_type, "application/pdf");
     assert_eq!(pdf.bytes, pdf_bytes);
     let xml_doc = cliente
-        .descargar_documento(&referencia, TipoDocumento::Xml)
+        .descargar_documento(&referencia, TipoDocumento::Xml, OpcionesDescarga::default())
         .await
         .expect("xml")
         .expect("algún xml");
@@ -696,7 +696,7 @@ async fn descargar_404_devuelve_none() {
         numero: None,
     };
     assert!(cliente
-        .descargar_documento(&referencia, TipoDocumento::Pdf)
+        .descargar_documento(&referencia, TipoDocumento::Pdf, OpcionesDescarga::default())
         .await
         .expect("ok")
         .is_none());
@@ -1015,7 +1015,7 @@ async fn descargar_xml_base64() {
         numero: None,
     };
     let doc = cliente
-        .descargar_documento(&referencia, TipoDocumento::Xml)
+        .descargar_documento(&referencia, TipoDocumento::Xml, OpcionesDescarga::default())
         .await
         .expect("xml")
         .expect("cuerpo");
@@ -1040,10 +1040,227 @@ async fn descargar_pdf_json_sin_firma_falla() {
         numero: None,
     };
     let err = cliente
-        .descargar_documento(&referencia, TipoDocumento::Pdf)
+        .descargar_documento(&referencia, TipoDocumento::Pdf, OpcionesDescarga::default())
         .await
         .unwrap_err();
     assert!(matches!(err, ErrorProveedor::RespuestaInvalida));
+}
+
+#[tokio::test]
+async fn descargar_pdf_sin_regenerate_no_envia_query_y_valida_firma() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-NO-REGEN";
+    let ruta = format!("/documents/pdf/{track}");
+    let pdf_bytes = b"%PDF-1.7 directo";
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok("%PDF-1.7 directo").con_cabecera("content-type", "application/pdf"),
+    );
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    let pdf = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Pdf,
+            OpcionesDescarga { regenerate: false },
+        )
+        .await
+        .expect("pdf")
+        .expect("algún pdf");
+
+    assert_eq!(pdf.content_type, "application/pdf");
+    assert_eq!(pdf.bytes, pdf_bytes);
+    let peticiones = mock.peticiones_de("POST", &ruta);
+    assert_eq!(peticiones.len(), 1);
+    assert!(peticiones[0].consulta.is_none());
+}
+
+#[tokio::test]
+async fn descargar_pdf_regenerate_binario_envia_query_y_devuelve_pdf() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-REGEN-BIN";
+    let ruta = format!("/documents/pdf/{track}");
+    let pdf_bytes = b"%PDF-1.7 regenerado";
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok("%PDF-1.7 regenerado").con_cabecera("content-type", "application/pdf"),
+    );
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    let pdf = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Pdf,
+            OpcionesDescarga { regenerate: true },
+        )
+        .await
+        .expect("pdf")
+        .expect("algún pdf");
+
+    assert_eq!(pdf.content_type, "application/pdf");
+    assert_eq!(pdf.bytes, pdf_bytes);
+    let peticiones = mock.peticiones_de("POST", &ruta);
+    assert_eq!(peticiones.len(), 1);
+    assert_eq!(peticiones[0].consulta.as_deref(), Some("regenerate=1"));
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(texto_logs.contains("operacion=\"descargar_pdf\""));
+    assert!(texto_logs.contains("regenerate=true"));
+}
+
+#[tokio::test]
+async fn descargar_pdf_regenerate_json_base64_envia_query_y_decodifica() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-REGEN-B64";
+    let ruta = format!("/documents/pdf/{track}");
+    let pdf_bytes = b"%PDF-1.5 regenerado json";
+    let b64 = STANDARD.encode(pdf_bytes);
+    let cuerpo = format!(r#"{{"pdf":{{"data":"{b64}"}}}}"#);
+    mock.responder("POST", &ruta, Respuesta::ok(&cuerpo));
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    let pdf = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Pdf,
+            OpcionesDescarga { regenerate: true },
+        )
+        .await
+        .expect("pdf")
+        .expect("algún pdf");
+
+    assert_eq!(pdf.content_type, "application/pdf");
+    assert_eq!(pdf.bytes, pdf_bytes);
+    let peticiones = mock.peticiones_de("POST", &ruta);
+    assert_eq!(peticiones.len(), 1);
+    assert_eq!(peticiones[0].consulta.as_deref(), Some("regenerate=1"));
+}
+
+#[tokio::test]
+async fn descargar_pdf_regenerate_rechaza_respuestas_sin_firma_pdf() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-REGEN-INVALIDO";
+    let ruta = format!("/documents/pdf/{track}");
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok("no-es-un-pdf").con_cabecera("content-type", "application/octet-stream"),
+    );
+    let err_binario = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Pdf,
+            OpcionesDescarga { regenerate: true },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err_binario, ErrorProveedor::RespuestaInvalida));
+
+    let b64_invalido = STANDARD.encode(b"contenido-sin-firma");
+    let json_invalido = format!(r#"{{"pdf":{{"data":"{b64_invalido}"}}}}"#);
+    mock.responder("POST", &ruta, Respuesta::ok(&json_invalido));
+    let err_json = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Pdf,
+            OpcionesDescarga { regenerate: true },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err_json, ErrorProveedor::RespuestaInvalida));
+}
+
+#[tokio::test]
+async fn descargar_xml_ignora_regenerate_y_no_envia_query() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-XML-NO-REGEN";
+    let ruta = format!("/documents/xml/{track}");
+    let xml = "<Invoice id='xml-ok'/>";
+    mock.responder("GET", &ruta, Respuesta::ok(xml));
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    let doc = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Xml,
+            OpcionesDescarga { regenerate: true },
+        )
+        .await
+        .expect("xml")
+        .expect("algún xml");
+
+    assert_eq!(doc.content_type, "application/xml");
+    assert_eq!(doc.bytes, xml.as_bytes());
+    let peticiones = mock.peticiones_de("GET", &ruta);
+    assert_eq!(peticiones.len(), 1);
+    assert!(peticiones[0].consulta.is_none());
+}
+
+#[tokio::test]
+async fn descargar_pdf_sin_cufe_o_vacio_falla_sin_hacer_http() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+
+    for cufe in [None, Some("   ".to_owned())] {
+        let referencia = ReferenciaDocumento {
+            factura_id: Uuid::new_v4(),
+            cufe,
+            referencia_proveedor: None,
+            numero: None,
+        };
+        let err = cliente
+            .descargar_documento(
+                &referencia,
+                TipoDocumento::Pdf,
+                OpcionesDescarga { regenerate: true },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ErrorProveedor::ConfiguracionIncompleta(_)));
+    }
+
+    assert_eq!(mock.cuantas("POST"), 0);
 }
 
 const RUTA_EMPRESA: &str = "/company";
@@ -2382,4 +2599,240 @@ async fn ultimo_documento_rechaza_respuesta_excesiva_chunked() {
     assert!(linea.contains("ruta=\"/documents/last\""));
     assert!(linea.contains("status=200"));
     assert!(linea.contains("max_bytes=1048576"));
+}
+
+#[tokio::test]
+async fn descargar_pdf_regenerate_true_con_client_uuid() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let client_uuid = "11111111-2222-3333-4444-555555555555";
+    let cliente = mock.cliente_config(empresa_id, Some(client_uuid.to_owned()));
+    let track = "TRACK-CLIENT-UUID";
+    let pdf_bytes = b"%PDF-1.7 regenerado";
+    mock.responder(
+        "POST",
+        &format!("/documents/pdf/{track}"),
+        Respuesta::ok(std::str::from_utf8(pdf_bytes).expect("utf8")),
+    );
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+    let doc = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Pdf,
+            coral_infra::facturacion::OpcionesDescarga { regenerate: true },
+        )
+        .await
+        .expect("pdf")
+        .expect("documento");
+    assert_eq!(doc.content_type, "application/pdf");
+    assert_eq!(doc.bytes, pdf_bytes);
+    let reqs = mock.peticiones_de("POST", &format!("/documents/pdf/{track}"));
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(
+        reqs[0].consulta.as_deref(),
+        Some("regenerate=1&client_uuid=11111111-2222-3333-4444-555555555555")
+    );
+}
+
+#[tokio::test]
+async fn descargar_rechaza_cufe_invalido_sin_hacer_http() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let largo = "a".repeat(129);
+    let cufes_invalidos = ["..", "a/b", "a?b=1", largo.as_str()];
+
+    for cufe in cufes_invalidos {
+        let referencia = ReferenciaDocumento {
+            factura_id: Uuid::new_v4(),
+            cufe: Some(cufe.to_owned()),
+            referencia_proveedor: None,
+            numero: None,
+        };
+        let err_pdf = cliente
+            .descargar_documento(
+                &referencia,
+                TipoDocumento::Pdf,
+                OpcionesDescarga { regenerate: true },
+            )
+            .await
+            .expect_err("cufe invalido pdf");
+        assert!(matches!(
+            err_pdf,
+            ErrorProveedor::ConfiguracionIncompleta("CUFE inválido")
+        ));
+
+        let err_xml = cliente
+            .descargar_documento(&referencia, TipoDocumento::Xml, OpcionesDescarga::default())
+            .await
+            .expect_err("cufe invalido xml");
+        assert!(matches!(
+            err_xml,
+            ErrorProveedor::ConfiguracionIncompleta("CUFE inválido")
+        ));
+    }
+
+    assert!(mock.peticiones().is_empty());
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains("a?b=1"));
+    assert!(!texto_logs.contains(&largo));
+    let empresa_str = empresa_id.to_string();
+    assert!(texto_logs
+        .lines()
+        .any(|l| l.contains(&empresa_str) && l.contains("motivo=\"cufe_invalido\"")));
+}
+
+#[tokio::test]
+async fn descargar_pdf_regenerate_true_404_devuelve_none() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let track = "TRACK-REGEN-404";
+    mock.responder(
+        "POST",
+        &format!("/documents/pdf/{track}"),
+        Respuesta::estado(404, "{}"),
+    );
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    let resultado = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Pdf,
+            OpcionesDescarga { regenerate: true },
+        )
+        .await
+        .expect("404 ok");
+    assert!(resultado.is_none());
+
+    let reqs = mock.peticiones_de("POST", &format!("/documents/pdf/{track}"));
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].consulta.as_deref(), Some("regenerate=1"));
+}
+
+#[tokio::test]
+async fn descargar_pdf_regenerate_true_rechaza_content_length_excesivo() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-REGEN-CL-EXCESIVO";
+    let marca_secreta = "SECRETO_PDF_REGEN_CL_77331";
+    let limite_excedido = 20 * 1024 * 1024 + 1;
+    let prefijo = format!("{marca_secreta}-{TOKEN_FALSO}");
+    let mut cuerpo_excesivo = String::with_capacity(limite_excedido);
+    cuerpo_excesivo.push_str(&prefijo);
+    cuerpo_excesivo.push_str(&"x".repeat(limite_excedido - prefijo.len()));
+    mock.responder(
+        "POST",
+        &format!("/documents/pdf/{track}"),
+        Respuesta::ok(&cuerpo_excesivo),
+    );
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+
+    let err = cliente
+        .descargar_documento(
+            &referencia,
+            TipoDocumento::Pdf,
+            OpcionesDescarga { regenerate: true },
+        )
+        .await
+        .expect_err("content-length excesivo");
+    assert!(matches!(err, ErrorProveedor::RespuestaInvalida));
+
+    let reqs = mock.peticiones_de("POST", &format!("/documents/pdf/{track}"));
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].consulta.as_deref(), Some("regenerate=1"));
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(marca_secreta));
+    let empresa_str = empresa_id.to_string();
+    let linea = texto_logs
+        .lines()
+        .find(|l| l.contains(&empresa_str) && l.contains("WARN"))
+        .expect("log warn de respuesta excesiva pdf");
+    assert!(linea.contains("operacion=\"descargar_pdf\""));
+    assert!(linea.contains("max_bytes=20971520"));
+}
+
+#[tokio::test]
+async fn descargar_pdf_regenerate_true_errores_http_sin_fuga_de_secretos() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    let track = "TRACK-REGEN-ERRORES";
+    let marca_secreta = "SECRETO_PDF_REGEN_ERR_91827";
+    let cuerpo_con_secreto = format!(r#"{{"error":"{marca_secreta}","echo":"{TOKEN_FALSO}"}}"#);
+    let referencia = ReferenciaDocumento {
+        factura_id: Uuid::new_v4(),
+        cufe: Some(track.to_owned()),
+        referencia_proveedor: None,
+        numero: None,
+    };
+    let opciones = OpcionesDescarga { regenerate: true };
+    let ruta = format!("/documents/pdf/{track}");
+
+    for codigo in [401u16, 403] {
+        mock.responder(
+            "POST",
+            &ruta,
+            Respuesta::estado(codigo, &cuerpo_con_secreto),
+        );
+        let err = cliente
+            .descargar_documento(&referencia, TipoDocumento::Pdf, opciones)
+            .await
+            .expect_err("token invalido");
+        assert!(matches!(err, ErrorProveedor::TokenInvalido));
+        let texto_err = format!("{err:?} {err}");
+        assert_sin_token(&texto_err);
+        assert!(!texto_err.contains(marca_secreta));
+    }
+
+    mock.responder("POST", &ruta, Respuesta::estado(429, &cuerpo_con_secreto));
+    let err_429 = cliente
+        .descargar_documento(&referencia, TipoDocumento::Pdf, opciones)
+        .await
+        .expect_err("limite");
+    assert!(matches!(err_429, ErrorProveedor::Limite { .. }));
+    let texto_err_429 = format!("{err_429:?} {err_429}");
+    assert_sin_token(&texto_err_429);
+    assert!(!texto_err_429.contains(marca_secreta));
+
+    mock.responder("POST", &ruta, Respuesta::estado(500, &cuerpo_con_secreto));
+    let err_500 = cliente
+        .descargar_documento(&referencia, TipoDocumento::Pdf, opciones)
+        .await
+        .expect_err("no disponible");
+    assert!(matches!(err_500, ErrorProveedor::NoDisponible));
+    let texto_err_500 = format!("{err_500:?} {err_500}");
+    assert_sin_token(&texto_err_500);
+    assert!(!texto_err_500.contains(marca_secreta));
+
+    let reqs = mock.peticiones_de("POST", &ruta);
+    assert_eq!(reqs.len(), 4);
+    for req in reqs {
+        assert_eq!(req.consulta.as_deref(), Some("regenerate=1"));
+    }
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(marca_secreta));
 }
