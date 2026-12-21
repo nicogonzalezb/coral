@@ -4,8 +4,8 @@ use std::sync::atomic::Ordering;
 
 use axum::http::{header, StatusCode};
 use coral_infra::facturacion::{
-    DatosAutorizacion, EstadoInternoDocumento, EstadoRemoto, EstadoValidacionMatias,
-    NumeroConsultaEstado, QrDocumento, ResultadoEmision,
+    DatosAutorizacion, ErrorProveedor, EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto,
+    EstadoValidacionMatias, NumeroConsultaEstado, QrDocumento, ResultadoEmision,
 };
 use serde_json::Value;
 use support::{
@@ -756,4 +756,356 @@ async fn estado_proveedor_no_miembro_404_sin_llamar_proveedor() {
             .load(Ordering::SeqCst),
         0
     );
+}
+
+async fn configurar_produccion(e: &EscenarioEmision) {
+    let nit: String =
+        sqlx::query_scalar("UPDATE empresas SET ambiente = $1 WHERE id = $2 RETURNING nit")
+            .bind(coral_domain::Ambiente::Produccion.como_db())
+            .bind(e.empresa)
+            .fetch_one(&e.admin)
+            .await
+            .expect("ambiente produccion");
+    *e.fabrica.estado.titular.lock().unwrap() = nit;
+}
+
+async fn estado_dian_req(e: &EscenarioEmision, track_id: &str) -> reqwest::Response {
+    e.cliente
+        .get(format!(
+            "{}/companies/{}/invoices/dian-status/{}",
+            e.base, e.empresa, track_id
+        ))
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("estado dian")
+}
+
+#[tokio::test]
+async fn estado_dian_en_habilitacion_devuelve_409_sin_llamar_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let track = "cufe-sandbox-409";
+    e.fabrica
+        .estado
+        .estado_dian_colas
+        .lock()
+        .unwrap()
+        .push(Ok(Some(EstadoDianDocumento {
+            track_id: track.to_owned(),
+            xml_document_key: Some(track.to_owned()),
+            is_valid: true,
+            status_code: Some("00".to_owned()),
+            regla_90: false,
+            en_transmision: false,
+            codigo_proveedor: None,
+            estado_remoto: EstadoRemoto::Autorizada(DatosAutorizacion {
+                numero: None,
+                cufe: Some(track.to_owned()),
+                referencia_proveedor: None,
+                tiene_pdf: false,
+                tiene_xml: false,
+                impuestos_reportados_vacios: false,
+            }),
+        })));
+
+    let resp = estado_dian_req(&e, track).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let texto = resp.text().await.expect("texto");
+    assert!(!texto.contains("autorizada"));
+    let json: Value = serde_json::from_str(&texto).expect("json");
+    assert_eq!(json["code"], "production_required");
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .consultar_estado_dian
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn estado_dian_error_solo_produccion_del_proveedor_devuelve_409() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    configurar_produccion(&e).await;
+    e.fabrica
+        .estado
+        .estado_dian_colas
+        .lock()
+        .unwrap()
+        .push(Err(ErrorProveedor::SoloProduccion));
+
+    let resp = estado_dian_req(&e, "cufe-toctou-409").await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let json: Value = resp.json().await.expect("json");
+    assert_eq!(json["code"], "production_required");
+}
+
+#[tokio::test]
+async fn estado_dian_exitoso_regla_90_404_409_y_5xx() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    configurar_produccion(&e).await;
+    let track = "cufe-prod-200";
+    {
+        let mut cola = e.fabrica.estado.estado_dian_colas.lock().unwrap();
+        cola.push(Ok(Some(EstadoDianDocumento {
+            track_id: track.to_owned(),
+            xml_document_key: Some(track.to_owned()),
+            is_valid: true,
+            status_code: Some("00".to_owned()),
+            regla_90: false,
+            en_transmision: false,
+            codigo_proveedor: None,
+            estado_remoto: EstadoRemoto::Autorizada(DatosAutorizacion {
+                numero: None,
+                cufe: Some(track.to_owned()),
+                referencia_proveedor: None,
+                tiene_pdf: true,
+                tiene_xml: true,
+                impuestos_reportados_vacios: false,
+            }),
+        })));
+        cola.push(Ok(Some(EstadoDianDocumento {
+            track_id: track.to_owned(),
+            xml_document_key: Some(track.to_owned()),
+            is_valid: false,
+            status_code: Some("90".to_owned()),
+            regla_90: true,
+            en_transmision: false,
+            codigo_proveedor: None,
+            estado_remoto: EstadoRemoto::EnProceso,
+        })));
+        cola.push(Ok(None));
+        cola.push(Ok(Some(EstadoDianDocumento {
+            track_id: track.to_owned(),
+            xml_document_key: None,
+            is_valid: false,
+            status_code: None,
+            regla_90: false,
+            en_transmision: true,
+            codigo_proveedor: Some("DOCUMENT_IN_TRANSMISSION".to_owned()),
+            estado_remoto: EstadoRemoto::EnProceso,
+        })));
+        cola.push(Err(ErrorProveedor::NoDisponible));
+    }
+
+    let resp_ok = estado_dian_req(&e, track).await;
+    assert_eq!(resp_ok.status(), StatusCode::OK);
+    let json_ok: Value = resp_ok.json().await.expect("json ok");
+    assert_eq!(json_ok["track_id"], track);
+    assert_eq!(json_ok["xml_document_key"], track);
+    assert_eq!(json_ok["estado"], "autorizada");
+    assert_eq!(json_ok["is_valid"], true);
+    assert_eq!(json_ok["status_code"], "00");
+    assert_eq!(json_ok["rule_90"], false);
+    assert_eq!(json_ok["in_transmission"], false);
+
+    let resp_90 = estado_dian_req(&e, track).await;
+    assert_eq!(resp_90.status(), StatusCode::OK);
+    let json_90: Value = resp_90.json().await.expect("json 90");
+    assert_eq!(json_90["estado"], "en_proceso");
+    assert_eq!(json_90["is_valid"], false);
+    assert_eq!(json_90["status_code"], "90");
+    assert_eq!(json_90["rule_90"], true);
+    assert_eq!(json_90["in_transmission"], false);
+
+    let resp_404 = estado_dian_req(&e, track).await;
+    assert_eq!(resp_404.status(), StatusCode::NOT_FOUND);
+
+    let resp_409 = estado_dian_req(&e, track).await;
+    assert_eq!(resp_409.status(), StatusCode::OK);
+    let json_409: Value = resp_409.json().await.expect("json 409");
+    assert_eq!(json_409["estado"], "en_proceso");
+    assert_eq!(json_409["is_valid"], false);
+    assert_eq!(json_409["in_transmission"], true);
+    assert_eq!(json_409["provider_code"], "DOCUMENT_IN_TRANSMISSION");
+
+    let resp_5xx = estado_dian_req(&e, track).await;
+    assert_eq!(resp_5xx.status(), StatusCode::BAD_GATEWAY);
+    let json_5xx: Value = resp_5xx.json().await.expect("json 5xx");
+    assert_eq!(json_5xx["code"], "provider_unavailable");
+
+    let resp_invalido = estado_dian_req(&e, "track.invalido").await;
+    assert_eq!(resp_invalido.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn estado_dian_429_conserva_retry_after_y_sin_auth_devuelve_401() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    configurar_produccion(&e).await;
+    let track = "cufe-prod-429";
+    {
+        let mut cola = e.fabrica.estado.estado_dian_colas.lock().unwrap();
+        cola.push(Err(ErrorProveedor::Limite {
+            retry_after_secs: Some(45),
+        }));
+        cola.push(Err(ErrorProveedor::Limite {
+            retry_after_secs: None,
+        }));
+    }
+
+    let resp_sin_auth = e
+        .cliente
+        .get(format!(
+            "{}/companies/{}/invoices/dian-status/{}",
+            e.base, e.empresa, track
+        ))
+        .send()
+        .await
+        .expect("sin auth");
+    assert_eq!(resp_sin_auth.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .consultar_estado_dian
+            .load(Ordering::SeqCst),
+        0
+    );
+
+    let resp_429 = estado_dian_req(&e, track).await;
+    assert_eq!(resp_429.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        resp_429
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()),
+        Some("45")
+    );
+    let json_429: Value = resp_429.json().await.expect("json 429");
+    assert_eq!(json_429["code"], "provider_rate_limited");
+
+    let resp_429_sin_header = estado_dian_req(&e, track).await;
+    assert_eq!(resp_429_sin_header.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(resp_429_sin_header.headers().get("retry-after").is_none());
+}
+
+#[tokio::test]
+async fn estado_dian_no_miembro_404_sin_llamar_proveedor() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let resp = e
+        .cliente
+        .get(format!(
+            "{}/companies/{}/invoices/dian-status/cufe-prod-ext",
+            e.base, e.empresa
+        ))
+        .bearer_auth(&e.token_ext)
+        .send()
+        .await
+        .expect("ext");
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(resp.text().await.unwrap_or_default(), CUERPO_NO_ENCONTRADO);
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .para_empresa
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn estado_dian_no_degrada_documento_authorized_en_postgres() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    configurar_produccion(&e).await;
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    let resp_emitir = emitir(&e, id, &Uuid::new_v4().to_string()).await;
+    assert_eq!(resp_emitir.status(), StatusCode::ACCEPTED);
+    let emitida: Value = resp_emitir.json().await.expect("json emitida");
+    assert_eq!(emitida["status"], "authorized");
+    let numero = emitida["number"].as_str().unwrap().to_owned();
+    let factura_uuid = Uuid::parse_str(id).expect("uuid");
+    let cufe: String =
+        sqlx::query_scalar("SELECT cufe FROM facturas WHERE id = $1 AND empresa_id = $2")
+            .bind(factura_uuid)
+            .bind(e.empresa)
+            .fetch_one(&e.admin)
+            .await
+            .expect("cufe inicial");
+
+    {
+        let mut cola = e.fabrica.estado.estado_dian_colas.lock().unwrap();
+        cola.push(Ok(Some(EstadoDianDocumento {
+            track_id: cufe.clone(),
+            xml_document_key: Some(cufe.clone()),
+            is_valid: false,
+            status_code: Some("90".to_owned()),
+            regla_90: true,
+            en_transmision: false,
+            codigo_proveedor: None,
+            estado_remoto: EstadoRemoto::EnProceso,
+        })));
+        cola.push(Ok(None));
+        cola.push(Ok(Some(EstadoDianDocumento {
+            track_id: cufe.clone(),
+            xml_document_key: None,
+            is_valid: false,
+            status_code: None,
+            regla_90: false,
+            en_transmision: true,
+            codigo_proveedor: Some("DOCUMENT_IN_TRANSMISSION".to_owned()),
+            estado_remoto: EstadoRemoto::EnProceso,
+        })));
+        cola.push(Err(ErrorProveedor::NoDisponible));
+    }
+
+    assert_eq!(estado_dian_req(&e, &cufe).await.status(), StatusCode::OK);
+    assert_eq!(
+        estado_dian_req(&e, &cufe).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(estado_dian_req(&e, &cufe).await.status(), StatusCode::OK);
+    assert_eq!(
+        estado_dian_req(&e, &cufe).await.status(),
+        StatusCode::BAD_GATEWAY
+    );
+
+    let fila: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT estado, cufe, numero FROM facturas WHERE id = $1 AND empresa_id = $2",
+    )
+    .bind(factura_uuid)
+    .bind(e.empresa)
+    .fetch_one(&e.admin)
+    .await
+    .expect("fila factura");
+    assert_eq!(fila.0, "authorized");
+    assert_eq!(fila.1.as_deref(), Some(cufe.as_str()));
+    assert_eq!(fila.2.as_deref(), Some(numero.as_str()));
+
+    let resp_get = e
+        .cliente
+        .get(format!(
+            "{}/companies/{}/invoices/{}",
+            e.base, e.empresa, id
+        ))
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("get factura");
+    assert_eq!(resp_get.status(), StatusCode::OK);
+    let actual: Value = resp_get.json().await.expect("json actual");
+    assert_eq!(actual["status"], "authorized");
+    assert_eq!(actual["number"], numero);
 }

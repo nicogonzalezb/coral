@@ -1110,7 +1110,9 @@ async fn en_produccion_solo_se_guarda_un_token_verificado_del_mismo_nit() {
             "provider_unavailable",
         ),
         (
-            ErrorProveedor::Limite,
+            ErrorProveedor::Limite {
+                retry_after_secs: Some(30),
+            },
             StatusCode::SERVICE_UNAVAILABLE,
             "provider_unavailable",
         ),

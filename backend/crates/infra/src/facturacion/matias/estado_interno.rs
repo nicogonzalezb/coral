@@ -26,7 +26,9 @@ pub async fn consultar_estado_interno(
         return Err(ErrorProveedor::TokenInvalido);
     }
     if resp.estado == 429 {
-        return Err(ErrorProveedor::Limite);
+        return Err(ErrorProveedor::Limite {
+            retry_after_secs: None,
+        });
     }
     if resp.estado != 200 {
         registrar_respuesta_invalida(

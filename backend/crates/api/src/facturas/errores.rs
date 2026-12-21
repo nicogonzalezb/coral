@@ -1,3 +1,4 @@
+use axum::http::header::{HeaderValue, RETRY_AFTER};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -11,6 +12,7 @@ pub enum ErrorApi {
     ConflictoEditable,
     Validacion(Vec<ErrorCampo>),
     ConCodigo(StatusCode, &'static str, &'static str),
+    LimiteProveedor { retry_after_secs: Option<u64> },
     Interno,
     Proveedor,
 }
@@ -40,6 +42,11 @@ impl ErrorApi {
                 json!({ "code": "validation_failed", "detail": errores }),
             ),
             Self::ConCodigo(status, codigo, texto) => detalle_fijo(status, codigo, texto),
+            Self::LimiteProveedor { .. } => detalle_fijo(
+                StatusCode::TOO_MANY_REQUESTS,
+                "provider_rate_limited",
+                "El proveedor de facturación limitó las solicitudes. Intenta de nuevo más tarde.",
+            ),
             Self::Interno => detalle_fijo(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
@@ -64,8 +71,18 @@ fn detalle_fijo(
 
 impl IntoResponse for ErrorApi {
     fn into_response(self) -> Response {
+        let retry_after_secs = match &self {
+            Self::LimiteProveedor { retry_after_secs } => *retry_after_secs,
+            _ => None,
+        };
         let (status, cuerpo) = self.estado_y_detalle();
-        (status, Json(cuerpo)).into_response()
+        let mut respuesta = (status, Json(cuerpo)).into_response();
+        if let Some(segundos) = retry_after_secs {
+            if let Ok(valor) = HeaderValue::from_str(&segundos.to_string()) {
+                respuesta.headers_mut().insert(RETRY_AFTER, valor);
+            }
+        }
+        respuesta
     }
 }
 
@@ -81,7 +98,7 @@ pub fn registrar_resultado(
         log_resultado_error(
             operacion, empresa_id, factura_id, usuario_id, status, error_kind,
         );
-    } else if matches!(status.as_u16(), 403 | 404 | 409 | 422) {
+    } else if matches!(status.as_u16(), 403 | 404 | 409 | 422 | 429) {
         log_resultado_warn(operacion, empresa_id, factura_id, usuario_id, status);
     } else {
         log_resultado_info(operacion, empresa_id, factura_id, usuario_id, status);

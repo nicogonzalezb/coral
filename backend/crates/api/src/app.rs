@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{MatchedPath, State};
 use axum::http::{header, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -133,7 +133,8 @@ pub fn construir_router(estado: AppState, cors_origins: Vec<HeaderValue>) -> Rou
                 Method::DELETE,
                 Method::OPTIONS,
             ])
-            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, idempotency]);
+            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, idempotency])
+            .expose_headers([header::RETRY_AFTER]);
         router.layer(cors)
     };
 
@@ -228,6 +229,25 @@ struct ContextoSolicitudHttp {
     inicio: Instant,
 }
 
+fn ruta_segura_para_log(request: &Request<Body>) -> String {
+    let base = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str)
+        .unwrap_or_else(|| request.uri().path());
+    redactar_ruta_sensible(base)
+}
+
+fn redactar_ruta_sensible(ruta: &str) -> String {
+    const PREFIJO_DIAN: &str = "/dian-status/";
+    let minusculas = ruta.to_ascii_lowercase();
+    if let Some(pos) = minusculas.find(PREFIJO_DIAN) {
+        let corte = pos + PREFIJO_DIAN.len();
+        return format!("{}{{track_id}}", &ruta[..corte]);
+    }
+    ruta.to_owned()
+}
+
 fn preparar_contexto_solicitud(request: &Request<Body>) -> ContextoSolicitudHttp {
     let request_id_header = resolver_request_id(request.headers().get(&HEADER_REQUEST_ID));
     let request_id_log = request_id_header
@@ -236,7 +256,7 @@ fn preparar_contexto_solicitud(request: &Request<Body>) -> ContextoSolicitudHttp
         .to_owned();
     ContextoSolicitudHttp {
         metodo: request.method().clone(),
-        ruta: request.uri().path().to_owned(),
+        ruta: ruta_segura_para_log(request),
         request_id_header,
         request_id_log,
         inicio: Instant::now(),
@@ -1133,5 +1153,151 @@ mod tests {
             self.tiene_token_matias = false;
             self
         }
+    }
+
+    #[tokio::test]
+    async fn cors_expone_retry_after_con_origen_permitido() {
+        let (verificador, _) = crear_verificador_y_clave();
+        let app = construir_router(
+            estado_prueba(
+                verificador,
+                RepositorioMembresiasFalso::con_datos(HashMap::new()),
+                ConfiguracionEmisionFalsa::sin_configuracion(),
+            ),
+            vec![HeaderValue::from_static("https://app.coral.test")],
+        );
+
+        let respuesta = app
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .header(header::ORIGIN, "https://app.coral.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(respuesta.status(), StatusCode::OK);
+        let expuestas = respuesta
+            .headers()
+            .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+            .and_then(|v| v.to_str().ok())
+            .expect("access-control-expose-headers presente");
+        assert!(expuestas
+            .split(',')
+            .any(|h| h.trim().eq_ignore_ascii_case("retry-after")));
+    }
+
+    struct BufferLogs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for BufferLogs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn middleware_http_no_registra_track_id_en_logs() {
+        use tracing::instrument::WithSubscriber;
+
+        let (verificador, clave) = crear_verificador_y_clave();
+        let usuario = Uuid::new_v4();
+        let empresa_id = Uuid::new_v4();
+        let datos = HashMap::from([(
+            usuario,
+            vec![membresia_prueba(
+                empresa_id,
+                "Empresa Prod SAS",
+                Ambiente::Produccion,
+                RolEmpresa::Admin,
+            )],
+        )]);
+        let mut config = config_emision_completa(empresa_id);
+        config.ambiente = Ambiente::Produccion;
+        let configs = HashMap::from([(empresa_id, Some(config))]);
+        let app = construir_router(
+            estado_prueba(
+                verificador,
+                RepositorioMembresiasFalso::con_datos(datos),
+                ConfiguracionEmisionFalsa::con_mapa(configs),
+            ),
+            Vec::new(),
+        );
+        let token = firmar_token(&clave, usuario, None, ahora_unix() + 300);
+
+        let track_valido = "CUFE-SECRETO-UNICO-VALIDO-987654321";
+        let track_invalido = "CUFE.SECRETO.INVALIDO.112233";
+        let track_404 = "CUFE-SECRETO-NO-EXISTE-445566";
+
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::sink)
+            .with_max_level(tracing::Level::TRACE)
+            .try_init();
+        let buffer = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let buffer_writer = Arc::clone(&buffer);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || BufferLogs(Arc::clone(&buffer_writer)))
+            .finish();
+
+        async {
+            let r1 = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/companies/{empresa_id}/invoices/dian-status/{track_valido}"
+                        ))
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r1.status(), StatusCode::BAD_GATEWAY);
+
+            let r2 = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/companies/{empresa_id}/invoices/dian-status/{track_invalido}"
+                        ))
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r2.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+            let r3 = app
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/companies/{empresa_id}/invoices/dian-status/{track_404}/extra"
+                        ))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r3.status(), StatusCode::NOT_FOUND);
+        }
+        .with_subscriber(subscriber)
+        .await;
+
+        let salida = String::from_utf8(buffer.lock().unwrap().clone()).expect("utf8");
+        assert!(salida.contains("/dian-status/{track_id}"));
+        assert!(!salida.contains(track_valido));
+        assert!(!salida.contains(track_invalido));
+        assert!(!salida.contains(track_404));
     }
 }

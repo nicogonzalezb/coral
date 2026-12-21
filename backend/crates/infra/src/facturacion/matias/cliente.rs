@@ -23,6 +23,7 @@ use super::super::{
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::catalogos::codigo_dian_documento_ui;
 use super::documentos::descargar;
+use super::estado_dian::consultar_estado_dian;
 use super::estado_interno::consultar_estado_interno;
 use super::historial::consultar_historial;
 use super::limite::LimitadorMatias;
@@ -38,6 +39,7 @@ use super::transporte::Peticion;
 const URL_SANDBOX: &str = "https://sandbox-api.matias-api.com/api/ubl2.1";
 const TIMEOUT_SEGUNDOS: u64 = 20;
 pub struct ClienteMatias {
+    pub(super) ambiente: Ambiente,
     pub(super) base_url: String,
     pub(super) empresa_id: Uuid,
     pub(super) token: TokenMatias,
@@ -50,6 +52,7 @@ pub struct ClienteMatias {
 impl fmt::Debug for ClienteMatias {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClienteMatias")
+            .field("ambiente", &self.ambiente)
             .field("base_url", &self.base_url)
             .field("empresa_id", &self.empresa_id)
             .field("token", &self.token)
@@ -70,6 +73,7 @@ impl ClienteMatias {
         let base = url_base(ambiente, url_produccion)?;
         let http = construir_http(Duration::from_secs(TIMEOUT_SEGUNDOS))?;
         Ok(Self {
+            ambiente,
             base_url: base,
             empresa_id,
             token,
@@ -114,6 +118,7 @@ impl ClienteMatias {
         validar_url_local(url)?;
         let http = construir_http(timeout)?;
         Ok(Self {
+            ambiente: Ambiente::Produccion,
             base_url: url.trim_end_matches('/').to_owned(),
             empresa_id,
             token,
@@ -122,6 +127,13 @@ impl ClienteMatias {
             client_uuid,
             catalogos,
         })
+    }
+
+    #[cfg(any(test, feature = "pruebas"))]
+    #[allow(dead_code)]
+    pub fn con_ambiente_para_pruebas(mut self, ambiente: Ambiente) -> Self {
+        self.ambiente = ambiente;
+        self
     }
 
     #[cfg(any(test, feature = "pruebas"))]
@@ -249,7 +261,7 @@ impl ProveedorFacturacion for ClienteMatias {
         let mut peticion = self.peticion_de_emision(preparada);
         let resp = match self.enviar(&mut peticion).await {
             Ok(r) => r,
-            Err(ErrorProveedor::Limite) => {
+            Err(ErrorProveedor::Limite { .. }) => {
                 return ResultadoEmision::NoEnviada(MotivoNoEnvio::Limite)
             }
             Err(_) => return desconocida_emision(),
@@ -304,6 +316,13 @@ impl ProveedorFacturacion for ClienteMatias {
         consulta: &super::super::ConsultaEstadoInterno,
     ) -> Result<Option<super::super::EstadoInternoDocumento>, ErrorProveedor> {
         consultar_estado_interno(self, consulta).await
+    }
+
+    async fn consultar_estado_dian(
+        &self,
+        track_id: &str,
+    ) -> Result<Option<super::super::EstadoDianDocumento>, ErrorProveedor> {
+        consultar_estado_dian(self, track_id).await
     }
 
     async fn descargar_documento(

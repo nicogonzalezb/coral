@@ -25,9 +25,10 @@ pub fn tipo_documento_desde_kind(kind: &str) -> Result<TipoDocumento, ErrorApi> 
 
 pub fn error_proveedor_emision(err: ErrorProveedor) -> ErrorApi {
     match err {
-        ErrorProveedor::NoDisponible
-        | ErrorProveedor::RespuestaInvalida
-        | ErrorProveedor::Limite => ErrorApi::Proveedor,
+        ErrorProveedor::NoDisponible | ErrorProveedor::RespuestaInvalida => ErrorApi::Proveedor,
+        ErrorProveedor::Limite { retry_after_secs } => {
+            ErrorApi::LimiteProveedor { retry_after_secs }
+        }
         ErrorProveedor::TokenFaltante => token_faltante(),
         ErrorProveedor::TokenInvalido => token_invalido(),
         ErrorProveedor::ConfiguracionIncompleta(detalle) => ErrorApi::ConCodigo(
@@ -35,6 +36,7 @@ pub fn error_proveedor_emision(err: ErrorProveedor) -> ErrorApi {
             "provider_config_incomplete",
             detalle_configuracion(detalle),
         ),
+        ErrorProveedor::SoloProduccion => solo_produccion(),
     }
 }
 
@@ -62,11 +64,22 @@ pub fn error_proveedor_consulta(err: ErrorProveedor) -> ErrorApi {
     match err {
         ErrorProveedor::TokenFaltante => token_faltante(),
         ErrorProveedor::TokenInvalido => token_invalido(),
+        ErrorProveedor::Limite { retry_after_secs } => {
+            ErrorApi::LimiteProveedor { retry_after_secs }
+        }
+        ErrorProveedor::SoloProduccion => solo_produccion(),
         ErrorProveedor::NoDisponible
         | ErrorProveedor::RespuestaInvalida
-        | ErrorProveedor::Limite
         | ErrorProveedor::ConfiguracionIncompleta(_) => ErrorApi::Proveedor,
     }
+}
+
+fn solo_produccion() -> ErrorApi {
+    ErrorApi::ConCodigo(
+        StatusCode::CONFLICT,
+        "production_required",
+        "La consulta de estado DIAN por track_id solo está disponible en producción.",
+    )
 }
 
 fn token_faltante() -> ErrorApi {

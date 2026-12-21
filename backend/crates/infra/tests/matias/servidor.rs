@@ -155,6 +155,14 @@ impl MockMatias {
             .expect("cliente con timeout")
     }
 
+    pub fn cliente_con_ambiente(
+        &self,
+        empresa_id: uuid::Uuid,
+        ambiente: coral_domain::Ambiente,
+    ) -> ClienteMatias {
+        self.cliente(empresa_id).con_ambiente_para_pruebas(ambiente)
+    }
+
     pub fn responder(&self, metodo: &str, ruta: &str, respuesta: Respuesta) {
         let mut interior = self.compartido.lock().expect("bloqueo del mock");
         interior

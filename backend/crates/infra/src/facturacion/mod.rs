@@ -351,6 +351,53 @@ impl fmt::Debug for EstadoInternoDocumento {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct EstadoDianDocumento {
+    pub track_id: String,
+    pub xml_document_key: Option<String>,
+    pub is_valid: bool,
+    pub status_code: Option<String>,
+    pub regla_90: bool,
+    pub en_transmision: bool,
+    pub codigo_proveedor: Option<String>,
+    pub estado_remoto: EstadoRemoto,
+}
+
+impl fmt::Debug for EstadoDianDocumento {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let estado_remoto = match &self.estado_remoto {
+            EstadoRemoto::NoEncontrada => "no_encontrada",
+            EstadoRemoto::EnProceso => "en_proceso",
+            EstadoRemoto::Autorizada(_) => "autorizada",
+            EstadoRemoto::Rechazada { .. } => "rechazada",
+        };
+        f.debug_struct("EstadoDianDocumento")
+            .field("tiene_track_id", &!self.track_id.is_empty())
+            .field("tiene_xml_document_key", &self.xml_document_key.is_some())
+            .field("is_valid", &self.is_valid)
+            .field("status_code", &self.status_code)
+            .field("regla_90", &self.regla_90)
+            .field("en_transmision", &self.en_transmision)
+            .field("codigo_proveedor", &self.codigo_proveedor)
+            .field("estado_remoto", &estado_remoto)
+            .finish()
+    }
+}
+
+pub fn normalizar_track_id(valor: &str) -> Option<String> {
+    let limpio = valor.trim();
+    if limpio.is_empty() || limpio.len() > 128 {
+        return None;
+    }
+    if !limpio
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(limpio.to_owned())
+}
+
 pub struct TokenCandidato<'a> {
     pub empresa_id: Uuid,
     pub ambiente: Ambiente,
@@ -376,6 +423,11 @@ pub trait ProveedorFacturacion: Send + Sync {
         &self,
         consulta: &ConsultaEstadoInterno,
     ) -> Result<Option<EstadoInternoDocumento>, ErrorProveedor>;
+
+    async fn consultar_estado_dian(
+        &self,
+        track_id: &str,
+    ) -> Result<Option<EstadoDianDocumento>, ErrorProveedor>;
 
     async fn descargar_documento(
         &self,

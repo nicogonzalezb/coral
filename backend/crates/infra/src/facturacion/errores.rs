@@ -13,5 +13,7 @@ pub enum ErrorProveedor {
     #[error("respuesta del proveedor inválida")]
     RespuestaInvalida,
     #[error("límite de solicitudes al proveedor; espere e intente de nuevo")]
-    Limite,
+    Limite { retry_after_secs: Option<u64> },
+    #[error("la operación solo está disponible en producción")]
+    SoloProduccion,
 }

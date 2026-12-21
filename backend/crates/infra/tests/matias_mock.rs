@@ -907,7 +907,12 @@ async fn consulta_429_devuelve_limite() {
         numero: None,
     };
     let err = cliente.consultar_estado(&referencia).await.unwrap_err();
-    assert!(matches!(err, ErrorProveedor::Limite));
+    assert!(matches!(
+        err,
+        ErrorProveedor::Limite {
+            retry_after_secs: None
+        }
+    ));
 }
 
 #[tokio::test]
@@ -1082,7 +1087,7 @@ async fn titular_distingue_token_rechazado_de_proveedor_sin_respuesta_util() {
         (401, "TokenInvalido"),
         (403, "TokenInvalido"),
         (404, "NoDisponible"),
-        (429, "Limite"),
+        (429, "Limite { retry_after_secs: None }"),
         (500, "NoDisponible"),
         (200, "RespuestaInvalida"),
     ] {
@@ -1536,4 +1541,422 @@ async fn estado_interno_prefijo_numerico_y_status_pending_no_rechaza() {
     let q1 = peticiones[1].consulta.as_deref().expect("query 1");
     assert!(q1.contains("number=121234"), "query: {q1}");
     assert!(q1.contains("prefix=12"), "query: {q1}");
+}
+
+#[tokio::test]
+async fn estado_dian_200_valido_con_y_sin_is_valid_en_raiz() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let track = "CUFE-PROD-001";
+    let ruta = format!("/status/document/{track}");
+
+    let con_raiz = json!({
+        "success": true,
+        "is_valid": 1,
+        "response": {
+            "IsValid": "true",
+            "StatusCode": "00",
+            "StatusDescription": "Procesado Correctamente.",
+            "XmlDocumentKey": track
+        }
+    });
+    mock.responder("POST", &ruta, Respuesta::ok(&con_raiz.to_string()));
+    let estado = cliente
+        .consultar_estado_dian(track)
+        .await
+        .expect("consulta con raiz")
+        .expect("encontrado");
+    assert!(estado.is_valid);
+    assert!(!estado.regla_90);
+    assert!(!estado.en_transmision);
+    assert_eq!(estado.status_code.as_deref(), Some("00"));
+    assert_eq!(estado.xml_document_key.as_deref(), Some(track));
+    match &estado.estado_remoto {
+        EstadoRemoto::Autorizada(datos) => {
+            assert_eq!(datos.cufe.as_deref(), Some(track));
+            assert!(!datos.tiene_pdf);
+            assert!(!datos.tiene_xml);
+        }
+        otro => panic!("esperaba autorizada: {otro:?}"),
+    }
+
+    let sin_raiz_pmv3 = json!({
+        "success": true,
+        "response": {
+            "IsValid": true,
+            "StatusCode": "00",
+            "XmlDocumentKey": track
+        }
+    });
+    mock.responder("POST", &ruta, Respuesta::ok(&sin_raiz_pmv3.to_string()));
+    let estado_pmv3 = cliente
+        .consultar_estado_dian(track)
+        .await
+        .expect("consulta pmv3")
+        .expect("encontrado");
+    assert!(estado_pmv3.is_valid);
+    assert_eq!(estado_pmv3.status_code.as_deref(), Some("00"));
+    match &estado_pmv3.estado_remoto {
+        EstadoRemoto::Autorizada(datos) => {
+            assert_eq!(datos.cufe.as_deref(), Some(track));
+            assert!(!datos.tiene_pdf);
+            assert!(!datos.tiene_xml);
+        }
+        otro => panic!("esperaba autorizada: {otro:?}"),
+    }
+
+    assert_eq!(mock.peticiones_de("POST", &ruta).len(), 2);
+}
+
+#[tokio::test]
+async fn estado_dian_200_clave_incoherente_ausente_o_contradictoria_no_autoriza_ni_rechaza() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let track = "CUFE-PROD-002";
+    let ruta = format!("/status/document/{track}");
+
+    let clave_distinta = json!({
+        "success": true,
+        "is_valid": 1,
+        "response": {
+            "IsValid": "true",
+            "StatusCode": "00",
+            "XmlDocumentKey": "CUFE-OTRO-DOCUMENTO"
+        }
+    });
+    mock.responder("POST", &ruta, Respuesta::ok(&clave_distinta.to_string()));
+    let estado_incoherente = cliente
+        .consultar_estado_dian(track)
+        .await
+        .expect("consulta incoherente")
+        .expect("encontrado");
+    assert!(!estado_incoherente.is_valid);
+    assert_eq!(estado_incoherente.xml_document_key, None);
+    assert!(matches!(
+        estado_incoherente.estado_remoto,
+        EstadoRemoto::EnProceso
+    ));
+
+    let rechazo_clave_distinta = json!({
+        "success": true,
+        "is_valid": 0,
+        "response": {
+            "IsValid": "false",
+            "StatusCode": "99",
+            "XmlDocumentKey": "CUFE-OTRO-DOCUMENTO"
+        }
+    });
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok(&rechazo_clave_distinta.to_string()),
+    );
+    let estado_rechazo_distinto = cliente
+        .consultar_estado_dian(track)
+        .await
+        .expect("consulta rechazo incoherente")
+        .expect("encontrado");
+    assert!(!estado_rechazo_distinto.is_valid);
+    assert_eq!(estado_rechazo_distinto.xml_document_key, None);
+    assert!(matches!(
+        estado_rechazo_distinto.estado_remoto,
+        EstadoRemoto::EnProceso
+    ));
+
+    for clave_invalida in [
+        json!({"success": true, "is_valid": 1, "response": {"IsValid": "true", "StatusCode": "00"}}),
+        json!({"success": true, "is_valid": 1, "response": {"IsValid": "true", "StatusCode": "00", "XmlDocumentKey": null}}),
+        json!({"success": true, "is_valid": 1, "response": {"IsValid": "true", "StatusCode": "00", "XmlDocumentKey": ""}}),
+        json!({"success": true, "is_valid": 1, "response": {"IsValid": "true", "StatusCode": "00", "XmlDocumentKey": "   "}}),
+    ] {
+        mock.responder("POST", &ruta, Respuesta::ok(&clave_invalida.to_string()));
+        let estado_sin_clave = cliente
+            .consultar_estado_dian(track)
+            .await
+            .expect("consulta sin clave")
+            .expect("encontrado");
+        assert!(!estado_sin_clave.is_valid);
+        assert_eq!(estado_sin_clave.xml_document_key, None);
+        assert!(matches!(
+            estado_sin_clave.estado_remoto,
+            EstadoRemoto::EnProceso
+        ));
+    }
+
+    let raiz_cero = json!({
+        "success": true,
+        "is_valid": 0,
+        "response": {
+            "IsValid": "true",
+            "StatusCode": "00",
+            "XmlDocumentKey": track
+        }
+    });
+    mock.responder("POST", &ruta, Respuesta::ok(&raiz_cero.to_string()));
+    let estado_raiz_cero = cliente
+        .consultar_estado_dian(track)
+        .await
+        .expect("consulta raiz cero")
+        .expect("encontrado");
+    assert!(!estado_raiz_cero.is_valid);
+    assert!(matches!(
+        estado_raiz_cero.estado_remoto,
+        EstadoRemoto::EnProceso
+    ));
+
+    let alias_contradictorios = json!({
+        "success": true,
+        "response": {
+            "IsValid": true,
+            "is_valid": false,
+            "StatusCode": "00",
+            "XmlDocumentKey": track
+        }
+    });
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok(&alias_contradictorios.to_string()),
+    );
+    let estado_contradictorio = cliente
+        .consultar_estado_dian(track)
+        .await
+        .expect("consulta contradictoria")
+        .expect("encontrado");
+    assert!(!estado_contradictorio.is_valid);
+    assert!(matches!(
+        estado_contradictorio.estado_remoto,
+        EstadoRemoto::EnProceso
+    ));
+}
+
+#[tokio::test]
+async fn estado_dian_200_regla_90_conservador() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let track = "CUFE-PROD-090";
+    let ruta = format!("/status/document/{track}");
+
+    let cuerpo = json!({
+        "success": true,
+        "is_valid": 0,
+        "response": {
+            "IsValid": "false",
+            "StatusCode": "90",
+            "StatusDescription": "Regla: 90, Rechazo: Documento procesado anteriormente.",
+            "XmlDocumentKey": track
+        }
+    });
+    mock.responder("POST", &ruta, Respuesta::ok(&cuerpo.to_string()));
+    let estado = cliente
+        .consultar_estado_dian(track)
+        .await
+        .expect("consulta regla 90")
+        .expect("encontrado");
+    assert!(!estado.is_valid);
+    assert!(estado.regla_90);
+    assert!(!estado.en_transmision);
+    assert_eq!(estado.status_code.as_deref(), Some("90"));
+    assert!(matches!(estado.estado_remoto, EstadoRemoto::EnProceso));
+}
+
+#[tokio::test]
+async fn estado_dian_404_409_y_5xx_sin_filtrar_cuerpo() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let track = "CUFE-PROD-ERR";
+    let ruta = format!("/status/document/{track}");
+    let marca_secreta = "SECRETO_DIAN_RAW_BODY_998877";
+
+    mock.responder("POST", &ruta, Respuesta::estado(404, "{}"));
+    assert_eq!(
+        cliente.consultar_estado_dian(track).await.expect("404 ok"),
+        None
+    );
+
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::estado(
+            409,
+            &format!(
+                r#"{{"success":false,"code":"DOCUMENT_IN_TRANSMISSION","message":"{marca_secreta}"}}"#
+            ),
+        ),
+    );
+    let en_transmision = cliente
+        .consultar_estado_dian(track)
+        .await
+        .expect("409 ok")
+        .expect("encontrado");
+    assert!(!en_transmision.is_valid);
+    assert!(en_transmision.en_transmision);
+    assert_eq!(
+        en_transmision.codigo_proveedor.as_deref(),
+        Some("DOCUMENT_IN_TRANSMISSION")
+    );
+    assert!(matches!(
+        en_transmision.estado_remoto,
+        EstadoRemoto::EnProceso
+    ));
+
+    for cuerpo_409_invalido in [
+        format!(r#"{{"success":false,"code":"UNKNOWN_CODE","message":"{marca_secreta}"}}"#),
+        String::new(),
+        format!("<html>409 {marca_secreta}</html>"),
+    ] {
+        mock.responder("POST", &ruta, Respuesta::estado(409, &cuerpo_409_invalido));
+        let err_409 = cliente
+            .consultar_estado_dian(track)
+            .await
+            .expect_err("409 no reconocido");
+        assert!(matches!(err_409, ErrorProveedor::RespuestaInvalida));
+    }
+
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::estado(400, &format!(r#"{{"error":"{marca_secreta}"}}"#)),
+    );
+    assert!(matches!(
+        cliente.consultar_estado_dian(track).await.unwrap_err(),
+        ErrorProveedor::RespuestaInvalida
+    ));
+
+    for codigo in [401u16, 403] {
+        mock.responder(
+            "POST",
+            &ruta,
+            Respuesta::estado(codigo, &format!(r#"{{"error":"{marca_secreta}"}}"#)),
+        );
+        assert!(matches!(
+            cliente.consultar_estado_dian(track).await.unwrap_err(),
+            ErrorProveedor::TokenInvalido
+        ));
+    }
+
+    mock.responder("POST", &ruta, Respuesta::ok("no-es-json"));
+    assert!(matches!(
+        cliente.consultar_estado_dian(track).await.unwrap_err(),
+        ErrorProveedor::RespuestaInvalida
+    ));
+
+    for codigo in [500u16, 503] {
+        mock.responder(
+            "POST",
+            &ruta,
+            Respuesta::estado(codigo, &format!(r#"{{"error":"{marca_secreta}"}}"#)),
+        );
+        let err = cliente
+            .consultar_estado_dian(track)
+            .await
+            .expect_err("5xx transitorio");
+        assert!(matches!(err, ErrorProveedor::NoDisponible));
+    }
+
+    let err_track = cliente
+        .consultar_estado_dian("../traversal")
+        .await
+        .expect_err("track invalido");
+    assert!(matches!(
+        err_track,
+        ErrorProveedor::ConfiguracionIncompleta(_)
+    ));
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(marca_secreta));
+}
+
+#[tokio::test]
+async fn estado_dian_429_conserva_y_acota_retry_after_sin_reintentar() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let track = "CUFE-PROD-429";
+    let ruta = format!("/status/document/{track}");
+
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::estado(429, r#"{"message":"too many requests"}"#)
+            .con_cabecera("Retry-After", "45"),
+    );
+    let err = cliente.consultar_estado_dian(track).await.unwrap_err();
+    assert!(matches!(
+        err,
+        ErrorProveedor::Limite {
+            retry_after_secs: Some(45)
+        }
+    ));
+    assert_eq!(mock.llamadas("POST", &ruta), 1);
+
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::estado(429, r#"{"message":"too many requests"}"#)
+            .con_cabecera("Retry-After", "999999"),
+    );
+    let err_acotado = cliente.consultar_estado_dian(track).await.unwrap_err();
+    assert!(matches!(
+        err_acotado,
+        ErrorProveedor::Limite {
+            retry_after_secs: Some(3600)
+        }
+    ));
+
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::estado(429, r#"{"message":"too many requests"}"#)
+            .con_cabecera("Retry-After", "no-numerico"),
+    );
+    let err_invalido = cliente.consultar_estado_dian(track).await.unwrap_err();
+    assert!(matches!(
+        err_invalido,
+        ErrorProveedor::Limite {
+            retry_after_secs: None
+        }
+    ));
+}
+
+#[tokio::test]
+async fn estado_dian_en_habilitacion_rechaza_sin_enviar_peticion_http() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente_con_ambiente(empresa_id, coral_domain::Ambiente::Habilitacion);
+    let track = "CUFE-SANDBOX-001";
+    let ruta = format!("/status/document/{track}");
+    mock.responder(
+        "POST",
+        &ruta,
+        Respuesta::ok(
+            r#"{"success":true,"is_valid":1,"response":{"IsValid":"true","StatusCode":"00","XmlDocumentKey":"CUFE-SANDBOX-001"}}"#,
+        ),
+    );
+
+    let err = cliente
+        .consultar_estado_dian(track)
+        .await
+        .expect_err("habilitacion debe rechazarse");
+    assert!(matches!(err, ErrorProveedor::SoloProduccion));
+    assert!(mock.peticiones().is_empty());
+
+    let cliente_real_sandbox = coral_infra::facturacion::matias::ClienteMatias::nuevo(
+        coral_domain::Ambiente::Habilitacion,
+        empresa_id,
+        coral_infra::facturacion::matias::TokenMatias::nuevo(TOKEN_FALSO).expect("token"),
+        None,
+        coral_infra::facturacion::matias::LimitadorMatias::nuevo(),
+        std::sync::Arc::new(tokio::sync::Mutex::new(
+            coral_infra::facturacion::matias::CacheCatalogosMatias::default(),
+        )),
+        None,
+    )
+    .expect("cliente sandbox");
+    let err_real = cliente_real_sandbox
+        .consultar_estado_dian(track)
+        .await
+        .expect_err("cliente sandbox real debe rechazarse");
+    assert!(matches!(err_real, ErrorProveedor::SoloProduccion));
 }

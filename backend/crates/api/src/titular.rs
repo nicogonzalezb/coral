@@ -23,7 +23,8 @@ impl FalloTitular {
             ErrorProveedor::ConfiguracionIncompleta(_)
             | ErrorProveedor::NoDisponible
             | ErrorProveedor::RespuestaInvalida
-            | ErrorProveedor::Limite => Self::SinVerificar,
+            | ErrorProveedor::Limite { .. }
+            | ErrorProveedor::SoloProduccion => Self::SinVerificar,
         }
     }
 }

@@ -5,9 +5,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use coral_infra::facturacion::{
     ConsultaEstadoInterno, DatosAutorizacion, Documento, EmisionPreparada, ErrorProveedor,
-    EstadoInternoDocumento, EstadoRemoto, FabricaProveedor, FiltroHistorial, PaginaHistorial,
-    ProveedorFacturacion, ReferenciaDocumento, RegistroHistorial, ResultadoEmision,
-    SolicitudEmision, TipoDocumento, TokenCandidato,
+    EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FabricaProveedor, FiltroHistorial,
+    PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento, RegistroHistorial,
+    ResultadoEmision, SolicitudEmision, TipoDocumento, TokenCandidato,
 };
 use uuid::Uuid;
 
@@ -18,6 +18,7 @@ pub struct ContadoresProveedor {
     pub emitir: AtomicUsize,
     pub consultar_estado: AtomicUsize,
     pub consultar_estado_interno: AtomicUsize,
+    pub consultar_estado_dian: AtomicUsize,
     pub descargar_documento: AtomicUsize,
     pub historial: AtomicUsize,
     pub nit_titular: AtomicUsize,
@@ -37,6 +38,8 @@ pub struct EstadoProveedorFalso {
     pub consultar_colas: Mutex<Vec<Result<EstadoRemoto, ErrorProveedor>>>,
     pub estado_interno_colas: Mutex<Vec<Result<Option<EstadoInternoDocumento>, ErrorProveedor>>>,
     pub consultas_estado_interno: Mutex<Vec<ConsultaEstadoInterno>>,
+    pub estado_dian_colas: Mutex<Vec<Result<Option<EstadoDianDocumento>, ErrorProveedor>>>,
+    pub consultas_estado_dian: Mutex<Vec<String>>,
     pub descargar_respuesta: Mutex<Option<Documento>>,
     pub historial_respuesta: Mutex<Result<PaginaHistorial, ErrorProveedor>>,
 }
@@ -57,6 +60,8 @@ impl EstadoProveedorFalso {
             consultar_colas: Mutex::new(Vec::new()),
             estado_interno_colas: Mutex::new(Vec::new()),
             consultas_estado_interno: Mutex::new(Vec::new()),
+            estado_dian_colas: Mutex::new(Vec::new()),
+            consultas_estado_dian: Mutex::new(Vec::new()),
             descargar_respuesta: Mutex::new(Some(documento_pdf())),
             historial_respuesta: Mutex::new(Ok(pagina_historial_vacia())),
         })
@@ -212,6 +217,26 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
         cola.remove(0)
     }
 
+    async fn consultar_estado_dian(
+        &self,
+        track_id: &str,
+    ) -> Result<Option<EstadoDianDocumento>, ErrorProveedor> {
+        self.estado
+            .contadores
+            .consultar_estado_dian
+            .fetch_add(1, Ordering::SeqCst);
+        self.estado
+            .consultas_estado_dian
+            .lock()
+            .unwrap()
+            .push(track_id.to_owned());
+        let mut cola = self.estado.estado_dian_colas.lock().unwrap();
+        if cola.is_empty() {
+            return Ok(None);
+        }
+        cola.remove(0)
+    }
+
     async fn descargar_documento(
         &self,
         _: &ReferenciaDocumento,
@@ -295,12 +320,15 @@ fn clone_resultado_historial(
         Ok(p) => Ok(p.clone()),
         Err(ErrorProveedor::NoDisponible) => Err(ErrorProveedor::NoDisponible),
         Err(ErrorProveedor::RespuestaInvalida) => Err(ErrorProveedor::RespuestaInvalida),
-        Err(ErrorProveedor::Limite) => Err(ErrorProveedor::Limite),
+        Err(ErrorProveedor::Limite { retry_after_secs }) => Err(ErrorProveedor::Limite {
+            retry_after_secs: *retry_after_secs,
+        }),
         Err(ErrorProveedor::TokenFaltante) => Err(ErrorProveedor::TokenFaltante),
         Err(ErrorProveedor::TokenInvalido) => Err(ErrorProveedor::TokenInvalido),
         Err(ErrorProveedor::ConfiguracionIncompleta(m)) => {
             Err(ErrorProveedor::ConfiguracionIncompleta(m))
         }
+        Err(ErrorProveedor::SoloProduccion) => Err(ErrorProveedor::SoloProduccion),
     }
 }
 

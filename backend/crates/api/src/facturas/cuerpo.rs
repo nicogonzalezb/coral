@@ -60,6 +60,7 @@ impl From<&ErrorApi> for StatusCode {
             ErrorApi::ConflictoEditable => StatusCode::CONFLICT,
             ErrorApi::Validacion(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ErrorApi::ConCodigo(status, _, _) => *status,
+            ErrorApi::LimiteProveedor { .. } => StatusCode::TOO_MANY_REQUESTS,
             ErrorApi::Interno => StatusCode::INTERNAL_SERVER_ERROR,
             ErrorApi::Proveedor => StatusCode::BAD_GATEWAY,
         }

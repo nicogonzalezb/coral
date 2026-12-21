@@ -1,11 +1,15 @@
 use std::time::Instant;
 
+use chrono::{DateTime, Utc};
+use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use zeroize::Zeroize;
 
 use super::super::ErrorProveedor;
 use super::cliente::ClienteMatias;
+
+const MAX_RETRY_AFTER_SECS: u64 = 3600;
 
 pub(super) struct Peticion {
     metodo: Method,
@@ -153,20 +157,47 @@ impl ClienteMatias {
             .await
             .map_err(|err| clasificar_error_envio(peticion, err))?;
         if respuesta.status().as_u16() == 429 {
-            return Err(limite_proveedor(peticion, self.empresa_id));
+            let retry_after_secs = extraer_retry_after_secs(respuesta.headers());
+            return Err(limite_proveedor(
+                peticion,
+                self.empresa_id,
+                retry_after_secs,
+            ));
         }
         leer_respuesta(self, peticion, inicio, respuesta).await
     }
 }
 
-fn limite_proveedor(peticion: &Peticion, empresa_id: uuid::Uuid) -> ErrorProveedor {
+fn extraer_retry_after_secs(cabeceras: &HeaderMap) -> Option<u64> {
+    let texto = cabeceras.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    parsear_retry_after_secs(texto, Utc::now())
+}
+
+fn parsear_retry_after_secs(texto: &str, ahora: DateTime<Utc>) -> Option<u64> {
+    if let Ok(segundos) = texto.parse::<u64>() {
+        return Some(segundos.min(MAX_RETRY_AFTER_SECS));
+    }
+    let fecha = DateTime::parse_from_rfc2822(texto)
+        .ok()?
+        .with_timezone(&Utc);
+    let diferencia = fecha.signed_duration_since(ahora).num_seconds();
+    let segundos = u64::try_from(diferencia.max(0)).unwrap_or(0);
+    Some(segundos.min(MAX_RETRY_AFTER_SECS))
+}
+
+fn limite_proveedor(
+    peticion: &Peticion,
+    empresa_id: uuid::Uuid,
+    retry_after_secs: Option<u64>,
+) -> ErrorProveedor {
     tracing::warn!(
         operacion = peticion.operacion,
         ruta = peticion.plantilla,
         empresa_id = %empresa_id,
+        retry_after_secs,
         "límite de solicitudes al proveedor de facturación"
     );
-    ErrorProveedor::Limite
+    ErrorProveedor::Limite { retry_after_secs }
 }
 
 fn construir_solicitud(
@@ -237,4 +268,38 @@ fn registrar_llamada(cliente: &ClienteMatias, peticion: &Peticion, estado: u16, 
         empresa_id = %cliente.empresa_id,
         "llamada al proveedor de facturación completada"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Duration;
+
+    use super::*;
+
+    #[test]
+    fn parsear_retry_after_soporta_segundos_y_fecha_http() {
+        let ahora = DateTime::parse_from_rfc2822("Wed, 21 Oct 2026 07:28:00 GMT")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        assert_eq!(parsear_retry_after_secs("45", ahora), Some(45));
+        assert_eq!(parsear_retry_after_secs("9999", ahora), Some(3600));
+
+        let futura = (ahora + Duration::seconds(120))
+            .format("%a, %d %b %Y %H:%M:%S GMT")
+            .to_string();
+        assert_eq!(parsear_retry_after_secs(&futura, ahora), Some(120));
+
+        let muy_futura = (ahora + Duration::seconds(7200))
+            .format("%a, %d %b %Y %H:%M:%S GMT")
+            .to_string();
+        assert_eq!(parsear_retry_after_secs(&muy_futura, ahora), Some(3600));
+
+        let pasada = (ahora - Duration::seconds(60))
+            .format("%a, %d %b %Y %H:%M:%S GMT")
+            .to_string();
+        assert_eq!(parsear_retry_after_secs(&pasada, ahora), Some(0));
+
+        assert_eq!(parsear_retry_after_secs("no-es-fecha", ahora), None);
+    }
 }
