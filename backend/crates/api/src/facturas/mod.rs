@@ -8,6 +8,7 @@ pub(crate) mod cuerpo;
 mod documentos;
 mod emision;
 mod errores;
+mod estado_proveedor;
 mod evento_pendiente;
 mod historial;
 mod idempotencia;
@@ -27,6 +28,7 @@ use calculo::calcular_totales;
 use conciliacion::conciliar_factura;
 use documentos::descargar_documento;
 use emision::emitir_factura;
+use estado_proveedor::estado_proveedor;
 use historial::historial_proveedor;
 use liberacion::liberar_factura;
 
@@ -39,6 +41,10 @@ pub fn rutas_facturas() -> Router<AppState> {
         .route(
             "/companies/{company_id}/invoices/provider-history",
             get(historial_proveedor),
+        )
+        .route(
+            "/companies/{company_id}/invoices/provider-status",
+            get(estado_proveedor),
         )
         .route(
             "/companies/{company_id}/invoices/calculate",

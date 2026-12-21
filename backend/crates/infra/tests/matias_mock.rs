@@ -5,8 +5,9 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use coral_infra::facturacion::{
-    ErrorProveedor, EstadoRemoto, FiltroHistorial, MotivoNoEnvio, ProveedorFacturacion,
-    ReferenciaDocumento, ResultadoEmision, TipoDocumento,
+    ConsultaEstadoInterno, ErrorProveedor, EstadoRemoto, EstadoValidacionMatias, FiltroHistorial,
+    MotivoNoEnvio, NumeroConsultaEstado, ProveedorFacturacion, ReferenciaDocumento,
+    ResultadoEmision, TipoDocumento,
 };
 use matias::cuerpos::{
     emision_autorizada, identidades, monedas, solicitud_dos_por_ciento_cinco, RUTA_EMISION,
@@ -1116,4 +1117,423 @@ async fn titular_no_sigue_redirecciones_ni_espera_sin_limite() {
     }
     let error = cliente.nit_titular().await.expect_err("sin respuesta");
     assert!(matches!(error, ErrorProveedor::NoDisponible));
+}
+
+#[tokio::test]
+async fn estado_interno_validado_envia_number_con_prefijo_y_mapea_qr_sin_filtrar_crudo() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let client_uuid = "11111111-2222-3333-4444-555555555555";
+    let cliente = mock.cliente_config(empresa_id, Some(client_uuid.to_owned()));
+    let qr_base64 = "QR_CRUDO_SECRETO_NO_LOGUEAR_BASE64";
+    let respuesta = json!({
+        "success": true,
+        "document": {
+            "uuid": "ship-uuid-900",
+            "document_number": "SETT900",
+            "document_key": "CUFE-900-VALIDO",
+            "is_valid": true,
+            "validation_state": "VALID",
+            "type_document_id": 7,
+            "qr": {
+                "qrDian": "https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=CUFE-900-VALIDO",
+                "data": qr_base64,
+                "path": null,
+                "url": null
+            }
+        }
+    });
+    mock.responder("GET", "/status", Respuesta::ok(&respuesta.to_string()));
+    let consulta = ConsultaEstadoInterno {
+        numero: NumeroConsultaEstado::consecutivo("SETT", "900"),
+        prefix: Some("SETT".to_owned()),
+        resolution: Some("18760000001".to_owned()),
+        order_number: Some("ORD-900".to_owned()),
+        type_document_id: Some(7),
+    };
+
+    let estado = cliente
+        .consultar_estado_interno(&consulta)
+        .await
+        .expect("consulta estado")
+        .expect("documento encontrado");
+
+    assert_eq!(estado.uuid.as_deref(), Some("ship-uuid-900"));
+    assert_eq!(estado.document_number.as_deref(), Some("SETT900"));
+    assert_eq!(estado.document_key.as_deref(), Some("CUFE-900-VALIDO"));
+    assert!(estado.is_valid);
+    assert_eq!(estado.validation_state, EstadoValidacionMatias::Valid);
+    assert_eq!(estado.type_document_id, Some(7));
+    let qr = estado.qr.as_ref().expect("qr");
+    assert_eq!(
+        qr.qr_dian.as_deref(),
+        Some("https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=CUFE-900-VALIDO")
+    );
+    assert_eq!(qr.data.as_deref(), Some(qr_base64));
+    assert!(qr.path.is_none());
+    assert!(qr.url.is_none());
+    match &estado.estado_remoto {
+        EstadoRemoto::Autorizada(datos) => {
+            assert_eq!(datos.numero.as_deref(), Some("SETT900"));
+            assert_eq!(datos.cufe.as_deref(), Some("CUFE-900-VALIDO"));
+            assert_eq!(datos.referencia_proveedor.as_deref(), Some("ship-uuid-900"));
+            assert!(datos.tiene_pdf);
+            assert!(datos.tiene_xml);
+        }
+        otro => panic!("esperaba autorizada: {otro:?}"),
+    }
+
+    let peticion = &mock.peticiones_de("GET", "/status")[0];
+    assert_eq!(
+        peticion.autorizacion.as_deref(),
+        Some(format!("Bearer {TOKEN_FALSO}").as_str())
+    );
+    assert_eq!(peticion.accept.as_deref(), Some("application/json"));
+    let q = peticion.consulta.as_deref().expect("query");
+    assert!(q.contains("number=SETT900"), "query: {q}");
+    assert!(q.contains("prefix=SETT"), "query: {q}");
+    assert!(q.contains("resolution=18760000001"), "query: {q}");
+    assert!(q.contains("order_number=ORD-900"), "query: {q}");
+    assert!(q.contains("type_document_id=7"), "query: {q}");
+    assert!(
+        q.contains(&format!("client_uuid={client_uuid}")),
+        "query: {q}"
+    );
+
+    let debug = format!("{estado:?}");
+    assert!(!debug.contains(qr_base64));
+    assert!(!debug.contains("CUFE-900-VALIDO"));
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(qr_base64));
+    assert!(!texto_logs.contains("CUFE-900-VALIDO"));
+    assert!(texto_logs.contains("consultar_estado_interno"));
+}
+
+#[tokio::test]
+async fn estado_interno_en_proceso_98_sin_depender_de_pending_revalidation() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let consulta = ConsultaEstadoInterno {
+        numero: NumeroConsultaEstado::prefijado("SETT901"),
+        prefix: Some("SETT".to_owned()),
+        resolution: Some("18760000001".to_owned()),
+        order_number: None,
+        type_document_id: Some(7),
+    };
+
+    for (status_json, estado_validacion) in [
+        (json!("98"), "NOT_FOUND_OR_REJECTED"),
+        (json!(98), "NOT_VALIDATED"),
+        (json!("98 "), "NOT_FOUND_OR_REJECTED"),
+    ] {
+        let respuesta = json!({
+            "success": true,
+            "document": {
+                "uuid": "ship-uuid-98",
+                "document_number": "SETT901",
+                "document_key": "CUFE-901",
+                "is_valid": false,
+                "validation_state": estado_validacion,
+                "type_document_id": 7,
+                "response": {
+                    "StatusCode": status_json,
+                    "IsValid": "false",
+                    "ErrorMessage": "Documento en proceso"
+                }
+            }
+        });
+        mock.responder("GET", "/status", Respuesta::ok(&respuesta.to_string()));
+        let estado = cliente
+            .consultar_estado_interno(&consulta)
+            .await
+            .expect("consulta")
+            .expect("encontrado");
+
+        assert!(!estado.is_valid);
+        assert!(matches!(estado.estado_remoto, EstadoRemoto::EnProceso));
+    }
+
+    let q = mock.peticiones_de("GET", "/status")[0]
+        .consulta
+        .as_deref()
+        .expect("query")
+        .to_owned();
+    assert!(q.contains("number=SETT901"), "sin duplicar prefijo: {q}");
+    assert!(!q.contains("SETTSETT901"));
+}
+
+#[tokio::test]
+async fn estado_interno_rechazado_con_mensaje_fijo_sin_filtrar_credenciales() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let credencial = "Authorization: Bearer super-secret-token-value-1234567890";
+    let eco_json = r#"{"echo":"Bearer secret-xyz","provider_raw":true}"#;
+    let respuesta = json!({
+        "success": true,
+        "document": {
+            "uuid": "ship-uuid-rej",
+            "document_number": "SETT902",
+            "document_key": "CUFE-902-SECRETO",
+            "is_valid": false,
+            "validation_state": "NOT_FOUND_OR_REJECTED",
+            "type_document_id": 7,
+            "message": credencial,
+            "response": {
+                "StatusCode": "99",
+                "ErrorMessage": credencial,
+                "message": eco_json
+            }
+        }
+    });
+    mock.responder("GET", "/status", Respuesta::ok(&respuesta.to_string()));
+    let consulta = ConsultaEstadoInterno {
+        numero: NumeroConsultaEstado::consecutivo("SETT", "902"),
+        prefix: Some("SETT".to_owned()),
+        resolution: Some("18760000001".to_owned()),
+        order_number: None,
+        type_document_id: Some(7),
+    };
+
+    let estado = cliente
+        .consultar_estado_interno(&consulta)
+        .await
+        .expect("consulta")
+        .expect("encontrado");
+
+    assert!(!estado.is_valid);
+    assert_eq!(
+        estado.validation_state,
+        EstadoValidacionMatias::NotFoundOrRejected
+    );
+    let debug = format!("{estado:?}");
+    assert!(!debug.contains("super-secret-token-value-1234567890"));
+    assert!(!debug.contains("Authorization"));
+    assert!(!debug.contains("provider_raw"));
+    assert!(!debug.contains("CUFE-902-SECRETO"));
+    match &estado.estado_remoto {
+        EstadoRemoto::Rechazada {
+            mensaje,
+            referencia_proveedor,
+        } => {
+            assert_eq!(mensaje, "Rechazado por DIAN (código 99)");
+            assert!(!mensaje.contains("super-secret-token-value-1234567890"));
+            assert!(!mensaje.contains("provider_raw"));
+            assert_eq!(referencia_proveedor.as_deref(), Some("ship-uuid-rej"));
+        }
+        otro => panic!("esperaba rechazada: {otro:?}"),
+    }
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains("super-secret-token-value-1234567890"));
+    assert!(!texto_logs.contains("provider_raw"));
+    assert!(!texto_logs.contains("CUFE-902-SECRETO"));
+}
+
+#[tokio::test]
+async fn estado_interno_ambiguo_no_marca_rechazada() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let consulta = ConsultaEstadoInterno {
+        numero: NumeroConsultaEstado::consecutivo("SETT", "903"),
+        prefix: Some("SETT".to_owned()),
+        resolution: Some("18760000001".to_owned()),
+        order_number: None,
+        type_document_id: Some(7),
+    };
+
+    for cuerpo in [
+        json!({
+            "success": true,
+            "document": {
+                "uuid": "ship-amb-1",
+                "document_number": "SETT903",
+                "is_valid": false,
+                "validation_state": "NOT_FOUND_OR_REJECTED"
+            }
+        }),
+        json!({
+            "success": true,
+            "document": {
+                "uuid": "ship-amb-2",
+                "document_number": "SETT903",
+                "is_valid": false,
+                "validation_state": "NOT_VALIDATED",
+                "message": "pendiente sin codigo DIAN"
+            }
+        }),
+    ] {
+        mock.responder("GET", "/status", Respuesta::ok(&cuerpo.to_string()));
+        let estado = cliente
+            .consultar_estado_interno(&consulta)
+            .await
+            .expect("consulta")
+            .expect("encontrado");
+        assert!(matches!(estado.estado_remoto, EstadoRemoto::EnProceso));
+    }
+}
+
+#[tokio::test]
+async fn estado_interno_no_encontrado_404_y_document_null() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let consulta = ConsultaEstadoInterno {
+        numero: NumeroConsultaEstado::consecutivo("SETT", "999"),
+        prefix: Some("SETT".to_owned()),
+        resolution: Some("18760000001".to_owned()),
+        order_number: None,
+        type_document_id: Some(7),
+    };
+
+    mock.responder("GET", "/status", Respuesta::estado(404, "{}"));
+    assert_eq!(
+        cliente
+            .consultar_estado_interno(&consulta)
+            .await
+            .expect("404 ok"),
+        None
+    );
+
+    mock.responder(
+        "GET",
+        "/status",
+        Respuesta::ok(r#"{"success":true,"document":null}"#),
+    );
+    assert_eq!(
+        cliente
+            .consultar_estado_interno(&consulta)
+            .await
+            .expect("null ok"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn estado_interno_errores_http_y_formas_invalidas_sin_filtrar_cuerpo() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let consulta = ConsultaEstadoInterno {
+        numero: NumeroConsultaEstado::consecutivo("SETT", "904"),
+        prefix: Some("SETT".to_owned()),
+        resolution: Some("18760000001".to_owned()),
+        order_number: None,
+        type_document_id: Some(7),
+    };
+    let marca_secreta = "SECRETO_CUERPO_INVALIDO_NO_LOGUEAR_98765";
+
+    for codigo in [401u16, 403] {
+        mock.responder(
+            "GET",
+            "/status",
+            Respuesta::estado(codigo, &format!(r#"{{"error":"{marca_secreta}"}}"#)),
+        );
+        let err = cliente
+            .consultar_estado_interno(&consulta)
+            .await
+            .expect_err("token invalido");
+        assert!(matches!(err, ErrorProveedor::TokenInvalido));
+    }
+
+    for codigo in [500u16, 502, 503] {
+        mock.responder(
+            "GET",
+            "/status",
+            Respuesta::estado(codigo, &format!(r#"{{"error":"{marca_secreta}"}}"#)),
+        );
+        let err = cliente
+            .consultar_estado_interno(&consulta)
+            .await
+            .expect_err("5xx invalido");
+        assert!(matches!(err, ErrorProveedor::RespuestaInvalida));
+    }
+
+    let cuerpos_invalidos = [
+        format!("no-es-json-{marca_secreta}"),
+        format!(
+            r#"{{"success":false,"message":"{marca_secreta}","document":{{"is_valid":true,"validation_state":"VALID"}}}}"#
+        ),
+        format!(r#"{{"success":true,"extra":"{marca_secreta}","document":{{}}}}"#),
+        format!(
+            r#"{{"success":true,"document":{{"validation_state":"VALID","message":"{marca_secreta}"}}}}"#
+        ),
+        format!(
+            r#"{{"success":true,"document":{{"is_valid":"invalido","validation_state":"VALID","message":"{marca_secreta}"}}}}"#
+        ),
+    ];
+    for cuerpo in cuerpos_invalidos {
+        mock.responder("GET", "/status", Respuesta::ok(&cuerpo));
+        let err = cliente
+            .consultar_estado_interno(&consulta)
+            .await
+            .expect_err("forma invalida");
+        assert!(matches!(err, ErrorProveedor::RespuestaInvalida));
+    }
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(marca_secreta));
+    assert!(texto_logs.contains("respuesta invalida en estado interno del proveedor"));
+}
+
+#[tokio::test]
+async fn estado_interno_prefijo_numerico_y_status_pending_no_rechaza() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    let respuesta = json!({
+        "success": true,
+        "document": {
+            "uuid": "ship-pending",
+            "document_number": "121234",
+            "is_valid": false,
+            "validation_state": "NOT_FOUND_OR_REJECTED",
+            "type_document_id": 7,
+            "response": {
+                "StatusCode": "PENDING"
+            }
+        }
+    });
+    mock.responder("GET", "/status", Respuesta::ok(&respuesta.to_string()));
+    let consulta_consecutivo = ConsultaEstadoInterno {
+        numero: NumeroConsultaEstado::consecutivo("12", "1234"),
+        prefix: Some("12".to_owned()),
+        resolution: None,
+        order_number: None,
+        type_document_id: Some(7),
+    };
+    let estado = cliente
+        .consultar_estado_interno(&consulta_consecutivo)
+        .await
+        .expect("consulta")
+        .expect("encontrado");
+    assert!(matches!(estado.estado_remoto, EstadoRemoto::EnProceso));
+
+    let consulta_prefijada = ConsultaEstadoInterno {
+        numero: NumeroConsultaEstado::prefijado("121234"),
+        prefix: Some("12".to_owned()),
+        resolution: None,
+        order_number: None,
+        type_document_id: Some(7),
+    };
+    mock.responder("GET", "/status", Respuesta::ok(&respuesta.to_string()));
+    let estado_prefijado = cliente
+        .consultar_estado_interno(&consulta_prefijada)
+        .await
+        .expect("consulta prefijada")
+        .expect("encontrado");
+    assert!(matches!(
+        estado_prefijado.estado_remoto,
+        EstadoRemoto::EnProceso
+    ));
+
+    let peticiones = mock.peticiones_de("GET", "/status");
+    assert_eq!(peticiones.len(), 2);
+    let q0 = peticiones[0].consulta.as_deref().expect("query 0");
+    assert!(q0.contains("number=121234"), "query: {q0}");
+    assert!(q0.contains("prefix=12"), "query: {q0}");
+    let q1 = peticiones[1].consulta.as_deref().expect("query 1");
+    assert!(q1.contains("number=121234"), "query: {q1}");
+    assert!(q1.contains("prefix=12"), "query: {q1}");
 }

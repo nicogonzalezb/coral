@@ -23,6 +23,7 @@ use super::super::{
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::catalogos::codigo_dian_documento_ui;
 use super::documentos::descargar;
+use super::estado_interno::consultar_estado_interno;
 use super::historial::consultar_historial;
 use super::limite::LimitadorMatias;
 use super::payload::construir_cuerpo_emision;
@@ -296,6 +297,13 @@ impl ProveedorFacturacion for ClienteMatias {
             &parsed.registro,
             parsed.referencia_proveedor,
         ))
+    }
+
+    async fn consultar_estado_interno(
+        &self,
+        consulta: &super::super::ConsultaEstadoInterno,
+    ) -> Result<Option<super::super::EstadoInternoDocumento>, ErrorProveedor> {
+        consultar_estado_interno(self, consulta).await
     }
 
     async fn descargar_documento(

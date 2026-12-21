@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use coral_infra::facturacion::{
-    DatosAutorizacion, Documento, EmisionPreparada, ErrorProveedor, EstadoRemoto, FabricaProveedor,
-    FiltroHistorial, PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento, RegistroHistorial,
-    ResultadoEmision, SolicitudEmision, TipoDocumento, TokenCandidato,
+    ConsultaEstadoInterno, DatosAutorizacion, Documento, EmisionPreparada, ErrorProveedor,
+    EstadoInternoDocumento, EstadoRemoto, FabricaProveedor, FiltroHistorial, PaginaHistorial,
+    ProveedorFacturacion, ReferenciaDocumento, RegistroHistorial, ResultadoEmision,
+    SolicitudEmision, TipoDocumento, TokenCandidato,
 };
 use uuid::Uuid;
 
@@ -16,6 +17,7 @@ pub struct ContadoresProveedor {
     pub preparar_emision: AtomicUsize,
     pub emitir: AtomicUsize,
     pub consultar_estado: AtomicUsize,
+    pub consultar_estado_interno: AtomicUsize,
     pub descargar_documento: AtomicUsize,
     pub historial: AtomicUsize,
     pub nit_titular: AtomicUsize,
@@ -33,6 +35,8 @@ pub struct EstadoProveedorFalso {
     pub envios_anteriores: Mutex<Vec<Option<String>>>,
     pub emitir_colas: Mutex<Vec<ResultadoEmision>>,
     pub consultar_colas: Mutex<Vec<Result<EstadoRemoto, ErrorProveedor>>>,
+    pub estado_interno_colas: Mutex<Vec<Result<Option<EstadoInternoDocumento>, ErrorProveedor>>>,
+    pub consultas_estado_interno: Mutex<Vec<ConsultaEstadoInterno>>,
     pub descargar_respuesta: Mutex<Option<Documento>>,
     pub historial_respuesta: Mutex<Result<PaginaHistorial, ErrorProveedor>>,
 }
@@ -51,6 +55,8 @@ impl EstadoProveedorFalso {
             envios_anteriores: Mutex::new(Vec::new()),
             emitir_colas: Mutex::new(vec![resultado_autorizado_default()]),
             consultar_colas: Mutex::new(Vec::new()),
+            estado_interno_colas: Mutex::new(Vec::new()),
+            consultas_estado_interno: Mutex::new(Vec::new()),
             descargar_respuesta: Mutex::new(Some(documento_pdf())),
             historial_respuesta: Mutex::new(Ok(pagina_historial_vacia())),
         })
@@ -182,6 +188,26 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
         let mut cola = self.estado.consultar_colas.lock().unwrap();
         if cola.is_empty() {
             return Ok(EstadoRemoto::NoEncontrada);
+        }
+        cola.remove(0)
+    }
+
+    async fn consultar_estado_interno(
+        &self,
+        consulta: &ConsultaEstadoInterno,
+    ) -> Result<Option<EstadoInternoDocumento>, ErrorProveedor> {
+        self.estado
+            .contadores
+            .consultar_estado_interno
+            .fetch_add(1, Ordering::SeqCst);
+        self.estado
+            .consultas_estado_interno
+            .lock()
+            .unwrap()
+            .push(consulta.clone());
+        let mut cola = self.estado.estado_interno_colas.lock().unwrap();
+        if cola.is_empty() {
+            return Ok(None);
         }
         cola.remove(0)
     }

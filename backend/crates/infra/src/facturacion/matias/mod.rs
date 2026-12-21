@@ -2,6 +2,7 @@ mod cache_catalogo;
 mod catalogos;
 mod cliente;
 mod documentos;
+mod estado_interno;
 mod fabrica;
 mod historial;
 mod limite;

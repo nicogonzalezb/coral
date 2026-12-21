@@ -204,6 +204,153 @@ pub struct PaginaHistorial {
     pub total: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NumeroConsultaEstado {
+    Prefijado(String),
+    Consecutivo {
+        prefijo: String,
+        consecutivo: String,
+    },
+}
+
+impl NumeroConsultaEstado {
+    pub fn prefijado(numero: impl Into<String>) -> Self {
+        Self::Prefijado(numero.into())
+    }
+
+    pub fn consecutivo(prefijo: impl Into<String>, consecutivo: impl Into<String>) -> Self {
+        Self::Consecutivo {
+            prefijo: prefijo.into(),
+            consecutivo: consecutivo.into(),
+        }
+    }
+
+    pub fn numero_completo(&self) -> String {
+        match self {
+            Self::Prefijado(numero) => numero.trim().to_owned(),
+            Self::Consecutivo {
+                prefijo,
+                consecutivo,
+            } => format!("{}{}", prefijo.trim(), consecutivo.trim()),
+        }
+    }
+
+    pub fn prefijo_explicito(&self) -> Option<&str> {
+        match self {
+            Self::Prefijado(_) => None,
+            Self::Consecutivo { prefijo, .. } => {
+                let limpio = prefijo.trim();
+                if limpio.is_empty() {
+                    None
+                } else {
+                    Some(limpio)
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsultaEstadoInterno {
+    pub numero: NumeroConsultaEstado,
+    pub prefix: Option<String>,
+    pub resolution: Option<String>,
+    pub order_number: Option<String>,
+    pub type_document_id: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EstadoValidacionMatias {
+    Valid,
+    NotValidated,
+    PendingRevalidation,
+    NotFoundOrRejected,
+    PendingResend,
+    Pending,
+    CertificateExpired,
+    Unknown,
+}
+
+impl EstadoValidacionMatias {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Valid => "VALID",
+            Self::NotValidated => "NOT_VALIDATED",
+            Self::PendingRevalidation => "PENDING_REVALIDATION",
+            Self::NotFoundOrRejected => "NOT_FOUND_OR_REJECTED",
+            Self::PendingResend => "PENDING_RESEND",
+            Self::Pending => "PENDING",
+            Self::CertificateExpired => "CERTIFICATE_EXPIRED",
+            Self::Unknown => "UNKNOWN",
+        }
+    }
+
+    pub fn desde_texto(valor: &str) -> Self {
+        match valor.trim().to_ascii_uppercase().as_str() {
+            "VALID" => Self::Valid,
+            "NOT_VALIDATED" => Self::NotValidated,
+            "PENDING_REVALIDATION" => Self::PendingRevalidation,
+            "NOT_FOUND_OR_REJECTED" => Self::NotFoundOrRejected,
+            "PENDING_RESEND" => Self::PendingResend,
+            "PENDING" => Self::Pending,
+            "CERTIFICATE_EXPIRED" => Self::CertificateExpired,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct QrDocumento {
+    pub qr_dian: Option<String>,
+    pub data: Option<String>,
+    pub path: Option<String>,
+    pub url: Option<String>,
+}
+
+impl fmt::Debug for QrDocumento {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QrDocumento")
+            .field("tiene_qr_dian", &self.qr_dian.is_some())
+            .field("tiene_data", &self.data.is_some())
+            .field("tiene_path", &self.path.is_some())
+            .field("tiene_url", &self.url.is_some())
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct EstadoInternoDocumento {
+    pub uuid: Option<String>,
+    pub document_number: Option<String>,
+    pub document_key: Option<String>,
+    pub is_valid: bool,
+    pub validation_state: EstadoValidacionMatias,
+    pub type_document_id: Option<u32>,
+    pub qr: Option<QrDocumento>,
+    pub estado_remoto: EstadoRemoto,
+}
+
+impl fmt::Debug for EstadoInternoDocumento {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let estado_remoto = match &self.estado_remoto {
+            EstadoRemoto::NoEncontrada => "no_encontrada",
+            EstadoRemoto::EnProceso => "en_proceso",
+            EstadoRemoto::Autorizada(_) => "autorizada",
+            EstadoRemoto::Rechazada { .. } => "rechazada",
+        };
+        f.debug_struct("EstadoInternoDocumento")
+            .field("uuid", &self.uuid)
+            .field("document_number", &self.document_number)
+            .field("tiene_document_key", &self.document_key.is_some())
+            .field("is_valid", &self.is_valid)
+            .field("validation_state", &self.validation_state)
+            .field("type_document_id", &self.type_document_id)
+            .field("tiene_qr", &self.qr.is_some())
+            .field("estado_remoto", &estado_remoto)
+            .finish()
+    }
+}
+
 pub struct TokenCandidato<'a> {
     pub empresa_id: Uuid,
     pub ambiente: Ambiente,
@@ -224,6 +371,11 @@ pub trait ProveedorFacturacion: Send + Sync {
         &self,
         referencia: &ReferenciaDocumento,
     ) -> Result<EstadoRemoto, ErrorProveedor>;
+
+    async fn consultar_estado_interno(
+        &self,
+        consulta: &ConsultaEstadoInterno,
+    ) -> Result<Option<EstadoInternoDocumento>, ErrorProveedor>;
 
     async fn descargar_documento(
         &self,
