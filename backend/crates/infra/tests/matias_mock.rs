@@ -14,7 +14,8 @@ use coral_infra::facturacion::{
 };
 use matias::cuerpos::{
     emision_autorizada, identidades, monedas, solicitud_dos_por_ciento_cinco,
-    solicitud_nota_credito_ejemplo, RUTA_EMISION, RUTA_EMISION_NC, RUTA_IDENTIDAD, RUTA_MONEDAS,
+    solicitud_nota_credito_ejemplo, solicitud_nota_debito_ejemplo, RUTA_EMISION, RUTA_EMISION_NC,
+    RUTA_EMISION_ND, RUTA_IDENTIDAD, RUTA_MONEDAS,
 };
 use matias::logs::captura_global;
 use matias::servidor::{contador_secundario, MockMatias, Respuesta};
@@ -4214,4 +4215,243 @@ async fn nota_credito_rechaza_referencia_o_motivo_invalido_en_preparar() {
         Err(ErrorProveedor::ConfiguracionIncompleta(_))
     ));
     assert_eq!(mock.llamadas("POST", RUTA_EMISION_NC), 0);
+}
+
+#[tokio::test]
+async fn nota_debito_emision_autorizada_y_cuerpo_tipo_4() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let nota_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    preparar_catalogos(&mock);
+    mock.responder(
+        "POST",
+        RUTA_EMISION_ND,
+        Respuesta::ok(&emision_autorizada("ND101", "CUDE-ND-999", "ref-nd-1")),
+    );
+    let solicitud = solicitud_nota_debito_ejemplo(nota_id, empresa_id, "19", "ND");
+    assert_sin_token(&format!("{solicitud:?}"));
+    let preparada = cliente
+        .preparar_emision_nota_debito(&solicitud)
+        .await
+        .expect("preparar nota débito");
+    assert_sin_token(&format!("{preparada:?}"));
+    let resultado = cliente.emitir(&preparada).await;
+    match resultado {
+        ResultadoEmision::Autorizada(d) => {
+            assert_eq!(d.numero.as_deref(), Some("ND101"));
+            assert_eq!(d.cufe.as_deref(), Some("CUDE-ND-999"));
+            assert_eq!(d.referencia_proveedor.as_deref(), Some("ref-nd-1"));
+        }
+        otro => panic!("esperaba autorizada, recibió: {otro:?}"),
+    }
+    assert_eq!(mock.llamadas("POST", RUTA_EMISION_ND), 1);
+    assert_eq!(mock.llamadas("POST", RUTA_EMISION), 0);
+    assert_eq!(mock.llamadas("POST", RUTA_EMISION_NC), 0);
+    let posts = mock.peticiones_de("POST", RUTA_EMISION_ND);
+    assert_eq!(posts.len(), 1);
+    let cuerpo = json_del_cuerpo(&posts[0].cuerpo);
+    assert_eq!(cuerpo["type_document_id"], 4);
+    assert_eq!(cuerpo["operation_type_id"], 14);
+    assert_eq!(cuerpo["uuid"], nota_id.to_string());
+    assert_eq!(cuerpo["resolution_number"], "18760000002");
+    assert_eq!(cuerpo["prefix"], "ND");
+    assert!(cuerpo.get("document_number").is_none());
+    assert!(cuerpo.get("client_uuid").is_none());
+    assert_eq!(cuerpo["billing_reference"]["number"], "SETT900");
+    assert_eq!(cuerpo["billing_reference"]["date"], "2026-03-01");
+    assert_eq!(cuerpo["billing_reference"]["uuid"], "CUFE-ORIG-123");
+    assert_eq!(cuerpo["discrepancy_response"]["reference_id"], "SETT900");
+    assert_eq!(cuerpo["discrepancy_response"]["response_id"], "1");
+    assert_eq!(cuerpo["notes"], "Cobro de intereses por mora");
+    assert_eq!(cuerpo["customer"]["company_name"], "Nombre Cliente Secreto");
+    assert_eq!(cuerpo["customer"]["dni"], "900111222");
+    assert_eq!(cuerpo["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(cuerpo["lines"][0]["line_extension_amount"], "100.00");
+    assert!(cuerpo["tax_totals"].is_array());
+    assert_eq!(cuerpo["tax_totals"].as_array().unwrap().len(), 1);
+    assert_eq!(cuerpo["tax_totals"][0]["tax_id"], "1");
+    assert_eq!(
+        cuerpo["tax_totals"][0]["tax_amount"]
+            .as_number()
+            .expect("tax_amount numero")
+            .to_string()
+            .parse::<Decimal>()
+            .expect("tax_amount decimal"),
+        Decimal::new(19, 0)
+    );
+    assert_eq!(
+        cuerpo["tax_totals"][0]["taxable_amount"]
+            .as_number()
+            .expect("taxable_amount numero")
+            .to_string()
+            .parse::<Decimal>()
+            .expect("taxable_amount decimal"),
+        Decimal::new(100, 0)
+    );
+    assert_eq!(
+        cuerpo["legal_monetary_totals"]["line_extension_amount"],
+        "100.00"
+    );
+    assert_eq!(
+        cuerpo["legal_monetary_totals"]["tax_inclusive_amount"],
+        "119.00"
+    );
+    assert_eq!(cuerpo["legal_monetary_totals"]["payable_amount"], "119.00");
+}
+
+#[tokio::test]
+async fn nota_debito_sin_iva_omite_tax_totals() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let nota_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    preparar_catalogos(&mock);
+    mock.responder(
+        "POST",
+        RUTA_EMISION_ND,
+        Respuesta::ok(&emision_autorizada("ND102", "CUDE-ND-102", "ref-nd-2")),
+    );
+    let solicitud = solicitud_nota_debito_ejemplo(nota_id, empresa_id, "0", "ND");
+    let preparada = cliente
+        .preparar_emision_nota_debito(&solicitud)
+        .await
+        .expect("preparar nota débito sin iva");
+    let resultado = cliente.emitir(&preparada).await;
+    assert!(matches!(resultado, ResultadoEmision::Autorizada(_)));
+    let posts = mock.peticiones_de("POST", RUTA_EMISION_ND);
+    assert_eq!(posts.len(), 1);
+    let cuerpo = json_del_cuerpo(&posts[0].cuerpo);
+    assert!(cuerpo.get("tax_totals").is_none());
+    assert_eq!(cuerpo["legal_monetary_totals"]["payable_amount"], "100.00");
+}
+
+#[tokio::test]
+async fn nota_debito_reenvio_usa_patch_debit_notes_con_envio_anterior() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let nota_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    preparar_catalogos(&mock);
+    let envio = "envio-nd-previo-99";
+    let ruta_patch = format!("/auto-increment/debit-notes/{envio}");
+    mock.responder(
+        "PATCH",
+        &ruta_patch,
+        Respuesta::ok(&emision_autorizada("ND104", "CUDE-ND-104", envio)),
+    );
+    let mut solicitud = solicitud_nota_debito_ejemplo(nota_id, empresa_id, "19", "ND");
+    solicitud.envio_anterior = Some(envio.to_owned());
+    let preparada = cliente
+        .preparar_emision_nota_debito(&solicitud)
+        .await
+        .expect("preparar reenvío nota débito");
+    let resultado = cliente.emitir(&preparada).await;
+    match resultado {
+        ResultadoEmision::Autorizada(d) => {
+            assert_eq!(d.numero.as_deref(), Some("ND104"));
+            assert_eq!(d.cufe.as_deref(), Some("CUDE-ND-104"));
+        }
+        otro => panic!("esperaba autorizada en PATCH, recibió: {otro:?}"),
+    }
+    assert_eq!(mock.llamadas("PATCH", &ruta_patch), 1);
+    assert_eq!(mock.llamadas("POST", RUTA_EMISION_ND), 0);
+}
+
+#[tokio::test]
+async fn nota_debito_errores_validacion_422_y_desconocida_500_409() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    preparar_catalogos(&mock);
+
+    mock.responder(
+        "POST",
+        RUTA_EMISION_ND,
+        Respuesta::estado(
+            422,
+            r#"{"message":"inválido","errors":{"billing_reference":["requerido"]}}"#,
+        ),
+    );
+    let sol_422 = solicitud_nota_debito_ejemplo(Uuid::new_v4(), empresa_id, "19", "ND");
+    let prep_422 = cliente
+        .preparar_emision_nota_debito(&sol_422)
+        .await
+        .expect("preparar 422");
+    assert_eq!(
+        cliente.emitir(&prep_422).await,
+        ResultadoEmision::ErrorValidacion {
+            errores: vec!["billing_reference: requerido".to_owned()]
+        }
+    );
+
+    mock.responder(
+        "POST",
+        RUTA_EMISION_ND,
+        Respuesta::estado(500, r#"{"message":"error interno"}"#),
+    );
+    let sol_500 = solicitud_nota_debito_ejemplo(Uuid::new_v4(), empresa_id, "19", "ND");
+    let prep_500 = cliente
+        .preparar_emision_nota_debito(&sol_500)
+        .await
+        .expect("preparar 500");
+    assert!(matches!(
+        cliente.emitir(&prep_500).await,
+        ResultadoEmision::Desconocida { .. }
+    ));
+
+    mock.responder(
+        "POST",
+        RUTA_EMISION_ND,
+        Respuesta::estado(409, r#"{"message":"conflicto"}"#),
+    );
+    let sol_409 = solicitud_nota_debito_ejemplo(Uuid::new_v4(), empresa_id, "19", "ND");
+    let prep_409 = cliente
+        .preparar_emision_nota_debito(&sol_409)
+        .await
+        .expect("preparar 409");
+    assert!(matches!(
+        cliente.emitir(&prep_409).await,
+        ResultadoEmision::Desconocida { .. }
+    ));
+
+    let envio_inexistente = "envio-nd-404";
+    mock.responder(
+        "PATCH",
+        &format!("/auto-increment/debit-notes/{envio_inexistente}"),
+        Respuesta::estado(404, r#"{"message":"no encontrado"}"#),
+    );
+    let mut sol_patch_404 = solicitud_nota_debito_ejemplo(Uuid::new_v4(), empresa_id, "19", "ND");
+    sol_patch_404.envio_anterior = Some(envio_inexistente.to_owned());
+    let prep_patch_404 = cliente
+        .preparar_emision_nota_debito(&sol_patch_404)
+        .await
+        .expect("preparar patch 404");
+    assert!(matches!(
+        cliente.emitir(&prep_patch_404).await,
+        ResultadoEmision::Desconocida { .. }
+    ));
+}
+
+#[tokio::test]
+async fn nota_debito_rechaza_referencia_o_motivo_invalido_en_preparar() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    preparar_catalogos(&mock);
+
+    let mut sin_cufe = solicitud_nota_debito_ejemplo(Uuid::new_v4(), empresa_id, "19", "ND");
+    sin_cufe.referencia_factura.cufe = "   ".to_owned();
+    assert!(matches!(
+        cliente.preparar_emision_nota_debito(&sin_cufe).await,
+        Err(ErrorProveedor::ConfiguracionIncompleta(_))
+    ));
+
+    let mut sin_motivo = solicitud_nota_debito_ejemplo(Uuid::new_v4(), empresa_id, "19", "ND");
+    sin_motivo.motivo_correccion_id = "  ".to_owned();
+    assert!(matches!(
+        cliente.preparar_emision_nota_debito(&sin_motivo).await,
+        Err(ErrorProveedor::ConfiguracionIncompleta(_))
+    ));
+    assert_eq!(mock.llamadas("POST", RUTA_EMISION_ND), 0);
 }

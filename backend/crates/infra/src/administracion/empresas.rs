@@ -177,6 +177,7 @@ async fn reemplazar_empresa(
 ) -> Result<(), ErrorAdministracion> {
     let resolucion = datos.resolution.as_ref();
     let resolucion_nc = datos.credit_note_resolution.as_ref();
+    let resolucion_nd = datos.debit_note_resolution.as_ref();
     sqlx::query(
         "UPDATE empresas SET
              nit = $2, dv = $3, razon_social = $4, ambiente = $5, regimen = $6,
@@ -187,7 +188,10 @@ async fn reemplazar_empresa(
              resolucion_fecha_desde = $16, resolucion_fecha_hasta = $17,
              resolucion_nc_numero = $18, resolucion_nc_prefijo = $19,
              resolucion_nc_rango_desde = $20, resolucion_nc_rango_hasta = $21,
-             resolucion_nc_fecha_desde = $22, resolucion_nc_fecha_hasta = $23
+             resolucion_nc_fecha_desde = $22, resolucion_nc_fecha_hasta = $23,
+             resolucion_nd_numero = $24, resolucion_nd_prefijo = $25,
+             resolucion_nd_rango_desde = $26, resolucion_nd_rango_hasta = $27,
+             resolucion_nd_fecha_desde = $28, resolucion_nd_fecha_hasta = $29
          WHERE id = $1",
     )
     .bind(empresa_id)
@@ -213,6 +217,12 @@ async fn reemplazar_empresa(
     .bind(resolucion_nc.map(|r| r.range_to))
     .bind(resolucion_nc.map(|r| r.valid_from))
     .bind(resolucion_nc.map(|r| r.valid_to))
+    .bind(resolucion_nd.map(|r| r.number.as_str()))
+    .bind(resolucion_nd.map(|r| r.prefix.as_str()))
+    .bind(resolucion_nd.map(|r| r.range_from))
+    .bind(resolucion_nd.map(|r| r.range_to))
+    .bind(resolucion_nd.map(|r| r.valid_from))
+    .bind(resolucion_nd.map(|r| r.valid_to))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -228,7 +238,9 @@ pub(super) async fn leer_empresa(
                 resolucion_numero, resolucion_prefijo, resolucion_rango_desde,
                 resolucion_rango_hasta, resolucion_fecha_desde, resolucion_fecha_hasta,
                 resolucion_nc_numero, resolucion_nc_prefijo, resolucion_nc_rango_desde,
-                resolucion_nc_rango_hasta, resolucion_nc_fecha_desde, resolucion_nc_fecha_hasta
+                resolucion_nc_rango_hasta, resolucion_nc_fecha_desde, resolucion_nc_fecha_hasta,
+                resolucion_nd_numero, resolucion_nd_prefijo, resolucion_nd_rango_desde,
+                resolucion_nd_rango_hasta, resolucion_nd_fecha_desde, resolucion_nd_fecha_hasta
          FROM empresas WHERE id = $1",
     )
     .bind(empresa_id)
@@ -252,6 +264,7 @@ pub(super) async fn leer_empresa(
             maticerts_account_id: fila.try_get("maticerts_cuenta_id")?,
             resolution: leer_resolucion(&fila, "resolucion")?,
             credit_note_resolution: leer_resolucion(&fila, "resolucion_nc")?,
+            debit_note_resolution: leer_resolucion(&fila, "resolucion_nd")?,
         },
     })
 }

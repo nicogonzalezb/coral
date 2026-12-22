@@ -9,7 +9,9 @@ use coral_infra::administracion::RepositorioAdministracion;
 use coral_infra::configuracion_emision::PostgresRepositorioConfiguracionEmision;
 use coral_infra::db::crear_pool;
 use coral_infra::facturacion::FabricaProveedorMatias;
-use coral_infra::facturas::{RepositorioFacturasPostgres, RepositorioNotasCreditoPostgres};
+use coral_infra::facturas::{
+    RepositorioFacturasPostgres, RepositorioNotasCreditoPostgres, RepositorioNotasDebitoPostgres,
+};
 use coral_infra::jwks::ClienteJwks;
 use coral_infra::membresias::PostgresRepositorioMembresias;
 use coral_infra::secretos::{AlmacenSecretosPostgres, CifradorSecretos};
@@ -55,6 +57,7 @@ async fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
     let membresias = Arc::new(PostgresRepositorioMembresias::nuevo(pool.clone()));
     let facturas = Arc::new(RepositorioFacturasPostgres::nuevo(pool.clone()));
     let notas_credito = Arc::new(RepositorioNotasCreditoPostgres::nuevo(pool.clone()));
+    let notas_debito = Arc::new(RepositorioNotasDebitoPostgres::nuevo(pool.clone()));
     let fabrica_proveedor = Arc::new(FabricaProveedorMatias::nuevo(pool.clone(), almacen));
     let configuracion_emision =
         Arc::new(PostgresRepositorioConfiguracionEmision::nuevo(pool.clone()));
@@ -71,6 +74,7 @@ async fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
         membresias,
         facturas,
         notas_credito,
+        notas_debito,
         fabrica_proveedor,
         configuracion_emision,
         administracion: Some(administracion),

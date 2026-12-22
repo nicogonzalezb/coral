@@ -61,6 +61,48 @@ pub fn exigir_config_emision_nota_credito(
     Ok(resolucion)
 }
 
+pub fn exigir_config_emision_nota_debito(
+    config: &ConfiguracionEmision,
+) -> Result<ResolucionEmpresa, ErrorApi> {
+    if !config.tiene_token_matias {
+        return Err(ErrorApi::ConCodigo(
+            StatusCode::CONFLICT,
+            "provider_token_missing",
+            "Falta configurar el token del proveedor de facturación.",
+        ));
+    }
+    if let Some(resolucion_nd) = &config.resolucion_nota_debito {
+        return Ok(resolucion_nd.clone());
+    }
+    if config.ambiente == Ambiente::Produccion {
+        tracing::warn!(
+            operacion = "exigir_config_emision_nota_debito",
+            empresa_id = %config.empresa_id,
+            ambiente = config.ambiente.como_db(),
+            "emision de nota debito rechazada en produccion por ausencia de resolucion dedicada tipo 4"
+        );
+        return Err(ErrorApi::ConCodigo(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "debit_note_resolution_missing",
+            "Falta configurar una resolución habilitada para notas débito (tipo 4 / CN15) en producción.",
+        ));
+    }
+    let resolucion = config.resolucion.clone().ok_or(ErrorApi::ConCodigo(
+        StatusCode::CONFLICT,
+        "provider_config_incomplete",
+        "Falta configurar la resolución de numeración.",
+    ))?;
+    tracing::warn!(
+        operacion = "exigir_config_emision_nota_debito",
+        empresa_id = %config.empresa_id,
+        ambiente = config.ambiente.como_db(),
+        prefijo_fev = %resolucion.prefijo,
+        numero_fev = %resolucion.numero,
+        "reutilizando resolucion FEV en sandbox por ausencia de resolucion dedicada para notas debito"
+    );
+    Ok(resolucion)
+}
+
 pub fn exigir_token_historial(config: &ConfiguracionEmision) -> Result<(), ErrorApi> {
     if !config.tiene_token_matias {
         return Err(ErrorApi::ConCodigo(
@@ -100,6 +142,7 @@ mod tests {
             matias_client_uuid: None,
             resolucion: Some(resolucion("18760000001", "SETT")),
             resolucion_nota_credito: None,
+            resolucion_nota_debito: None,
             tiene_token_matias: true,
         }
     }
@@ -132,6 +175,38 @@ mod tests {
     fn en_sandbox_sin_resolucion_nc_reutiliza_resolucion_fev() {
         let config = config_base(Ambiente::Habilitacion);
         let elegida = exigir_config_emision_nota_credito(&config).expect("fallback fev");
+        assert_eq!(elegida.numero, "18760000001");
+        assert_eq!(elegida.prefijo, "SETT");
+    }
+
+    #[test]
+    fn usa_resolucion_nd_dedicada_en_sandbox_y_produccion() {
+        for ambiente in [Ambiente::Habilitacion, Ambiente::Produccion] {
+            let mut config = config_base(ambiente);
+            config.resolucion_nota_debito = Some(resolucion("18768888888", "ND"));
+            let elegida = exigir_config_emision_nota_debito(&config).expect("resolucion nd");
+            assert_eq!(elegida.numero, "18768888888");
+            assert_eq!(elegida.prefijo, "ND");
+        }
+    }
+
+    #[test]
+    fn en_produccion_sin_resolucion_nd_rechaza_con_422() {
+        let config = config_base(Ambiente::Produccion);
+        let err = exigir_config_emision_nota_debito(&config).expect_err("debe fallar");
+        match err {
+            ErrorApi::ConCodigo(status, codigo, _) => {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                assert_eq!(codigo, "debit_note_resolution_missing");
+            }
+            _ => panic!("error inesperado"),
+        }
+    }
+
+    #[test]
+    fn en_sandbox_sin_resolucion_nd_reutiliza_resolucion_fev() {
+        let config = config_base(Ambiente::Habilitacion);
+        let elegida = exigir_config_emision_nota_debito(&config).expect("fallback fev");
         assert_eq!(elegida.numero, "18760000001");
         assert_eq!(elegida.prefijo, "SETT");
     }

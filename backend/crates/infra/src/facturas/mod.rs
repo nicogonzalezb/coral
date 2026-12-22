@@ -3,6 +3,7 @@ mod liberacion;
 mod logs;
 mod mapeo;
 pub mod notas_credito;
+pub mod notas_debito;
 mod repositorio;
 mod reserva;
 mod resultado;
@@ -30,6 +31,11 @@ pub use notas_credito::{
     NotaCreditoRegistro, NuevaNotaCredito, RepositorioNotasCredito,
     RepositorioNotasCreditoPostgres, ResultadoActualizacionNotaCredito, ResultadoCrearNotaCredito,
     ResultadoEdicionNotaCredito, ResultadoReservaNotaCredito, ResumenNotasCreditoFactura,
+};
+pub use notas_debito::{
+    NotaDebitoRegistro, NuevaNotaDebito, RepositorioNotasDebito, RepositorioNotasDebitoPostgres,
+    ResultadoActualizacionNotaDebito, ResultadoCrearNotaDebito, ResultadoEdicionNotaDebito,
+    ResultadoReservaNotaDebito, ResumenNotasDebitoFactura,
 };
 pub use repositorio::RepositorioFacturasPostgres;
 use reserva::*;

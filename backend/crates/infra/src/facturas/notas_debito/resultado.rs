@@ -1,0 +1,212 @@
+use super::*;
+
+fn estado_resultado_admite(estado: EstadoFactura, modo: ModoResultado) -> bool {
+    match modo {
+        ModoResultado::Aplicar => matches!(
+            estado,
+            EstadoFactura::Authorized
+                | EstadoFactura::Rejected
+                | EstadoFactura::Unknown
+                | EstadoFactura::ValidationError
+        ),
+        ModoResultado::Liberar => estado == EstadoFactura::Draft,
+        ModoResultado::RestaurarEstadoPrevio => true,
+    }
+}
+
+pub(super) async fn registrar_resultado_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: Uuid,
+    nota_debito_id: Uuid,
+    actualizacion: &ActualizacionEmision,
+) -> Result<ResultadoActualizacionNotaDebito, InfraError> {
+    bloqueo_compartido(tx, empresa_id, nota_debito_id).await?;
+    let Some(actual) = bloquear_nota_debito(tx, empresa_id, nota_debito_id).await? else {
+        return Ok(ResultadoActualizacionNotaDebito::NoEncontrada);
+    };
+    if !resultado_admisible(&actual, actualizacion)
+        || !intento_vigente_o_mismo_contenido(tx, &actual, actualizacion).await?
+    {
+        tracing::warn!(
+            operacion = "registrar_resultado_nota_debito_tx",
+            empresa_id = %empresa_id,
+            nota_debito_id = %nota_debito_id,
+            estado_actual = actual.estado.as_str(),
+            estado_solicitado = actualizacion.estado.as_str(),
+            "resultado no admitido para el estado o el intento actual de nota debito"
+        );
+        return Ok(ResultadoActualizacionNotaDebito::EstadoNoAdmitido);
+    }
+    let actualizacion = resolver_estado_previo(tx, &actual, actualizacion).await?;
+    aplicar_resultado_emision(tx, empresa_id, nota_debito_id, &actualizacion).await
+}
+
+fn resultado_admisible(actual: &NotaDebitoRegistro, actualizacion: &ActualizacionEmision) -> bool {
+    let definitivo = matches!(
+        actualizacion.estado,
+        EstadoFactura::Authorized | EstadoFactura::Rejected
+    );
+    let estado_abierto =
+        actual.estado.admite_conciliacion() || (actual.esta_liberada() && definitivo);
+    estado_abierto && estado_resultado_admite(actualizacion.estado, actualizacion.modo)
+}
+
+async fn intento_vigente_o_mismo_contenido(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actual: &NotaDebitoRegistro,
+    actualizacion: &ActualizacionEmision,
+) -> Result<bool, InfraError> {
+    let Some(clave) = actualizacion.clave_intento.as_deref() else {
+        return Ok(true);
+    };
+    if actual.clave_idempotencia.as_deref() == Some(clave) {
+        return Ok(true);
+    }
+    if actualizacion.estado != EstadoFactura::Authorized {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM notas_debito n
+            JOIN notas_debito_intentos i ON i.empresa_id = n.empresa_id AND i.nota_debito_id = n.id
+            WHERE n.id = $1 AND n.empresa_id = $2 AND i.clave_idempotencia = $3
+              AND i.borrador = n.borrador AND i.total = n.total AND i.impuesto = n.impuesto)",
+    )
+    .bind(actual.id)
+    .bind(actual.empresa_id)
+    .bind(clave)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(log_db(
+        "comparar_contenido_de_intento_nota_debito",
+        actual.empresa_id,
+        Some(actual.id),
+    ))
+}
+
+async fn resolver_estado_previo(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actual: &NotaDebitoRegistro,
+    actualizacion: &ActualizacionEmision,
+) -> Result<ActualizacionEmision, InfraError> {
+    let mut resuelta = actualizacion.clone();
+    if resuelta.modo != ModoResultado::RestaurarEstadoPrevio {
+        return Ok(resuelta);
+    }
+    let previo: Option<String> = sqlx::query_scalar(
+        "SELECT estado_previo FROM notas_debito_intentos
+         WHERE empresa_id = $1 AND nota_debito_id = $2 AND clave_idempotencia = $3",
+    )
+    .bind(actual.empresa_id)
+    .bind(actual.id)
+    .bind(actual.clave_idempotencia.as_deref())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(log_db(
+        "leer_estado_previo_nota_debito",
+        actual.empresa_id,
+        Some(actual.id),
+    ))?;
+    resuelta.estado = match previo {
+        Some(estado) => estado.parse()?,
+        None => EstadoFactura::Draft,
+    };
+    Ok(resuelta)
+}
+
+async fn aplicar_resultado_emision(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: Uuid,
+    nota_debito_id: Uuid,
+    actualizacion: &ActualizacionEmision,
+) -> Result<ResultadoActualizacionNotaDebito, InfraError> {
+    let Some(fila) =
+        ejecutar_sql_actualizacion_resultado(tx, empresa_id, nota_debito_id, actualizacion).await?
+    else {
+        return Ok(ResultadoActualizacionNotaDebito::EstadoNoAdmitido);
+    };
+    let registro = mapear_nota_debito(&fila)?;
+    insertar_evento(
+        tx,
+        empresa_id,
+        nota_debito_id,
+        &actualizacion.evento,
+        &actualizacion.detalle,
+    )
+    .await?;
+    Ok(ResultadoActualizacionNotaDebito::Actualizada(Box::new(
+        registro,
+    )))
+}
+
+async fn ejecutar_sql_actualizacion_resultado(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: Uuid,
+    nota_debito_id: Uuid,
+    actualizacion: &ActualizacionEmision,
+) -> Result<Option<sqlx::postgres::PgRow>, InfraError> {
+    sqlx::query(&sql_actualizar_resultado_emision())
+        .bind(nota_debito_id)
+        .bind(empresa_id)
+        .bind(actualizacion.estado.as_str())
+        .bind(actualizacion.numero.as_deref())
+        .bind(actualizacion.cufe.as_deref())
+        .bind(actualizacion.referencia_proveedor.as_deref())
+        .bind(actualizacion.mensaje_proveedor.as_deref())
+        .bind(actualizacion.tiene_pdf)
+        .bind(actualizacion.tiene_xml)
+        .bind(actualizacion.modo == ModoResultado::Liberar)
+        .bind(actualizacion.codigo)
+        .bind(errores_a_json(&actualizacion.errores_validacion))
+        .bind(actualizacion.modo == ModoResultado::RestaurarEstadoPrevio)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|err| {
+            registrar_log_numero_duplicado(empresa_id, nota_debito_id, &err);
+            log_db(
+                "actualizar_nota_debito_resultado",
+                empresa_id,
+                Some(nota_debito_id),
+            )(err)
+        })
+}
+
+fn registrar_log_numero_duplicado(empresa_id: Uuid, nota_debito_id: Uuid, err: &sqlx::Error) {
+    if let sqlx::Error::Database(ref db) = err {
+        if db.code().as_deref() == Some("23505")
+            && db
+                .constraint()
+                .is_some_and(|c| c == "ux_notas_debito_empresa_numero")
+        {
+            tracing::error!(
+                operacion = "numero_nota_debito_duplicado",
+                empresa_id = %empresa_id,
+                nota_debito_id = %nota_debito_id,
+                "numero de nota debito ya registrado en la empresa"
+            );
+        }
+    }
+}
+
+fn errores_a_json(errores: &[String]) -> Option<Value> {
+    (!errores.is_empty()).then(|| Value::from(errores.to_vec()))
+}
+
+fn sql_actualizar_resultado_emision() -> String {
+    format!(
+        "UPDATE notas_debito n
+         SET estado = $3,
+             numero_proveedor = COALESCE($4, n.numero_proveedor),
+             referencia_proveedor = COALESCE($5, n.referencia_proveedor),
+             envio_proveedor_uuid = CASE WHEN $10 THEN NULL ELSE COALESCE($6, n.envio_proveedor_uuid) END,
+             mensaje_proveedor = $7,
+             tiene_pdf = COALESCE($8, n.tiene_pdf),
+             tiene_xml = COALESCE($9, n.tiene_xml),
+             codigo_resultado = $11,
+             detalle_validacion = CASE WHEN $13 THEN n.detalle_validacion ELSE $12 END,
+             contenido_bloqueado = n.contenido_bloqueado AND $3 NOT IN ('validation_error', 'rejected', 'authorized'),
+             emitida_en = CASE WHEN $3 = 'authorized' THEN COALESCE(n.emitida_en, now()) ELSE n.emitida_en END
+         WHERE n.id = $1 AND n.empresa_id = $2 AND n.estado <> 'authorized'
+         RETURNING {COLS_NOTA_DEBITO}"
+    )
+}

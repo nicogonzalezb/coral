@@ -77,3 +77,46 @@ pub async fn sembrar_resolucion_nota_credito(
     .await
     .expect("resolucion nota credito");
 }
+
+pub async fn sembrar_resolucion_nota_debito(
+    admin: &PgPool,
+    empresa_id: Uuid,
+    numero: &str,
+    prefijo: &str,
+) {
+    sembrar_resolucion_nota_debito_con_fechas(
+        admin,
+        empresa_id,
+        numero,
+        prefijo,
+        NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
+    )
+    .await;
+}
+
+pub async fn sembrar_resolucion_nota_debito_con_fechas(
+    admin: &PgPool,
+    empresa_id: Uuid,
+    numero: &str,
+    prefijo: &str,
+    fecha_desde: NaiveDate,
+    fecha_hasta: NaiveDate,
+) {
+    sqlx::query(
+        "UPDATE empresas SET resolucion_nd_numero = $2, resolucion_nd_prefijo = $3,
+         resolucion_nd_rango_desde = $4, resolucion_nd_rango_hasta = $5,
+         resolucion_nd_fecha_desde = $6, resolucion_nd_fecha_hasta = $7
+         WHERE id = $1",
+    )
+    .bind(empresa_id)
+    .bind(numero)
+    .bind(prefijo)
+    .bind(1_i64)
+    .bind(5000_i64)
+    .bind(fecha_desde)
+    .bind(fecha_hasta)
+    .execute(admin)
+    .await
+    .expect("resolucion nota debito");
+}

@@ -590,52 +590,66 @@ small {
 .form-summary .btn-secondary {
   margin: 8px 12px 0 0;
 }
-.credit-notes-section {
+.credit-notes-section,
+.debit-notes-section {
   border-top: var(--rule);
   border-bottom: 0;
 }
-.credit-notes-stats strong {
+.credit-notes-stats strong,
+.debit-notes-stats strong {
   font-size: 26px;
 }
-.credit-note-form {
+.debit-notes-stats {
+  grid-template-columns: repeat(2, 1fr);
+}
+.credit-note-form,
+.debit-note-form {
   padding: 24px 0;
   border-bottom: var(--rule);
   margin-bottom: 24px;
 }
-.credit-note-form .items {
+.credit-note-form .items,
+.debit-note-form .items {
   margin-top: 20px;
 }
-.credit-notes-list {
+.credit-notes-list,
+.debit-notes-list {
   display: grid;
   gap: 16px;
 }
-.credit-note-item {
+.credit-note-item,
+.debit-note-item {
   border-bottom: 1px solid var(--color-neutral-300);
   padding: 16px 0;
 }
-.credit-note-item-main {
+.credit-note-item-main,
+.debit-note-item-main {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
 }
-.credit-note-item-main small {
+.credit-note-item-main small,
+.debit-note-item-main small {
   display: block;
   color: var(--color-neutral-700);
   margin-top: 4px;
 }
-.credit-note-cude {
+.credit-note-cude,
+.debit-note-cude {
   overflow-wrap: anywhere;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
-.credit-note-item-meta {
+.credit-note-item-meta,
+.debit-note-item-meta {
   display: flex;
   align-items: center;
   gap: 16px;
   flex-wrap: wrap;
 }
-.credit-note-actions {
+.credit-note-actions,
+.debit-note-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;

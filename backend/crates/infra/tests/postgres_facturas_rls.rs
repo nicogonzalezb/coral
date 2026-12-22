@@ -9,9 +9,11 @@ use coral_domain::facturas::{
 use coral_domain::{Ambiente, ContextoTenant};
 use coral_infra::db::{crear_pool, iniciar_tx_tenant};
 use coral_infra::facturas::{
-    ActualizacionEmision, NuevaNotaCredito, RepositorioNotasCredito,
-    RepositorioNotasCreditoPostgres, ResultadoActualizacionNotaCredito, ResultadoCrearNotaCredito,
-    ResultadoReservaNotaCredito,
+    ActualizacionEmision, NuevaNotaCredito, NuevaNotaDebito, RepositorioNotasCredito,
+    RepositorioNotasCreditoPostgres, RepositorioNotasDebito, RepositorioNotasDebitoPostgres,
+    ResultadoActualizacionNotaCredito, ResultadoActualizacionNotaDebito, ResultadoCrearNotaCredito,
+    ResultadoCrearNotaDebito, ResultadoEdicionNotaDebito, ResultadoReservaNotaCredito,
+    ResultadoReservaNotaDebito,
 };
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -1605,4 +1607,650 @@ async fn liberacion_nota_credito_incierta_conserva_saldo_comprometido() {
     assert_eq!(resumen_final.credited_total, total_factura);
     assert_eq!(resumen_final.available_balance, Decimal::ZERO);
     assert!(resumen_final.credited_total <= resumen_final.invoice_total);
+}
+
+async fn insertar_nota_debito_directa(
+    app_pool: &PgPool,
+    empresa_id: Uuid,
+    factura_id: Uuid,
+    nota_id: Uuid,
+    usuario_id: Uuid,
+    total: Decimal,
+) {
+    let borrador = serde_json::to_value(borrador_nota_credito_prueba(&total.to_string()))
+        .expect("serializar borrador");
+    let mut tx = iniciar_tx_tenant(app_pool, ContextoTenant::solo_empresa(empresa_id))
+        .await
+        .expect("tx nota debito");
+    sqlx::query(
+        "INSERT INTO notas_debito (
+            id, empresa_id, factura_id, estado, motivo_correccion_id, observaciones,
+            borrador, subtotal, descuento, impuesto, total, created_by
+         )
+         VALUES ($1, $2, $3, 'draft', '1', NULL, $4, $5, 0, 0, $5, $6)",
+    )
+    .bind(nota_id)
+    .bind(empresa_id)
+    .bind(factura_id)
+    .bind(borrador)
+    .bind(total)
+    .bind(usuario_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert nota debito");
+    tx.commit().await.expect("commit nota debito");
+}
+
+async fn assert_update_nota_debito_falla(
+    app_pool: &PgPool,
+    empresa_id: Uuid,
+    nota_id: Uuid,
+    sql: &str,
+    mensaje_esperado: &str,
+) {
+    let mut tx = iniciar_tx_tenant(app_pool, ContextoTenant::solo_empresa(empresa_id))
+        .await
+        .expect("tx assert update nota debito");
+    let err = sqlx::query(sql)
+        .bind(nota_id)
+        .execute(&mut *tx)
+        .await
+        .expect_err("update nota debito debe fallar");
+    assert_eq!(codigo_error(&err).as_deref(), Some("23514"));
+    assert!(
+        mensaje_error(&err).contains(mensaje_esperado),
+        "mensaje: {}",
+        mensaje_error(&err)
+    );
+    tx.rollback().await.expect("rollback");
+}
+
+#[tokio::test]
+async fn rls_notas_debito_aislamiento_y_fk_cruzada() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let factura_auth_a = Uuid::new_v4();
+    let factura_auth_b = Uuid::new_v4();
+    let total_cien = Decimal::new(10000, 2);
+    insertar_factura_autorizada_con_total(
+        &e.app_pool,
+        e.empresa_a,
+        factura_auth_a,
+        e.usuario_a,
+        total_cien,
+        "FAC-ND-A-1",
+        "cufe-nd-a-1",
+    )
+    .await;
+    insertar_factura_autorizada_con_total(
+        &e.app_pool,
+        e.empresa_b,
+        factura_auth_b,
+        e.usuario_b,
+        total_cien,
+        "FAC-ND-B-1",
+        "cufe-nd-b-1",
+    )
+    .await;
+    let nota_a = Uuid::new_v4();
+    let nota_b = Uuid::new_v4();
+    insertar_nota_debito_directa(
+        &e.app_pool,
+        e.empresa_a,
+        factura_auth_a,
+        nota_a,
+        e.usuario_a,
+        Decimal::new(5000, 2),
+    )
+    .await;
+    insertar_nota_debito_directa(
+        &e.app_pool,
+        e.empresa_b,
+        factura_auth_b,
+        nota_b,
+        e.usuario_b,
+        Decimal::new(5000, 2),
+    )
+    .await;
+
+    let mut tx_a = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx a intento y evento nd");
+    sqlx::query(
+        "INSERT INTO notas_debito_intentos (
+            empresa_id, nota_debito_id, clave_idempotencia, metodo, estado_previo,
+            borrador, subtotal, descuento, impuesto, total, created_by
+         )
+         VALUES ($1, $2, 'nd-clave-a', 'post', 'draft', '{}', 50, 0, 0, 50, $3)",
+    )
+    .bind(e.empresa_a)
+    .bind(nota_a)
+    .bind(e.usuario_a)
+    .execute(&mut *tx_a)
+    .await
+    .expect("insert intento nd a");
+    sqlx::query(
+        "INSERT INTO notas_debito_eventos (empresa_id, nota_debito_id, evento, detalle)
+         VALUES ($1, $2, 'prueba', 'detalle')",
+    )
+    .bind(e.empresa_a)
+    .bind(nota_a)
+    .execute(&mut *tx_a)
+    .await
+    .expect("insert evento nd a");
+    tx_a.commit().await.expect("commit intento y evento nd a");
+
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx aislamiento nd a");
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM notas_debito")
+        .fetch_all(&mut *tx)
+        .await
+        .expect("listar notas debito a");
+    assert_eq!(ids, vec![nota_a]);
+    let filas_b = sqlx::query("UPDATE notas_debito SET estado = 'submitting' WHERE id = $1")
+        .bind(nota_b)
+        .execute(&mut *tx)
+        .await
+        .expect("update nota debito b")
+        .rows_affected();
+    assert_eq!(filas_b, 0);
+    let err_insert_cruzado = sqlx::query(
+        "INSERT INTO notas_debito (
+            id, empresa_id, factura_id, estado, motivo_correccion_id,
+            borrador, subtotal, descuento, impuesto, total, created_by
+         )
+         VALUES ($1, $2, $3, 'draft', '1', '{}', 10, 0, 0, 10, $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(e.empresa_b)
+    .bind(factura_auth_b)
+    .bind(e.usuario_a)
+    .execute(&mut *tx)
+    .await
+    .expect_err("insert cruzado nota debito");
+    assert_eq!(codigo_error(&err_insert_cruzado).as_deref(), Some("42501"));
+    tx.rollback().await.expect("rollback");
+
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx fk cruzada nota debito");
+    let err_fk_factura = sqlx::query(
+        "INSERT INTO notas_debito (
+            id, empresa_id, factura_id, estado, motivo_correccion_id,
+            borrador, subtotal, descuento, impuesto, total, created_by
+         )
+         VALUES ($1, $2, $3, 'draft', '1', '{}', 10, 0, 0, 10, $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(e.empresa_a)
+    .bind(factura_auth_b)
+    .bind(e.usuario_a)
+    .execute(&mut *tx)
+    .await
+    .expect_err("fk factura otra empresa nd");
+    assert_eq!(codigo_error(&err_fk_factura).as_deref(), Some("23503"));
+    tx.rollback().await.expect("rollback");
+
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx fk cruzada evento nd");
+    let err_fk_evento = sqlx::query(
+        "INSERT INTO notas_debito_eventos (empresa_id, nota_debito_id, evento, detalle)
+         VALUES ($1, $2, 'prueba', 'detalle')",
+    )
+    .bind(e.empresa_a)
+    .bind(nota_b)
+    .execute(&mut *tx)
+    .await
+    .expect_err("fk evento nd otra empresa");
+    assert_eq!(codigo_error(&err_fk_evento).as_deref(), Some("23503"));
+    tx.rollback().await.expect("rollback");
+
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx fk cruzada intento nd");
+    let err_fk_intento = sqlx::query(
+        "INSERT INTO notas_debito_intentos (
+            empresa_id, nota_debito_id, clave_idempotencia, metodo, estado_previo,
+            borrador, subtotal, descuento, impuesto, total, created_by
+         )
+         VALUES ($1, $2, 'clave-nd-cruzada', 'post', 'draft', '{}', 10, 0, 0, 10, $3)",
+    )
+    .bind(e.empresa_a)
+    .bind(nota_b)
+    .bind(e.usuario_a)
+    .execute(&mut *tx)
+    .await
+    .expect_err("fk intento nd otra empresa");
+    assert_eq!(codigo_error(&err_fk_intento).as_deref(), Some("23503"));
+    tx.rollback().await.expect("rollback");
+
+    let mut tx_b = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_b))
+        .await
+        .expect("tx aislamiento nd b");
+    let intentos_b: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notas_debito_intentos")
+        .fetch_one(&mut *tx_b)
+        .await
+        .expect("contar intentos nd b");
+    assert_eq!(intentos_b, 0);
+    let eventos_b: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notas_debito_eventos")
+        .fetch_one(&mut *tx_b)
+        .await
+        .expect("contar eventos nd b");
+    assert_eq!(eventos_b, 0);
+    let err_intento_b = sqlx::query(
+        "INSERT INTO notas_debito_intentos (
+            empresa_id, nota_debito_id, clave_idempotencia, metodo, estado_previo,
+            borrador, subtotal, descuento, impuesto, total, created_by
+         )
+         VALUES ($1, $2, 'clave-nd-ajena', 'post', 'draft', '{}', 10, 0, 0, 10, $3)",
+    )
+    .bind(e.empresa_a)
+    .bind(nota_a)
+    .bind(e.usuario_b)
+    .execute(&mut *tx_b)
+    .await
+    .expect_err("insert intento nd ajeno");
+    assert_eq!(codigo_error(&err_intento_b).as_deref(), Some("42501"));
+    tx_b.rollback().await.expect("rollback");
+
+    let mut tx_b = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_b))
+        .await
+        .expect("tx evento nd ajeno b");
+    let err_evento_b = sqlx::query(
+        "INSERT INTO notas_debito_eventos (empresa_id, nota_debito_id, evento, detalle)
+         VALUES ($1, $2, 'prueba', 'detalle')",
+    )
+    .bind(e.empresa_a)
+    .bind(nota_a)
+    .execute(&mut *tx_b)
+    .await
+    .expect_err("insert evento nd ajeno");
+    assert_eq!(codigo_error(&err_evento_b).as_deref(), Some("42501"));
+    tx_b.rollback().await.expect("rollback");
+}
+
+#[tokio::test]
+async fn rls_notas_debito_inmutabilidad_autorizada_bloqueada_intentos_y_eventos() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let factura_auth = Uuid::new_v4();
+    insertar_factura_autorizada_con_total(
+        &e.app_pool,
+        e.empresa_a,
+        factura_auth,
+        e.usuario_a,
+        Decimal::new(10000, 2),
+        "FAC-ND-INM-1",
+        "cufe-nd-inm-1",
+    )
+    .await;
+
+    let nota_auth = Uuid::new_v4();
+    insertar_nota_debito_directa(
+        &e.app_pool,
+        e.empresa_a,
+        factura_auth,
+        nota_auth,
+        e.usuario_a,
+        Decimal::new(3000, 2),
+    )
+    .await;
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx autorizar nota debito");
+    sqlx::query(
+        "UPDATE notas_debito SET estado = 'submitting', clave_idempotencia = 'clave-nd-auth' WHERE id = $1",
+    )
+    .bind(nota_auth)
+    .execute(&mut *tx)
+    .await
+    .expect("nota debito a submitting");
+    sqlx::query(
+        "UPDATE notas_debito
+         SET estado = 'authorized', numero_proveedor = 'ND-1', referencia_proveedor = 'cude-nd-1'
+         WHERE id = $1",
+    )
+    .bind(nota_auth)
+    .execute(&mut *tx)
+    .await
+    .expect("nota debito a authorized");
+    tx.commit().await.expect("commit nota debito autorizada");
+
+    assert_update_nota_debito_falla(
+        &e.app_pool,
+        e.empresa_a,
+        nota_auth,
+        "UPDATE notas_debito SET numero_proveedor = 'ND-OTRO' WHERE id = $1",
+        "nota debito autorizada no se puede modificar",
+    )
+    .await;
+    let err_del_auth = sqlx::query("DELETE FROM notas_debito WHERE id = $1")
+        .bind(nota_auth)
+        .execute(&e.admin_pool)
+        .await
+        .expect_err("delete nota debito autorizada");
+    assert_eq!(codigo_error(&err_del_auth).as_deref(), Some("23514"));
+    assert!(mensaje_error(&err_del_auth).contains("nota debito autorizada no se puede eliminar"));
+
+    let nota_bloqueada = Uuid::new_v4();
+    insertar_nota_debito_directa(
+        &e.app_pool,
+        e.empresa_a,
+        factura_auth,
+        nota_bloqueada,
+        e.usuario_a,
+        Decimal::new(2000, 2),
+    )
+    .await;
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx bloquear nota debito");
+    sqlx::query(
+        "UPDATE notas_debito SET estado = 'submitting', clave_idempotencia = 'clave-nd-bloq' WHERE id = $1",
+    )
+    .bind(nota_bloqueada)
+    .execute(&mut *tx)
+    .await
+    .expect("nota debito bloq a submitting");
+    sqlx::query(
+        "UPDATE notas_debito SET estado = 'draft', contenido_bloqueado = TRUE WHERE id = $1",
+    )
+    .bind(nota_bloqueada)
+    .execute(&mut *tx)
+    .await
+    .expect("nota debito bloq a draft bloqueado");
+    tx.commit().await.expect("commit nota debito bloqueada");
+
+    for (sql, msg) in [
+        (
+            "UPDATE notas_debito SET total = 25 WHERE id = $1",
+            "solo borradores permiten cambiar contenido o totales",
+        ),
+        (
+            "UPDATE notas_debito SET borrador = '{\"nuevo\":true}'::jsonb WHERE id = $1",
+            "solo borradores permiten cambiar contenido o totales",
+        ),
+        (
+            "UPDATE notas_debito SET motivo_correccion_id = '3' WHERE id = $1",
+            "solo borradores permiten cambiar contenido o totales",
+        ),
+        (
+            "UPDATE notas_debito SET observaciones = 'cambio' WHERE id = $1",
+            "solo borradores permiten cambiar contenido o totales",
+        ),
+        (
+            "UPDATE notas_debito SET contenido_bloqueado = FALSE WHERE id = $1",
+            "el contenido bloqueado solo se libera con una respuesta definitiva",
+        ),
+    ] {
+        assert_update_nota_debito_falla(&e.app_pool, e.empresa_a, nota_bloqueada, sql, msg).await;
+    }
+
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("tx insert intento y evento nd inmutables");
+    sqlx::query(
+        "INSERT INTO notas_debito_intentos (
+            empresa_id, nota_debito_id, clave_idempotencia, metodo, estado_previo,
+            borrador, subtotal, descuento, impuesto, total, created_by
+         )
+         VALUES ($1, $2, 'clave-nd-inm-intento', 'post', 'draft', '{}', 20, 0, 0, 20, $3)",
+    )
+    .bind(e.empresa_a)
+    .bind(nota_bloqueada)
+    .bind(e.usuario_a)
+    .execute(&mut *tx)
+    .await
+    .expect("insert intento nd");
+    sqlx::query(
+        "INSERT INTO notas_debito_eventos (empresa_id, nota_debito_id, evento, detalle)
+         VALUES ($1, $2, 'evento_inmutable', 'detalle')",
+    )
+    .bind(e.empresa_a)
+    .bind(nota_bloqueada)
+    .execute(&mut *tx)
+    .await
+    .expect("insert evento nd");
+    tx.commit().await.expect("commit intento y evento nd");
+
+    for sql in [
+        "UPDATE notas_debito_intentos SET total = 99 WHERE nota_debito_id = $1",
+        "DELETE FROM notas_debito_intentos WHERE nota_debito_id = $1",
+        "UPDATE notas_debito_eventos SET detalle = 'otro' WHERE nota_debito_id = $1",
+        "DELETE FROM notas_debito_eventos WHERE nota_debito_id = $1",
+    ] {
+        let mut tx_app = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+            .await
+            .expect("tx app nd inmutable");
+        let err_app = sqlx::query(sql)
+            .bind(nota_bloqueada)
+            .execute(&mut *tx_app)
+            .await
+            .expect_err("app no puede modificar ni borrar nd");
+        assert_eq!(codigo_error(&err_app).as_deref(), Some("42501"));
+        tx_app.rollback().await.expect("rollback");
+
+        let err_admin = sqlx::query(sql)
+            .bind(nota_bloqueada)
+            .execute(&e.admin_pool)
+            .await
+            .expect_err("trigger impide modificar o borrar nd");
+        assert_eq!(codigo_error(&err_admin).as_deref(), Some("23514"));
+    }
+}
+
+#[tokio::test]
+async fn notas_debito_permite_total_mayor_a_factura_liberacion_y_serializa_concurrencia() {
+    let Some(e) = preparar_escenario().await else {
+        return;
+    };
+    let factura_id = Uuid::new_v4();
+    let total_factura = Decimal::new(10000, 2);
+    let total_nd_mayor = Decimal::new(15000, 2);
+    let total_nd_segunda = Decimal::new(8000, 2);
+    insertar_factura_autorizada_con_total(
+        &e.app_pool,
+        e.empresa_a,
+        factura_id,
+        e.usuario_a,
+        total_factura,
+        "FAC-ND-CONC-1",
+        "cufe-nd-conc-1",
+    )
+    .await;
+
+    let repo = RepositorioNotasDebitoPostgres::nuevo(e.app_pool.clone());
+    let nueva_mayor = NuevaNotaDebito {
+        motivo_correccion_id: "1".to_owned(),
+        observaciones: Some("Intereses mayores al principal".to_owned()),
+        borrador: borrador_nota_credito_prueba("150.00"),
+        totales: totales_sin_impuesto(total_nd_mayor),
+    };
+    let nueva_segunda = NuevaNotaDebito {
+        motivo_correccion_id: "2".to_owned(),
+        observaciones: Some("Gastos adicionales".to_owned()),
+        borrador: borrador_nota_credito_prueba("80.00"),
+        totales: totales_sin_impuesto(total_nd_segunda),
+    };
+
+    let nota_1 = match repo
+        .crear_borrador(e.empresa_a, e.usuario_a, factura_id, &nueva_mayor)
+        .await
+        .expect("crear borrador nd mayor a factura")
+    {
+        ResultadoCrearNotaDebito::Creada(n) => *n,
+        otro => panic!("esperaba Creada para nd 1, recibio: {otro:?}"),
+    };
+    assert_eq!(nota_1.totales.total, total_nd_mayor);
+
+    let barrera = Arc::new(Barrier::new(2));
+    let repo_1 = repo.clone();
+    let repo_2 = repo.clone();
+    let b1 = Arc::clone(&barrera);
+    let b2 = Arc::clone(&barrera);
+    let empresa_id = e.empresa_a;
+    let usuario_id = e.usuario_a;
+
+    let (res_1, res_2) = tokio::join!(
+        async move {
+            b1.wait().await;
+            repo_1
+                .reservar_emision(
+                    empresa_id,
+                    usuario_id,
+                    nota_1.id,
+                    "clave-nd-conc-1",
+                    nota_1.updated_at,
+                )
+                .await
+                .expect("reservar nd 1a")
+        },
+        async move {
+            b2.wait().await;
+            repo_2
+                .reservar_emision(
+                    empresa_id,
+                    usuario_id,
+                    nota_1.id,
+                    "clave-nd-conc-2",
+                    nota_1.updated_at,
+                )
+                .await
+                .expect("reservar nd 1b")
+        }
+    );
+
+    let resultados = [res_1, res_2];
+    let reservadas = resultados
+        .iter()
+        .filter(|r| matches!(r, ResultadoReservaNotaDebito::Reservada { .. }))
+        .count();
+    let rechazadas_conc = resultados
+        .iter()
+        .filter(|r| {
+            matches!(
+                r,
+                ResultadoReservaNotaDebito::Conflicto | ResultadoReservaNotaDebito::Desactualizada
+            )
+        })
+        .count();
+    assert_eq!(reservadas, 1, "resultados: {resultados:?}");
+    assert_eq!(rechazadas_conc, 1, "resultados: {resultados:?}");
+
+    let clave_ganadora = repo
+        .obtener(e.empresa_a, e.usuario_a, nota_1.id)
+        .await
+        .expect("obtener nd 1")
+        .expect("nd 1 existe")
+        .clave_idempotencia
+        .expect("clave ganadora");
+
+    let mut nd_unknown = ActualizacionEmision::nueva(
+        EstadoFactura::Unknown,
+        "emision_desconocida",
+        "timeout proveedor",
+    );
+    nd_unknown.clave_intento = Some(clave_ganadora.clone());
+    assert!(matches!(
+        repo.registrar_resultado_emision(e.empresa_a, e.usuario_a, nota_1.id, &nd_unknown)
+            .await
+            .expect("marcar nd unknown"),
+        ResultadoActualizacionNotaDebito::Actualizada(_)
+    ));
+
+    let liberada = match repo
+        .liberar_por_administrador(
+            e.empresa_a,
+            e.usuario_a,
+            nota_1.id,
+            Some(&clave_ganadora),
+            "liberacion para conciliacion",
+        )
+        .await
+        .expect("liberar nd 1")
+    {
+        ResultadoActualizacionNotaDebito::Actualizada(n) => *n,
+        otro => panic!("esperaba Actualizada al liberar nd 1, recibio: {otro:?}"),
+    };
+    assert_eq!(liberada.estado, EstadoFactura::Draft);
+    assert!(liberada.contenido_bloqueado);
+
+    let intento_edicion_bloqueada = repo
+        .reemplazar_borrador(e.empresa_a, e.usuario_a, nota_1.id, &nueva_segunda)
+        .await
+        .expect("reemplazar nd bloqueada");
+    assert_eq!(
+        intento_edicion_bloqueada,
+        ResultadoEdicionNotaDebito::ContenidoBloqueado
+    );
+
+    let mut nd_auth = ActualizacionEmision::nueva(
+        EstadoFactura::Authorized,
+        "conciliacion_autorizada",
+        "confirmada por proveedor",
+    );
+    nd_auth.numero = Some("ND-CONC-1".to_owned());
+    nd_auth.cufe = Some("CUDE-ND-CONC-1".to_owned());
+    nd_auth.clave_intento = Some(clave_ganadora);
+    let nota_1_auth = match repo
+        .registrar_resultado_emision(e.empresa_a, e.usuario_a, nota_1.id, &nd_auth)
+        .await
+        .expect("autorizar nd 1")
+    {
+        ResultadoActualizacionNotaDebito::Actualizada(n) => *n,
+        otro => panic!("esperaba Actualizada al autorizar nd 1, recibio: {otro:?}"),
+    };
+    assert_eq!(nota_1_auth.estado, EstadoFactura::Authorized);
+    assert!(!nota_1_auth.contenido_bloqueado);
+
+    let nota_2 = match repo
+        .crear_borrador(e.empresa_a, e.usuario_a, factura_id, &nueva_segunda)
+        .await
+        .expect("crear segunda nd sobre misma factura")
+    {
+        ResultadoCrearNotaDebito::Creada(n) => *n,
+        otro => panic!("esperaba Creada para nd 2, recibio: {otro:?}"),
+    };
+    let nota_2_res = match repo
+        .reservar_emision(
+            e.empresa_a,
+            e.usuario_a,
+            nota_2.id,
+            "clave-nd-2",
+            nota_2.updated_at,
+        )
+        .await
+        .expect("reservar nd 2")
+    {
+        ResultadoReservaNotaDebito::Reservada { nota, .. } => *nota,
+        otro => panic!("esperaba Reservada para nd 2, recibio: {otro:?}"),
+    };
+    assert_eq!(nota_2_res.estado, EstadoFactura::Submitting);
+
+    let resumen = repo
+        .listar_por_factura(e.empresa_a, e.usuario_a, factura_id)
+        .await
+        .expect("listar nd por factura")
+        .expect("factura existe");
+    assert_eq!(resumen.invoice_total, total_factura);
+    assert_eq!(resumen.debited_total, total_nd_mayor + total_nd_segunda);
+    assert_eq!(resumen.items.len(), 2);
+
+    let mut tx = iniciar_tx_tenant(&e.app_pool, ContextoTenant::solo_empresa(e.empresa_a))
+        .await
+        .expect("verificar factura intacta");
+    let (estado_f, total_f): (String, Decimal) =
+        sqlx::query_as("SELECT estado, total FROM facturas WHERE id = $1 AND empresa_id = $2")
+            .bind(factura_id)
+            .bind(e.empresa_a)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("leer factura padre");
+    assert_eq!(estado_f, "authorized");
+    assert_eq!(total_f, total_factura);
+    tx.commit().await.expect("commit verificacion");
 }

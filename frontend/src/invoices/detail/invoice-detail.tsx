@@ -1,5 +1,6 @@
 import type { Company, Invoice } from "../../api";
 import { CreditNotesSection } from "./credit-notes-section";
+import { DebitNotesSection } from "./debit-notes-section";
 import { DetailActions } from "./detail-actions";
 import { DetailHeader } from "./detail-header";
 import { DetailItemsTable } from "./detail-items-table";
@@ -40,7 +41,10 @@ export function InvoiceDetail({
         <DetailActions company={company} invoice={invoice} actions={actions} />
       </div>
       {invoice.status === "authorized" && (
-        <CreditNotesSection company={company} invoice={invoice} />
+        <>
+          <CreditNotesSection company={company} invoice={invoice} />
+          <DebitNotesSection company={company} invoice={invoice} />
+        </>
       )}
     </>
   );

@@ -160,6 +160,12 @@ test("keeps tenant data separate and emits decimal-string draft only after revie
   await expect(
     page.getByRole("button", { name: "Solicitar XML" }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Notas débito", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Nueva nota débito" }),
+  ).toBeVisible();
   await page
     .getByRole("combobox", { name: "Empresa activa" })
     .selectOption("b");

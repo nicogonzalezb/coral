@@ -19,7 +19,8 @@ use uuid::Uuid;
 use super::super::{
     EmisionPreparada, ErrorProveedor, EstadoRemoto, MotivoCorreccion, MotivoNoEnvio,
     OpcionesDescarga, ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision,
-    SolicitudEmision, SolicitudEmisionNotaCredito, TipoDocumento, TipoEmisionPreparada,
+    SolicitudEmision, SolicitudEmisionNotaCredito, SolicitudEmisionNotaDebito, TipoDocumento,
+    TipoEmisionPreparada,
 };
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::catalogos::codigo_dian_documento_ui;
@@ -30,7 +31,10 @@ use super::estado_interno::consultar_estado_interno;
 use super::historial::consultar_historial;
 use super::limite::LimitadorMatias;
 use super::motivos_correccion::consultar_motivos_correccion;
-use super::payload::{construir_cuerpo_emision, construir_cuerpo_emision_nota_credito};
+use super::payload::{
+    construir_cuerpo_emision, construir_cuerpo_emision_nota_credito,
+    construir_cuerpo_emision_nota_debito,
+};
 use super::respuestas::{
     clasificar_emision_http, consulta_indica_ausencia, desconocida_emision, estado_desde_registro,
     registro_desde_consulta,
@@ -180,6 +184,21 @@ impl ClienteMatias {
                     cuerpo,
                 )
             }
+            (TipoEmisionPreparada::NotaDebito, None) => Peticion::post_json(
+                "emitir_nota_debito",
+                "/auto-increment/debit-notes",
+                self.ruta_privada("/auto-increment/debit-notes"),
+                cuerpo,
+            ),
+            (TipoEmisionPreparada::NotaDebito, Some(envio)) => {
+                let envio: String = form_urlencoded::byte_serialize(envio.as_bytes()).collect();
+                Peticion::patch_json(
+                    "reenviar_nota_debito",
+                    "/auto-increment/debit-notes/{uuid}",
+                    self.ruta_privada(&format!("/auto-increment/debit-notes/{envio}")),
+                    cuerpo,
+                )
+            }
         }
     }
 
@@ -303,6 +322,32 @@ impl ProveedorFacturacion for ClienteMatias {
         Ok(EmisionPreparada {
             tipo: TipoEmisionPreparada::NotaCredito,
             factura_id: solicitud.nota_credito_id,
+            empresa_id: solicitud.empresa_id,
+            impuesto_calculado: solicitud.totales.impuesto,
+            cuerpo_json,
+            envio_anterior: solicitud.envio_anterior.clone(),
+        })
+    }
+
+    async fn preparar_emision_nota_debito(
+        &self,
+        solicitud: &SolicitudEmisionNotaDebito,
+    ) -> Result<EmisionPreparada, ErrorProveedor> {
+        let currency_id = self.id_moneda_cop().await?;
+        let identity_id = self
+            .id_documento_identidad(&solicitud.borrador.customer.document_type)
+            .await?;
+        let cuerpo_json =
+            construir_cuerpo_emision_nota_debito(solicitud, &currency_id, &identity_id)?;
+        tracing::info!(
+            operacion = "preparar_emision_nota_debito",
+            nota_debito_id = %solicitud.nota_debito_id,
+            empresa_id = %solicitud.empresa_id,
+            "emisión de nota débito preparada sin solicitud HTTP de emisión"
+        );
+        Ok(EmisionPreparada {
+            tipo: TipoEmisionPreparada::NotaDebito,
+            factura_id: solicitud.nota_debito_id,
             empresa_id: solicitud.empresa_id,
             impuesto_calculado: solicitud.totales.impuesto,
             cuerpo_json,

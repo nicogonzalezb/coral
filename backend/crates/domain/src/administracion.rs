@@ -73,6 +73,8 @@ pub struct DatosEmpresa {
     pub resolution: Option<DatosResolucion>,
     #[serde(default)]
     pub credit_note_resolution: Option<DatosResolucion>,
+    #[serde(default)]
+    pub debit_note_resolution: Option<DatosResolucion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -293,6 +295,9 @@ impl DatosEmpresa {
         if let Some(resolucion) = &datos.credit_note_resolution {
             resolucion.revisar("credit_note_resolution", &mut revision);
         }
+        if let Some(resolucion) = &datos.debit_note_resolution {
+            resolucion.revisar("debit_note_resolution", &mut revision);
+        }
         revision.terminar(datos)
     }
 
@@ -308,6 +313,7 @@ impl DatosEmpresa {
             contact_address: opcional(self.contact_address),
             resolution: self.resolution.map(DatosResolucion::normalizar),
             credit_note_resolution: self.credit_note_resolution.map(DatosResolucion::normalizar),
+            debit_note_resolution: self.debit_note_resolution.map(DatosResolucion::normalizar),
             ..self
         }
     }
@@ -468,6 +474,7 @@ mod tests {
             maticerts_account_id: None,
             resolution: None,
             credit_note_resolution: None,
+            debit_note_resolution: None,
         }
     }
 
@@ -597,6 +604,42 @@ mod tests {
                 "credit_note_resolution.prefix",
                 "credit_note_resolution.range_from",
                 "credit_note_resolution.valid_to"
+            ]
+        );
+    }
+
+    #[test]
+    fn valida_y_normaliza_debit_note_resolution() {
+        let mut valido = datos();
+        valido.debit_note_resolution = Some(DatosResolucion {
+            number: " 18768888888 ".to_owned(),
+            prefix: " ND ".to_owned(),
+            range_from: 1,
+            range_to: 500,
+            valid_from: NaiveDate::from_ymd_opt(2026, 1, 1).expect("fecha"),
+            valid_to: NaiveDate::from_ymd_opt(2026, 12, 31).expect("fecha"),
+        });
+        let normalizado = valido.validar().expect("valido");
+        let nd = normalizado.debit_note_resolution.expect("nd");
+        assert_eq!(nd.number, "18768888888");
+        assert_eq!(nd.prefix, "ND");
+
+        let mut invalido = datos();
+        invalido.debit_note_resolution = Some(DatosResolucion {
+            number: "ABC".to_owned(),
+            prefix: "ND-1".to_owned(),
+            range_from: 0,
+            range_to: 10,
+            valid_from: NaiveDate::from_ymd_opt(2026, 5, 1).expect("fecha"),
+            valid_to: NaiveDate::from_ymd_opt(2026, 4, 1).expect("fecha"),
+        });
+        assert_eq!(
+            campos(invalido.validar().unwrap_err()),
+            [
+                "debit_note_resolution.number",
+                "debit_note_resolution.prefix",
+                "debit_note_resolution.range_from",
+                "debit_note_resolution.valid_to"
             ]
         );
     }

@@ -12,7 +12,7 @@ use coral_domain::{EstadoEmision, MembresiaEmpresa};
 use coral_infra::configuracion_emision::RepositorioConfiguracionEmision;
 use coral_infra::error::InfraError;
 use coral_infra::facturacion::FabricaProveedor;
-use coral_infra::facturas::{RepositorioFacturas, RepositorioNotasCredito};
+use coral_infra::facturas::{RepositorioFacturas, RepositorioNotasCredito, RepositorioNotasDebito};
 use coral_infra::membresias::RepositorioMembresias;
 use serde::Serialize;
 use serde_json::json;
@@ -32,6 +32,7 @@ pub struct AppState {
     pub membresias: Arc<dyn RepositorioMembresias>,
     pub facturas: Arc<dyn RepositorioFacturas>,
     pub notas_credito: Arc<dyn RepositorioNotasCredito>,
+    pub notas_debito: Arc<dyn RepositorioNotasDebito>,
     pub fabrica_proveedor: Arc<dyn FabricaProveedor>,
     pub configuracion_emision: Arc<dyn RepositorioConfiguracionEmision>,
     pub administracion: Option<Administracion>,
@@ -350,10 +351,13 @@ mod tests {
     };
     use coral_infra::facturas::{
         ActualizacionEmision, FacturaRegistro, IntentoVigente, NotaCreditoRegistro,
-        NuevaNotaCredito, RepositorioFacturas, RepositorioNotasCredito, ResultadoActualizacion,
-        ResultadoActualizacionNotaCredito, ResultadoCrearNotaCredito, ResultadoEdicion,
-        ResultadoEdicionNotaCredito, ResultadoReserva, ResultadoReservaNotaCredito,
-        ResumenNotasCreditoFactura,
+        NotaDebitoRegistro, NuevaNotaCredito, NuevaNotaDebito, RepositorioFacturas,
+        RepositorioNotasCredito, RepositorioNotasDebito, ResultadoActualizacion,
+        ResultadoActualizacionNotaCredito, ResultadoActualizacionNotaDebito,
+        ResultadoCrearNotaCredito, ResultadoCrearNotaDebito, ResultadoEdicion,
+        ResultadoEdicionNotaCredito, ResultadoEdicionNotaDebito, ResultadoReserva,
+        ResultadoReservaNotaCredito, ResultadoReservaNotaDebito, ResumenNotasCreditoFactura,
+        ResumenNotasDebitoFactura,
     };
     use jsonwebtoken::jwk::JwkSet;
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
@@ -593,6 +597,111 @@ mod tests {
         }
     }
 
+    struct RepositorioNotasDebitoFalso;
+
+    #[async_trait]
+    impl RepositorioNotasDebito for RepositorioNotasDebitoFalso {
+        async fn listar_por_factura(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<ResumenNotasDebitoFactura>, InfraError> {
+            Ok(None)
+        }
+
+        async fn crear_borrador(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &NuevaNotaDebito,
+        ) -> Result<ResultadoCrearNotaDebito, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+
+        async fn obtener(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<NotaDebitoRegistro>, InfraError> {
+            Ok(None)
+        }
+
+        async fn reemplazar_borrador(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &NuevaNotaDebito,
+        ) -> Result<ResultadoEdicionNotaDebito, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+
+        async fn reservar_emision(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: chrono::DateTime<chrono::Utc>,
+        ) -> Result<ResultadoReservaNotaDebito, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+
+        async fn registrar_resultado_emision(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &ActualizacionEmision,
+        ) -> Result<ResultadoActualizacionNotaDebito, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+
+        async fn registrar_evento(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+        ) -> Result<(), InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+
+        async fn clave_ya_usada(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<bool, InfraError> {
+            Ok(false)
+        }
+
+        async fn intento_vigente(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<IntentoVigente>, InfraError> {
+            Ok(None)
+        }
+
+        async fn liberar_por_administrador(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<ResultadoActualizacionNotaDebito, InfraError> {
+            Ok(ResultadoActualizacionNotaDebito::NoEncontrada)
+        }
+    }
+
     struct FabricaProveedorFalsa;
 
     #[async_trait]
@@ -676,6 +785,7 @@ mod tests {
                 fecha_hasta: NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
             }),
             resolucion_nota_credito: None,
+            resolucion_nota_debito: None,
             tiene_token_matias: true,
         }
     }
@@ -690,6 +800,7 @@ mod tests {
             matias_client_uuid: None,
             resolucion: None,
             resolucion_nota_credito: None,
+            resolucion_nota_debito: None,
             tiene_token_matias: true,
         }
     }
@@ -704,6 +815,7 @@ mod tests {
             membresias,
             facturas: Arc::new(RepositorioFacturasFalso),
             notas_credito: Arc::new(RepositorioNotasCreditoFalso),
+            notas_debito: Arc::new(RepositorioNotasDebitoFalso),
             fabrica_proveedor: Arc::new(FabricaProveedorFalsa),
             configuracion_emision,
             administracion: None,

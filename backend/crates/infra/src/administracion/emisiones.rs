@@ -21,6 +21,13 @@ pub(super) async fn invalidar_emisiones_en_preparacion(
     .bind(empresa_id)
     .execute(&mut **tx)
     .await?;
+    sqlx::query(
+        "UPDATE notas_debito SET updated_at = now()
+         WHERE empresa_id = $1 AND estado IN ('draft', 'validation_error', 'rejected')",
+    )
+    .bind(empresa_id)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -33,6 +40,8 @@ pub(super) async fn contar_facturas_en_curso(
             (SELECT count(*) FROM facturas
              WHERE empresa_id = $1 AND estado IN ('submitting', 'unknown'))
           + (SELECT count(*) FROM notas_credito
+             WHERE empresa_id = $1 AND estado IN ('submitting', 'unknown'))
+          + (SELECT count(*) FROM notas_debito
              WHERE empresa_id = $1 AND estado IN ('submitting', 'unknown'))",
     )
     .bind(empresa_id)

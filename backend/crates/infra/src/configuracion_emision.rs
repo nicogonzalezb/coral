@@ -58,6 +58,7 @@ pub struct ConfiguracionEmision {
     pub matias_client_uuid: Option<String>,
     pub resolucion: Option<ResolucionEmpresa>,
     pub resolucion_nota_credito: Option<ResolucionEmpresa>,
+    pub resolucion_nota_debito: Option<ResolucionEmpresa>,
     pub tiene_token_matias: bool,
 }
 
@@ -91,6 +92,9 @@ async fn consultar_empresa_emision(
                 e.resolucion_nc_numero, e.resolucion_nc_prefijo,
                 e.resolucion_nc_rango_desde, e.resolucion_nc_rango_hasta,
                 e.resolucion_nc_fecha_desde, e.resolucion_nc_fecha_hasta,
+                e.resolucion_nd_numero, e.resolucion_nd_prefijo,
+                e.resolucion_nd_rango_desde, e.resolucion_nd_rango_hasta,
+                e.resolucion_nd_fecha_desde, e.resolucion_nd_fecha_hasta,
                 EXISTS (
                     SELECT 1 FROM secretos_empresa s
                     WHERE s.empresa_id = e.id AND s.tipo = $2
@@ -129,6 +133,7 @@ fn log_config_emision_cargada(empresa_id: Uuid, config: &ConfiguracionEmision) {
         empresa_id = %empresa_id,
         tiene_resolucion = config.resolucion.is_some(),
         tiene_resolucion_nota_credito = config.resolucion_nota_credito.is_some(),
+        tiene_resolucion_nota_debito = config.resolucion_nota_debito.is_some(),
         tiene_token_matias = config.tiene_token_matias,
         "configuracion de emision cargada"
     );
@@ -142,6 +147,7 @@ fn mapear_configuracion(
     let matias_uuid: Option<Uuid> = fila.try_get("matias_client_uuid")?;
     let resolucion = leer_resolucion(fila)?;
     let resolucion_nota_credito = leer_resolucion_nota_credito(fila)?;
+    let resolucion_nota_debito = leer_resolucion_nota_debito(fila)?;
     Ok(ConfiguracionEmision {
         empresa_id,
         nit: fila.try_get("nit")?,
@@ -151,6 +157,7 @@ fn mapear_configuracion(
         matias_client_uuid: matias_uuid.map(|id| id.to_string()),
         resolucion,
         resolucion_nota_credito,
+        resolucion_nota_debito,
         tiene_token_matias: fila.try_get("tiene_token_matias")?,
     })
 }
@@ -170,6 +177,20 @@ fn leer_resolucion_nota_credito(
         rango_hasta: fila.try_get("resolucion_nc_rango_hasta")?,
         fecha_desde: fila.try_get("resolucion_nc_fecha_desde")?,
         fecha_hasta: fila.try_get("resolucion_nc_fecha_hasta")?,
+    };
+    Ok(resolucion_desde_campos(campos))
+}
+
+fn leer_resolucion_nota_debito(
+    fila: &sqlx::postgres::PgRow,
+) -> Result<Option<ResolucionEmpresa>, InfraError> {
+    let campos = CamposResolucion {
+        numero: fila.try_get("resolucion_nd_numero")?,
+        prefijo: fila.try_get("resolucion_nd_prefijo")?,
+        rango_desde: fila.try_get("resolucion_nd_rango_desde")?,
+        rango_hasta: fila.try_get("resolucion_nd_rango_hasta")?,
+        fecha_desde: fila.try_get("resolucion_nd_fecha_desde")?,
+        fecha_hasta: fila.try_get("resolucion_nd_fecha_hasta")?,
     };
     Ok(resolucion_desde_campos(campos))
 }

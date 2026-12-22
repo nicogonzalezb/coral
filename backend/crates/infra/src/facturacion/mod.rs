@@ -57,10 +57,34 @@ impl fmt::Debug for SolicitudEmisionNotaCredito {
     }
 }
 
+#[derive(Clone)]
+pub struct SolicitudEmisionNotaDebito {
+    pub nota_debito_id: Uuid,
+    pub empresa_id: Uuid,
+    pub motivo_correccion_id: String,
+    pub observaciones: Option<String>,
+    pub referencia_factura: ReferenciaFacturaAutorizada,
+    pub borrador: Borrador,
+    pub totales: Totales,
+    pub resolucion: ResolucionEmpresa,
+    pub envio_anterior: Option<String>,
+}
+
+impl fmt::Debug for SolicitudEmisionNotaDebito {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SolicitudEmisionNotaDebito")
+            .field("nota_debito_id", &self.nota_debito_id)
+            .field("empresa_id", &self.empresa_id)
+            .field("motivo_correccion_id", &self.motivo_correccion_id)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TipoEmisionPreparada {
     Factura,
     NotaCredito,
+    NotaDebito,
 }
 
 #[derive(Clone)]
@@ -114,6 +138,21 @@ impl EmisionPreparada {
         Self {
             tipo: TipoEmisionPreparada::NotaCredito,
             factura_id: nota_credito_id,
+            empresa_id,
+            impuesto_calculado,
+            cuerpo_json: br#"{"prueba":true}"#.to_vec(),
+            envio_anterior: None,
+        }
+    }
+
+    pub fn para_pruebas_nota_debito(
+        nota_debito_id: Uuid,
+        empresa_id: Uuid,
+        impuesto_calculado: rust_decimal::Decimal,
+    ) -> Self {
+        Self {
+            tipo: TipoEmisionPreparada::NotaDebito,
+            factura_id: nota_debito_id,
             empresa_id,
             impuesto_calculado,
             cuerpo_json: br#"{"prueba":true}"#.to_vec(),
@@ -653,6 +692,11 @@ pub trait ProveedorFacturacion: Send + Sync {
     async fn preparar_emision_nota_credito(
         &self,
         solicitud: &SolicitudEmisionNotaCredito,
+    ) -> Result<EmisionPreparada, ErrorProveedor>;
+
+    async fn preparar_emision_nota_debito(
+        &self,
+        solicitud: &SolicitudEmisionNotaDebito,
     ) -> Result<EmisionPreparada, ErrorProveedor>;
 
     async fn emitir(&self, preparada: &EmisionPreparada) -> ResultadoEmision;

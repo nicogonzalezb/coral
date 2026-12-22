@@ -124,6 +124,34 @@ export interface CreditNoteInput {
   observations?: string | null;
   payload: Draft;
 }
+export interface DebitNote {
+  id: string;
+  invoice_id: string;
+  status: Status;
+  correction_reason_id: string;
+  observations?: string | null;
+  number?: string | null;
+  cude?: string | null;
+  payload: Draft;
+  totals: Totals;
+  provider_message?: string | null;
+  documents?: { pdf: boolean; xml: boolean };
+  result_code?: string | null;
+  validation_errors?: string[];
+  content_locked?: boolean;
+  issued_at?: string | null;
+  created_at: string;
+}
+export interface InvoiceDebitNotesResponse {
+  invoice_total: string;
+  debited_total: string;
+  items: DebitNote[];
+}
+export interface DebitNoteInput {
+  correction_reason_id: string;
+  observations?: string | null;
+  payload: Draft;
+}
 export interface ProviderHistoryRecord {
   provider_reference?: string | null;
   number?: string | null;
@@ -264,6 +292,74 @@ export function reconcileCreditNote(
 ): Promise<CreditNote> {
   return api<CreditNote>(
     `/companies/${encodeURIComponent(companyId)}/credit-notes/${encodeURIComponent(creditNoteId)}/reconcile`,
+    {
+      method: "POST",
+      body: JSON.stringify({}),
+    },
+  );
+}
+export function listInvoiceDebitNotes(
+  companyId: string,
+  invoiceId: string,
+): Promise<InvoiceDebitNotesResponse> {
+  return api<InvoiceDebitNotesResponse>(
+    `/companies/${encodeURIComponent(companyId)}/invoices/${encodeURIComponent(invoiceId)}/debit-notes`,
+  );
+}
+export function createDebitNote(
+  companyId: string,
+  invoiceId: string,
+  input: DebitNoteInput,
+): Promise<DebitNote> {
+  return api<DebitNote>(
+    `/companies/${encodeURIComponent(companyId)}/invoices/${encodeURIComponent(invoiceId)}/debit-notes`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+export function getDebitNote(
+  companyId: string,
+  debitNoteId: string,
+): Promise<DebitNote> {
+  return api<DebitNote>(
+    `/companies/${encodeURIComponent(companyId)}/debit-notes/${encodeURIComponent(debitNoteId)}`,
+  );
+}
+export function updateDebitNote(
+  companyId: string,
+  debitNoteId: string,
+  input: DebitNoteInput,
+): Promise<DebitNote> {
+  return api<DebitNote>(
+    `/companies/${encodeURIComponent(companyId)}/debit-notes/${encodeURIComponent(debitNoteId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+}
+export function issueDebitNote(
+  companyId: string,
+  debitNoteId: string,
+  idempotencyKey: string,
+): Promise<DebitNote> {
+  return api<DebitNote>(
+    `/companies/${encodeURIComponent(companyId)}/debit-notes/${encodeURIComponent(debitNoteId)}/issue`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({}),
+    },
+  );
+}
+export function reconcileDebitNote(
+  companyId: string,
+  debitNoteId: string,
+): Promise<DebitNote> {
+  return api<DebitNote>(
+    `/companies/${encodeURIComponent(companyId)}/debit-notes/${encodeURIComponent(debitNoteId)}/reconcile`,
     {
       method: "POST",
       body: JSON.stringify({}),
