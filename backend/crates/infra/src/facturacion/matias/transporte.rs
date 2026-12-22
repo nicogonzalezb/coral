@@ -118,6 +118,13 @@ impl ClienteMatias {
         serde_json::from_slice(&resp.cuerpo).map_err(|_| ErrorProveedor::RespuestaInvalida)
     }
 
+    pub(super) async fn enviar_publico(
+        &self,
+        peticion: &mut Peticion,
+    ) -> Result<RespuestaHttp, ErrorProveedor> {
+        self.enviar_interno(peticion, false).await
+    }
+
     pub(super) async fn enviar(
         &self,
         peticion: &mut Peticion,

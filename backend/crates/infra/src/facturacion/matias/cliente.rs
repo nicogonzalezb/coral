@@ -17,8 +17,9 @@ use url::Host;
 use uuid::Uuid;
 
 use super::super::{
-    EmisionPreparada, ErrorProveedor, EstadoRemoto, MotivoNoEnvio, OpcionesDescarga,
-    ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision, SolicitudEmision, TipoDocumento,
+    EmisionPreparada, ErrorProveedor, EstadoRemoto, MotivoCorreccion, MotivoNoEnvio,
+    OpcionesDescarga, ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision,
+    SolicitudEmision, TipoDocumento,
 };
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::catalogos::codigo_dian_documento_ui;
@@ -28,6 +29,7 @@ use super::estado_dian::consultar_estado_dian;
 use super::estado_interno::consultar_estado_interno;
 use super::historial::consultar_historial;
 use super::limite::LimitadorMatias;
+use super::motivos_correccion::consultar_motivos_correccion;
 use super::payload::construir_cuerpo_emision;
 use super::respuestas::{
     clasificar_emision_http, consulta_indica_ausencia, desconocida_emision, estado_desde_registro,
@@ -48,7 +50,7 @@ pub struct ClienteMatias {
     pub(super) http: reqwest::Client,
     pub(super) limitador: LimitadorMatias,
     client_uuid: Option<String>,
-    catalogos: Arc<tokio::sync::Mutex<CacheCatalogosMatias>>,
+    pub(super) catalogos: Arc<tokio::sync::Mutex<CacheCatalogosMatias>>,
 }
 
 impl fmt::Debug for ClienteMatias {
@@ -224,6 +226,13 @@ impl ClienteMatias {
         let mut peticion = Peticion::get(operacion, ruta, ruta);
         self.ejecutar_publico(&mut peticion).await
     }
+
+    pub async fn consultar_motivos_correccion(
+        &self,
+        document_id: Option<i64>,
+    ) -> Result<Vec<MotivoCorreccion>, ErrorProveedor> {
+        consultar_motivos_correccion(self, document_id).await
+    }
 }
 
 #[async_trait]
@@ -356,6 +365,13 @@ impl ProveedorFacturacion for ClienteMatias {
         destinatarios: &[String],
     ) -> Result<Option<super::super::ResultadoReenvioCorreo>, ErrorProveedor> {
         reenviar_correo(self, track_id, destinatarios).await
+    }
+
+    async fn consultar_motivos_correccion(
+        &self,
+        document_id: Option<i64>,
+    ) -> Result<Vec<MotivoCorreccion>, ErrorProveedor> {
+        Self::consultar_motivos_correccion(self, document_id).await
     }
 }
 

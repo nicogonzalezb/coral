@@ -15,6 +15,7 @@ mod evento_pendiente;
 mod historial;
 mod idempotencia;
 mod liberacion;
+mod motivos_correccion;
 mod proveedor_api;
 mod respuesta_factura;
 mod respuestas;
@@ -36,6 +37,7 @@ use estado_dian::estado_dian;
 use estado_proveedor::estado_proveedor;
 use historial::historial_proveedor;
 use liberacion::liberar_factura;
+use motivos_correccion::motivos_correccion;
 use ultimo_documento::ultimo_documento_proveedor;
 
 pub fn rutas_facturas() -> Router<AppState> {
@@ -59,6 +61,10 @@ pub fn rutas_facturas() -> Router<AppState> {
         .route(
             "/companies/{company_id}/invoices/dian-status/{track_id}",
             get(estado_dian),
+        )
+        .route(
+            "/companies/{company_id}/catalogs/correction-notes",
+            get(motivos_correccion),
         )
         .route(
             "/companies/{company_id}/invoices/calculate",

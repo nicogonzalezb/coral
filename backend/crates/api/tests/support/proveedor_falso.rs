@@ -6,9 +6,9 @@ use async_trait::async_trait;
 use coral_infra::facturacion::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, DatosAutorizacion, Documento, EmisionPreparada,
     ErrorProveedor, EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FabricaProveedor,
-    FiltroHistorial, OpcionesDescarga, PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento,
-    RegistroHistorial, ResultadoEmision, ResultadoReenvioCorreo, SolicitudEmision, TipoDocumento,
-    TokenCandidato, UltimoDocumentoValido,
+    FiltroHistorial, MotivoCorreccion, OpcionesDescarga, PaginaHistorial, ProveedorFacturacion,
+    ReferenciaDocumento, RegistroHistorial, ResultadoEmision, ResultadoReenvioCorreo,
+    SolicitudEmision, TipoDocumento, TokenCandidato, UltimoDocumentoValido,
 };
 use uuid::Uuid;
 
@@ -24,6 +24,7 @@ pub struct ContadoresProveedor {
     pub descargar_documento: AtomicUsize,
     pub historial: AtomicUsize,
     pub reenviar_correo: AtomicUsize,
+    pub consultar_motivos_correccion: AtomicUsize,
     pub nit_titular: AtomicUsize,
 }
 
@@ -50,6 +51,8 @@ pub struct EstadoProveedorFalso {
     pub historial_respuesta: Mutex<Result<PaginaHistorial, ErrorProveedor>>,
     pub reenvios_correo: Mutex<Vec<(String, Vec<String>)>>,
     pub reenviar_correo_colas: Mutex<Vec<Result<Option<ResultadoReenvioCorreo>, ErrorProveedor>>>,
+    pub motivos_correccion_colas: Mutex<Vec<Result<Vec<MotivoCorreccion>, ErrorProveedor>>>,
+    pub consultas_motivos_correccion: Mutex<Vec<Option<i64>>>,
 }
 
 impl EstadoProveedorFalso {
@@ -77,6 +80,8 @@ impl EstadoProveedorFalso {
             historial_respuesta: Mutex::new(Ok(pagina_historial_vacia())),
             reenvios_correo: Mutex::new(Vec::new()),
             reenviar_correo_colas: Mutex::new(Vec::new()),
+            motivos_correccion_colas: Mutex::new(Vec::new()),
+            consultas_motivos_correccion: Mutex::new(Vec::new()),
         })
     }
 
@@ -318,6 +323,30 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
         }
         cola.remove(0)
     }
+
+    async fn consultar_motivos_correccion(
+        &self,
+        document_id: Option<i64>,
+    ) -> Result<Vec<MotivoCorreccion>, ErrorProveedor> {
+        self.estado
+            .contadores
+            .consultar_motivos_correccion
+            .fetch_add(1, Ordering::SeqCst);
+        self.estado
+            .consultas_motivos_correccion
+            .lock()
+            .unwrap()
+            .push(document_id);
+        let mut cola = self.estado.motivos_correccion_colas.lock().unwrap();
+        if !cola.is_empty() {
+            return cola.remove(0);
+        }
+        let todos = motivos_correccion_default();
+        Ok(match document_id {
+            Some(id) => todos.into_iter().filter(|m| m.document_id == id).collect(),
+            None => todos,
+        })
+    }
 }
 
 pub fn resultado_desconocido() -> ResultadoEmision {
@@ -408,6 +437,42 @@ fn clone_resultado_historial(
         Err(ErrorProveedor::CorreoRechazado) => Err(ErrorProveedor::CorreoRechazado),
         Err(ErrorProveedor::Prohibido) => Err(ErrorProveedor::Prohibido),
     }
+}
+
+fn motivos_correccion_default() -> Vec<MotivoCorreccion> {
+    vec![
+        MotivoCorreccion {
+            id: "1".to_owned(),
+            document_id: 5,
+            code: "1".to_owned(),
+            description: "Devolución parcial de los bienes y/o no aceptación parcial del servicio"
+                .to_owned(),
+        },
+        MotivoCorreccion {
+            id: "2".to_owned(),
+            document_id: 5,
+            code: "2".to_owned(),
+            description: "Anulación de factura electrónica".to_owned(),
+        },
+        MotivoCorreccion {
+            id: "6".to_owned(),
+            document_id: 4,
+            code: "1".to_owned(),
+            description: "Intereses".to_owned(),
+        },
+        MotivoCorreccion {
+            id: "10".to_owned(),
+            document_id: 94,
+            code: "1".to_owned(),
+            description: "Devolución parcial en documento soporte".to_owned(),
+        },
+        MotivoCorreccion {
+            id: "14".to_owned(),
+            document_id: 15,
+            code: "1".to_owned(),
+            description: "Anulación de documento equivalente".to_owned(),
+        },
+    ]
 }
 
 fn pagina_historial_vacia() -> PaginaHistorial {

@@ -176,6 +176,27 @@ impl MockMatias {
         self.cliente(empresa_id).con_ambiente_para_pruebas(ambiente)
     }
 
+    pub fn cliente_con_cache(
+        &self,
+        empresa_id: uuid::Uuid,
+        ambiente: coral_domain::Ambiente,
+        catalogos: Arc<tokio::sync::Mutex<CacheCatalogosMatias>>,
+    ) -> ClienteMatias {
+        let token = TokenMatias::nuevo(TOKEN_FALSO).expect("token falso válido");
+        let limitador = LimitadorMatias::nuevo();
+        ClienteMatias::con_url_para_pruebas_config(
+            &self.url_base,
+            empresa_id,
+            token,
+            limitador,
+            catalogos,
+            None,
+            Duration::from_millis(300),
+        )
+        .expect("cliente contra mock")
+        .con_ambiente_para_pruebas(ambiente)
+    }
+
     pub fn responder(&self, metodo: &str, ruta: &str, respuesta: Respuesta) {
         let mut interior = self.compartido.lock().expect("bloqueo del mock");
         interior

@@ -467,6 +467,14 @@ fn normalizar_identificador_numeracion(valor: &str) -> Option<String> {
 pub const MAX_DESTINATARIOS_CORREO: usize = 20;
 pub const MIN_LONGITUD_CADENA_CORREOS: usize = 11;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MotivoCorreccion {
+    pub id: String,
+    pub document_id: i64,
+    pub code: String,
+    pub description: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResultadoReenvioCorreo {
     pub recipients_count: usize,
@@ -631,6 +639,11 @@ pub trait ProveedorFacturacion: Send + Sync {
         track_id: &str,
         destinatarios: &[String],
     ) -> Result<Option<ResultadoReenvioCorreo>, ErrorProveedor>;
+
+    async fn consultar_motivos_correccion(
+        &self,
+        document_id: Option<i64>,
+    ) -> Result<Vec<MotivoCorreccion>, ErrorProveedor>;
 
     async fn nit_titular(&self) -> Result<String, ErrorProveedor>;
 }

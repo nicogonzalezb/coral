@@ -1,14 +1,16 @@
 mod matias;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use coral_infra::facturacion::matias::CacheCatalogosMatias;
 use coral_infra::facturacion::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, ErrorProveedor, EstadoRemoto,
-    EstadoValidacionMatias, FiltroHistorial, MotivoNoEnvio, NumeroConsultaEstado, OpcionesDescarga,
-    ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision, ResultadoReenvioCorreo,
-    TipoDocumento,
+    EstadoValidacionMatias, FiltroHistorial, MotivoCorreccion, MotivoNoEnvio, NumeroConsultaEstado,
+    OpcionesDescarga, ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision,
+    ResultadoReenvioCorreo, TipoDocumento,
 };
 use matias::cuerpos::{
     emision_autorizada, identidades, monedas, solicitud_dos_por_ciento_cinco, RUTA_EMISION,
@@ -3485,4 +3487,450 @@ async fn reenviar_correo_validacion_previa_no_hace_http() {
             && l.contains("operacion=\"reenviar_correo\"")
             && l.contains("motivo=\"destinatarios_invalidos\"")
     }));
+}
+
+fn catalogo_motivos_correccion_completo() -> String {
+    json!({
+        "success": true,
+        "dataRecords": {
+            "data": [
+                {
+                    "id": 1,
+                    "document_id": 5,
+                    "code": 1,
+                    "description": "Devolución parcial de los bienes",
+                    "document": { "id": 5, "name": "Nota Crédito" }
+                },
+                {
+                    "id": "2",
+                    "document_id": "4",
+                    "code": "1",
+                    "description": "Intereses",
+                    "document": { "id": 4, "name": "Nota Débito" }
+                },
+                {
+                    "id": 3,
+                    "document_id": 94,
+                    "code": "2",
+                    "description": "Anulación de documento soporte",
+                    "document": { "id": 94, "name": "Nota de Ajuste DS" }
+                },
+                {
+                    "id": "4",
+                    "document_id": "15",
+                    "code": 3,
+                    "description": "Rebaja o descuento parcial o total",
+                    "document": { "id": 15, "name": "Nota Crédito POS" }
+                }
+            ]
+        }
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn motivos_correccion_filtra_por_document_id_y_preserva_campos() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(&catalogo_motivos_correccion_completo()),
+    );
+
+    let todos = cliente
+        .consultar_motivos_correccion(None)
+        .await
+        .expect("consulta completa");
+    assert_eq!(
+        todos,
+        vec![
+            MotivoCorreccion {
+                id: "1".to_owned(),
+                document_id: 5,
+                code: "1".to_owned(),
+                description: "Devolución parcial de los bienes".to_owned(),
+            },
+            MotivoCorreccion {
+                id: "2".to_owned(),
+                document_id: 4,
+                code: "1".to_owned(),
+                description: "Intereses".to_owned(),
+            },
+            MotivoCorreccion {
+                id: "3".to_owned(),
+                document_id: 94,
+                code: "2".to_owned(),
+                description: "Anulación de documento soporte".to_owned(),
+            },
+            MotivoCorreccion {
+                id: "4".to_owned(),
+                document_id: 15,
+                code: "3".to_owned(),
+                description: "Rebaja o descuento parcial o total".to_owned(),
+            },
+        ]
+    );
+
+    for (doc_id, esperado_id) in [(5, "1"), (4, "2"), (94, "3"), (15, "4")] {
+        let filtrados = cliente
+            .consultar_motivos_correccion(Some(doc_id))
+            .await
+            .expect("consulta filtrada");
+        assert_eq!(filtrados.len(), 1);
+        assert_eq!(filtrados[0].id, esperado_id);
+        assert_eq!(filtrados[0].document_id, doc_id);
+    }
+
+    assert_eq!(mock.llamadas("GET", "/correction-notes"), 1);
+}
+
+#[tokio::test]
+async fn motivos_correccion_es_publico_sin_autorizacion_ni_client_uuid() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente_config(empresa_id, Some("client-uuid-prueba".to_owned()));
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(&catalogo_motivos_correccion_completo()),
+    );
+
+    let motivos = ProveedorFacturacion::consultar_motivos_correccion(&cliente, Some(5))
+        .await
+        .expect("consulta publica");
+    assert_eq!(motivos.len(), 1);
+
+    let peticiones = mock.peticiones_de("GET", "/correction-notes");
+    assert_eq!(peticiones.len(), 1);
+    assert!(peticiones[0].autorizacion.is_none());
+    assert!(peticiones[0].consulta.is_none());
+}
+
+#[tokio::test]
+async fn motivos_correccion_lista_vacia_es_valida() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente(Uuid::new_v4());
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(r#"{"success":true,"dataRecords":{"data":[]}}"#),
+    );
+
+    let motivos = cliente
+        .consultar_motivos_correccion(None)
+        .await
+        .expect("lista vacia");
+    assert!(motivos.is_empty());
+    assert_eq!(mock.llamadas("GET", "/correction-notes"), 1);
+}
+
+#[tokio::test]
+async fn motivos_correccion_cachea_por_ambiente_sin_repetir_http() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente_hab = mock.cliente_con_ambiente(empresa_id, coral_domain::Ambiente::Habilitacion);
+
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(
+            r#"{"success":true,"dataRecords":{"data":[{"id":1,"document_id":5,"code":"1","description":"Hab NC"}]}}"#,
+        ),
+    );
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(
+            r#"{"success":true,"dataRecords":{"data":[{"id":9,"document_id":4,"code":"9","description":"Prod ND"}]}}"#,
+        ),
+    );
+
+    let hab_primera = cliente_hab
+        .consultar_motivos_correccion(Some(5))
+        .await
+        .expect("habilitacion primera");
+    assert_eq!(hab_primera.len(), 1);
+    assert_eq!(hab_primera[0].description, "Hab NC");
+    assert_eq!(mock.llamadas("GET", "/correction-notes"), 1);
+
+    let hab_segunda = cliente_hab
+        .consultar_motivos_correccion(None)
+        .await
+        .expect("habilitacion desde cache");
+    assert_eq!(hab_segunda.len(), 1);
+    assert_eq!(mock.llamadas("GET", "/correction-notes"), 1);
+
+    let cliente_prod = cliente_hab.con_ambiente_para_pruebas(coral_domain::Ambiente::Produccion);
+    let prod_primera = cliente_prod
+        .consultar_motivos_correccion(Some(4))
+        .await
+        .expect("produccion primera");
+    assert_eq!(prod_primera.len(), 1);
+    assert_eq!(prod_primera[0].description, "Prod ND");
+    assert_eq!(mock.llamadas("GET", "/correction-notes"), 2);
+
+    let prod_segunda = cliente_prod
+        .consultar_motivos_correccion(None)
+        .await
+        .expect("produccion desde cache");
+    assert_eq!(prod_segunda.len(), 1);
+    assert_eq!(mock.llamadas("GET", "/correction-notes"), 2);
+}
+
+#[tokio::test]
+async fn motivos_correccion_mapea_errores_y_no_los_cachea() {
+    let logs = captura_global();
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cliente = mock.cliente(empresa_id);
+
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::estado(429, "{}").con_cabecera("Retry-After", "37"),
+    );
+    let err_429 = cliente
+        .consultar_motivos_correccion(None)
+        .await
+        .expect_err("429");
+    assert!(matches!(
+        err_429,
+        ErrorProveedor::Limite {
+            retry_after_secs: Some(37)
+        }
+    ));
+
+    mock.responder("GET", "/correction-notes", Respuesta::estado(500, "{}"));
+    assert!(matches!(
+        cliente.consultar_motivos_correccion(None).await,
+        Err(ErrorProveedor::NoDisponible)
+    ));
+
+    mock.responder("GET", "/correction-notes", Respuesta::estado(503, "{}"));
+    assert!(matches!(
+        cliente.consultar_motivos_correccion(None).await,
+        Err(ErrorProveedor::NoDisponible)
+    ));
+
+    mock.responder("GET", "/correction-notes", Respuesta::estado(401, "{}"));
+    assert!(matches!(
+        cliente.consultar_motivos_correccion(None).await,
+        Err(ErrorProveedor::TokenInvalido)
+    ));
+
+    mock.responder("GET", "/correction-notes", Respuesta::estado(403, "{}"));
+    assert!(matches!(
+        cliente.consultar_motivos_correccion(None).await,
+        Err(ErrorProveedor::TokenInvalido)
+    ));
+
+    mock.responder("GET", "/correction-notes", Respuesta::ok("no-es-json"));
+    assert!(matches!(
+        cliente.consultar_motivos_correccion(None).await,
+        Err(ErrorProveedor::RespuestaInvalida)
+    ));
+
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(r#"{"success":true,"dataRecords":{}}"#),
+    );
+    assert!(matches!(
+        cliente.consultar_motivos_correccion(None).await,
+        Err(ErrorProveedor::RespuestaInvalida)
+    ));
+
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(r#"{"success":true,"dataRecords":{"data":[{"id":1,"document_id":5}]}}"#),
+    );
+    assert!(matches!(
+        cliente.consultar_motivos_correccion(None).await,
+        Err(ErrorProveedor::RespuestaInvalida)
+    ));
+
+    let limite_excedido = 1024 * 1024 + 1;
+    let marca_secreta = "SECRETO_MOTIVOS_EXCESIVO_991";
+    let descripcion_larga = format!("{marca_secreta}-{}", "x".repeat(limite_excedido));
+    let cuerpo_excesivo = json!({
+        "success": true,
+        "dataRecords": {
+            "data": [{
+                "id": 1,
+                "document_id": 5,
+                "code": "1",
+                "description": descripcion_larga
+            }]
+        }
+    })
+    .to_string();
+    serde_json::from_str::<Value>(&cuerpo_excesivo).expect("catalogo excesivo json valido");
+    assert!(cuerpo_excesivo.len() > 1024 * 1024);
+    mock.responder("GET", "/correction-notes", Respuesta::ok(&cuerpo_excesivo));
+    assert!(matches!(
+        cliente.consultar_motivos_correccion(None).await,
+        Err(ErrorProveedor::RespuestaInvalida)
+    ));
+
+    let marca_chunked = "SECRETO_MOTIVOS_CHUNKED_992";
+    let descripcion_chunked = format!("{marca_chunked}-{}", "y".repeat(limite_excedido));
+    let cuerpo_chunked = json!({
+        "success": true,
+        "dataRecords": {
+            "data": [{
+                "id": 2,
+                "document_id": 5,
+                "code": "2",
+                "description": descripcion_chunked
+            }]
+        }
+    })
+    .to_string();
+    serde_json::from_str::<Value>(&cuerpo_chunked).expect("catalogo chunked json valido");
+    assert!(cuerpo_chunked.len() > 1024 * 1024);
+    let chunks: Vec<Vec<u8>> = cuerpo_chunked
+        .as_bytes()
+        .chunks(256 * 1024)
+        .map(Vec::from)
+        .collect();
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok("").con_chunked(chunks),
+    );
+    assert!(matches!(
+        cliente.consultar_motivos_correccion(None).await,
+        Err(ErrorProveedor::RespuestaInvalida)
+    ));
+
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(&catalogo_motivos_correccion_completo()),
+    );
+    let recuperado = cliente
+        .consultar_motivos_correccion(Some(5))
+        .await
+        .expect("recupera tras errores no cacheados");
+    assert_eq!(recuperado.len(), 1);
+    assert_eq!(mock.llamadas("GET", "/correction-notes"), 11);
+
+    let texto_logs = logs.texto();
+    assert_sin_token(&texto_logs);
+    assert!(!texto_logs.contains(marca_secreta));
+    assert!(!texto_logs.contains(marca_chunked));
+}
+
+#[tokio::test]
+async fn motivos_correccion_cache_compartida_aisla_por_base_url_en_mismo_ambiente() {
+    let mock_a = MockMatias::iniciar().await;
+    let mock_b = MockMatias::iniciar().await;
+    let cache = Arc::new(tokio::sync::Mutex::new(CacheCatalogosMatias::default()));
+    let empresa_id = Uuid::new_v4();
+
+    let cliente_a = mock_a.cliente_con_cache(
+        empresa_id,
+        coral_domain::Ambiente::Produccion,
+        cache.clone(),
+    );
+    let cliente_b = mock_b.cliente_con_cache(empresa_id, coral_domain::Ambiente::Produccion, cache);
+
+    mock_a.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(
+            r#"{"success":true,"dataRecords":{"data":[{"id":1,"document_id":5,"code":"1","description":"Catalogo A"}]}}"#,
+        ),
+    );
+    mock_b.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(
+            r#"{"success":true,"dataRecords":{"data":[{"id":2,"document_id":5,"code":"2","description":"Catalogo B"}]}}"#,
+        ),
+    );
+
+    let primero_a = cliente_a
+        .consultar_motivos_correccion(Some(5))
+        .await
+        .expect("consulta servidor A");
+    assert_eq!(primero_a.len(), 1);
+    assert_eq!(primero_a[0].description, "Catalogo A");
+    assert_eq!(mock_a.llamadas("GET", "/correction-notes"), 1);
+    assert_eq!(mock_b.llamadas("GET", "/correction-notes"), 0);
+
+    let primero_b = cliente_b
+        .consultar_motivos_correccion(Some(5))
+        .await
+        .expect("consulta servidor B");
+    assert_eq!(primero_b.len(), 1);
+    assert_eq!(primero_b[0].description, "Catalogo B");
+    assert_eq!(mock_a.llamadas("GET", "/correction-notes"), 1);
+    assert_eq!(mock_b.llamadas("GET", "/correction-notes"), 1);
+
+    let segundo_a = cliente_a
+        .consultar_motivos_correccion(None)
+        .await
+        .expect("cache servidor A");
+    let segundo_b = cliente_b
+        .consultar_motivos_correccion(None)
+        .await
+        .expect("cache servidor B");
+    assert_eq!(segundo_a[0].description, "Catalogo A");
+    assert_eq!(segundo_b[0].description, "Catalogo B");
+    assert_eq!(mock_a.llamadas("GET", "/correction-notes"), 1);
+    assert_eq!(mock_b.llamadas("GET", "/correction-notes"), 1);
+}
+
+#[tokio::test]
+async fn motivos_correccion_caches_distintas_no_interfieren() {
+    let mock = MockMatias::iniciar().await;
+    let empresa_id = Uuid::new_v4();
+    let cache_1 = Arc::new(tokio::sync::Mutex::new(CacheCatalogosMatias::default()));
+    let cache_2 = Arc::new(tokio::sync::Mutex::new(CacheCatalogosMatias::default()));
+
+    let cliente_1 = mock.cliente_con_cache(empresa_id, coral_domain::Ambiente::Produccion, cache_1);
+    let cliente_2 = mock.cliente_con_cache(empresa_id, coral_domain::Ambiente::Produccion, cache_2);
+
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(
+            r#"{"success":true,"dataRecords":{"data":[{"id":10,"document_id":5,"code":"1","description":"Cache 1"}]}}"#,
+        ),
+    );
+    mock.responder(
+        "GET",
+        "/correction-notes",
+        Respuesta::ok(
+            r#"{"success":true,"dataRecords":{"data":[{"id":20,"document_id":5,"code":"2","description":"Cache 2"}]}}"#,
+        ),
+    );
+
+    let res_1 = cliente_1
+        .consultar_motivos_correccion(None)
+        .await
+        .expect("cliente 1");
+    let res_2 = cliente_2
+        .consultar_motivos_correccion(None)
+        .await
+        .expect("cliente 2");
+    assert_eq!(res_1[0].description, "Cache 1");
+    assert_eq!(res_2[0].description, "Cache 2");
+    assert_eq!(mock.llamadas("GET", "/correction-notes"), 2);
+
+    let res_1_cache = cliente_1
+        .consultar_motivos_correccion(None)
+        .await
+        .expect("cliente 1 cache");
+    let res_2_cache = cliente_2
+        .consultar_motivos_correccion(None)
+        .await
+        .expect("cliente 2 cache");
+    assert_eq!(res_1_cache[0].description, "Cache 1");
+    assert_eq!(res_2_cache[0].description, "Cache 2");
+    assert_eq!(mock.llamadas("GET", "/correction-notes"), 2);
 }
