@@ -57,6 +57,7 @@ pub struct ConfiguracionEmision {
     pub ambiente: Ambiente,
     pub matias_client_uuid: Option<String>,
     pub resolucion: Option<ResolucionEmpresa>,
+    pub resolucion_nota_credito: Option<ResolucionEmpresa>,
     pub tiene_token_matias: bool,
 }
 
@@ -87,6 +88,9 @@ async fn consultar_empresa_emision(
                 e.resolucion_numero, e.resolucion_prefijo,
                 e.resolucion_rango_desde, e.resolucion_rango_hasta,
                 e.resolucion_fecha_desde, e.resolucion_fecha_hasta,
+                e.resolucion_nc_numero, e.resolucion_nc_prefijo,
+                e.resolucion_nc_rango_desde, e.resolucion_nc_rango_hasta,
+                e.resolucion_nc_fecha_desde, e.resolucion_nc_fecha_hasta,
                 EXISTS (
                     SELECT 1 FROM secretos_empresa s
                     WHERE s.empresa_id = e.id AND s.tipo = $2
@@ -124,6 +128,7 @@ fn log_config_emision_cargada(empresa_id: Uuid, config: &ConfiguracionEmision) {
         operacion = "cargar_configuracion_emision",
         empresa_id = %empresa_id,
         tiene_resolucion = config.resolucion.is_some(),
+        tiene_resolucion_nota_credito = config.resolucion_nota_credito.is_some(),
         tiene_token_matias = config.tiene_token_matias,
         "configuracion de emision cargada"
     );
@@ -136,6 +141,7 @@ fn mapear_configuracion(
     let ambiente_db: String = fila.try_get("ambiente")?;
     let matias_uuid: Option<Uuid> = fila.try_get("matias_client_uuid")?;
     let resolucion = leer_resolucion(fila)?;
+    let resolucion_nota_credito = leer_resolucion_nota_credito(fila)?;
     Ok(ConfiguracionEmision {
         empresa_id,
         nit: fila.try_get("nit")?,
@@ -144,12 +150,27 @@ fn mapear_configuracion(
         ambiente: Ambiente::desde_db(&ambiente_db)?,
         matias_client_uuid: matias_uuid.map(|id| id.to_string()),
         resolucion,
+        resolucion_nota_credito,
         tiene_token_matias: fila.try_get("tiene_token_matias")?,
     })
 }
 
 fn leer_resolucion(fila: &sqlx::postgres::PgRow) -> Result<Option<ResolucionEmpresa>, InfraError> {
     let campos = campos_resolucion_fila(fila)?;
+    Ok(resolucion_desde_campos(campos))
+}
+
+fn leer_resolucion_nota_credito(
+    fila: &sqlx::postgres::PgRow,
+) -> Result<Option<ResolucionEmpresa>, InfraError> {
+    let campos = CamposResolucion {
+        numero: fila.try_get("resolucion_nc_numero")?,
+        prefijo: fila.try_get("resolucion_nc_prefijo")?,
+        rango_desde: fila.try_get("resolucion_nc_rango_desde")?,
+        rango_hasta: fila.try_get("resolucion_nc_rango_hasta")?,
+        fecha_desde: fila.try_get("resolucion_nc_fecha_desde")?,
+        fecha_hasta: fila.try_get("resolucion_nc_fecha_hasta")?,
+    };
     Ok(resolucion_desde_campos(campos))
 }
 

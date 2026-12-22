@@ -9,7 +9,9 @@ pub use escenario::{
     preparar_emision_con_espera, EscenarioEmision,
 };
 
-pub use emision_seed::{sembrar_resolucion_y_token, sembrar_solo_resolucion};
+pub use emision_seed::{
+    sembrar_resolucion_nota_credito, sembrar_resolucion_y_token, sembrar_solo_resolucion,
+};
 pub use proveedor_falso::{
     documento_attached_xml, documento_attached_zip, documento_pdf, emitir_autorizada_sin_cufe,
     resultado_autorizado_default, resultado_desconocido, resultado_iva_vacio, resultado_rechazado,
@@ -35,8 +37,11 @@ use coral_infra::configuracion_emision::{
 };
 use coral_infra::error::InfraError;
 use coral_infra::facturas::{
-    ActualizacionEmision, FacturaRegistro, IntentoVigente, RepositorioFacturas,
-    RepositorioFacturasPostgres, ResultadoActualizacion, ResultadoEdicion, ResultadoReserva,
+    ActualizacionEmision, FacturaRegistro, IntentoVigente, NotaCreditoRegistro, NuevaNotaCredito,
+    RepositorioFacturas, RepositorioFacturasPostgres, RepositorioNotasCredito,
+    RepositorioNotasCreditoPostgres, ResultadoActualizacion, ResultadoActualizacionNotaCredito,
+    ResultadoCrearNotaCredito, ResultadoEdicion, ResultadoEdicionNotaCredito, ResultadoReserva,
+    ResultadoReservaNotaCredito, ResumenNotasCreditoFactura,
 };
 use coral_infra::membresias::{PostgresRepositorioMembresias, RepositorioMembresias};
 use coral_infra::pruebas::preparar_pool_app as preparar_pool_app_pruebas;
@@ -144,6 +149,7 @@ pub fn estado_con_postgres(
         verificador_jwt: verificador,
         membresias: Arc::new(PostgresRepositorioMembresias::nuevo(pool.clone())),
         facturas: Arc::new(RepositorioFacturasPostgres::nuevo(pool.clone())),
+        notas_credito: Arc::new(RepositorioNotasCreditoPostgres::nuevo(pool.clone())),
         fabrica_proveedor: fabrica,
         configuracion_emision: Arc::new(PostgresRepositorioConfiguracionEmision::nuevo(pool)),
         administracion: None,
@@ -277,6 +283,100 @@ pub fn estado_falso_membresias(
             Ok(ResultadoActualizacion::NoEncontrada)
         }
     }
+    struct NotasCreditoVacio;
+    #[async_trait]
+    impl RepositorioNotasCredito for NotasCreditoVacio {
+        async fn listar_por_factura(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<ResumenNotasCreditoFactura>, InfraError> {
+            Ok(None)
+        }
+        async fn crear_borrador(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &NuevaNotaCredito,
+        ) -> Result<ResultadoCrearNotaCredito, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+        async fn obtener(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<NotaCreditoRegistro>, InfraError> {
+            Ok(None)
+        }
+        async fn reemplazar_borrador(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &NuevaNotaCredito,
+        ) -> Result<ResultadoEdicionNotaCredito, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+        async fn reservar_emision(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: DateTime<Utc>,
+        ) -> Result<ResultadoReservaNotaCredito, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+        async fn registrar_resultado_emision(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &ActualizacionEmision,
+        ) -> Result<ResultadoActualizacionNotaCredito, InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+        async fn registrar_evento(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+        ) -> Result<(), InfraError> {
+            Err(InfraError::PayloadInvalido)
+        }
+        async fn clave_ya_usada(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<bool, InfraError> {
+            Ok(false)
+        }
+        async fn intento_vigente(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<IntentoVigente>, InfraError> {
+            Ok(None)
+        }
+        async fn liberar_por_administrador(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<ResultadoActualizacionNotaCredito, InfraError> {
+            Ok(ResultadoActualizacionNotaCredito::NoEncontrada)
+        }
+    }
     struct ConfigVacia;
     #[async_trait]
     impl RepositorioConfiguracionEmision for ConfigVacia {
@@ -292,6 +392,7 @@ pub fn estado_falso_membresias(
         verificador_jwt: verificador,
         membresias: Arc::new(MembresiasMapa { datos }),
         facturas: Arc::new(FacturasVacio),
+        notas_credito: Arc::new(NotasCreditoVacio),
         fabrica_proveedor: FabricaProveedorFalsa::nueva(),
         configuracion_emision: Arc::new(ConfigVacia),
         administracion: None,

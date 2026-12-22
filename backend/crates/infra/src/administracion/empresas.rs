@@ -176,6 +176,7 @@ async fn reemplazar_empresa(
     datos: &DatosEmpresa,
 ) -> Result<(), ErrorAdministracion> {
     let resolucion = datos.resolution.as_ref();
+    let resolucion_nc = datos.credit_note_resolution.as_ref();
     sqlx::query(
         "UPDATE empresas SET
              nit = $2, dv = $3, razon_social = $4, ambiente = $5, regimen = $6,
@@ -183,7 +184,10 @@ async fn reemplazar_empresa(
              contacto_direccion = $10, maticerts_cuenta_id = $11,
              resolucion_numero = $12, resolucion_prefijo = $13,
              resolucion_rango_desde = $14, resolucion_rango_hasta = $15,
-             resolucion_fecha_desde = $16, resolucion_fecha_hasta = $17
+             resolucion_fecha_desde = $16, resolucion_fecha_hasta = $17,
+             resolucion_nc_numero = $18, resolucion_nc_prefijo = $19,
+             resolucion_nc_rango_desde = $20, resolucion_nc_rango_hasta = $21,
+             resolucion_nc_fecha_desde = $22, resolucion_nc_fecha_hasta = $23
          WHERE id = $1",
     )
     .bind(empresa_id)
@@ -203,6 +207,12 @@ async fn reemplazar_empresa(
     .bind(resolucion.map(|r| r.range_to))
     .bind(resolucion.map(|r| r.valid_from))
     .bind(resolucion.map(|r| r.valid_to))
+    .bind(resolucion_nc.map(|r| r.number.as_str()))
+    .bind(resolucion_nc.map(|r| r.prefix.as_str()))
+    .bind(resolucion_nc.map(|r| r.range_from))
+    .bind(resolucion_nc.map(|r| r.range_to))
+    .bind(resolucion_nc.map(|r| r.valid_from))
+    .bind(resolucion_nc.map(|r| r.valid_to))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -216,7 +226,9 @@ pub(super) async fn leer_empresa(
         "SELECT nit, dv, razon_social, ambiente, regimen, logo_url, contacto_email,
                 contacto_telefono, contacto_direccion, maticerts_cuenta_id,
                 resolucion_numero, resolucion_prefijo, resolucion_rango_desde,
-                resolucion_rango_hasta, resolucion_fecha_desde, resolucion_fecha_hasta
+                resolucion_rango_hasta, resolucion_fecha_desde, resolucion_fecha_hasta,
+                resolucion_nc_numero, resolucion_nc_prefijo, resolucion_nc_rango_desde,
+                resolucion_nc_rango_hasta, resolucion_nc_fecha_desde, resolucion_nc_fecha_hasta
          FROM empresas WHERE id = $1",
     )
     .bind(empresa_id)
@@ -238,19 +250,29 @@ pub(super) async fn leer_empresa(
             contact_phone: fila.try_get("contacto_telefono")?,
             contact_address: fila.try_get("contacto_direccion")?,
             maticerts_account_id: fila.try_get("maticerts_cuenta_id")?,
-            resolution: leer_resolucion(&fila)?,
+            resolution: leer_resolucion(&fila, "resolucion")?,
+            credit_note_resolution: leer_resolucion(&fila, "resolucion_nc")?,
         },
     })
 }
 
-fn leer_resolucion(fila: &PgRow) -> Result<Option<DatosResolucion>, ErrorAdministracion> {
+fn leer_resolucion(
+    fila: &PgRow,
+    prefijo_columna: &str,
+) -> Result<Option<DatosResolucion>, ErrorAdministracion> {
+    let numero = format!("{prefijo_columna}_numero");
+    let prefijo = format!("{prefijo_columna}_prefijo");
+    let rango_desde = format!("{prefijo_columna}_rango_desde");
+    let rango_hasta = format!("{prefijo_columna}_rango_hasta");
+    let fecha_desde = format!("{prefijo_columna}_fecha_desde");
+    let fecha_hasta = format!("{prefijo_columna}_fecha_hasta");
     let campos = (
-        fila.try_get("resolucion_numero")?,
-        fila.try_get("resolucion_prefijo")?,
-        fila.try_get("resolucion_rango_desde")?,
-        fila.try_get("resolucion_rango_hasta")?,
-        fila.try_get("resolucion_fecha_desde")?,
-        fila.try_get("resolucion_fecha_hasta")?,
+        fila.try_get(numero.as_str())?,
+        fila.try_get(prefijo.as_str())?,
+        fila.try_get(rango_desde.as_str())?,
+        fila.try_get(rango_hasta.as_str())?,
+        fila.try_get(fecha_desde.as_str())?,
+        fila.try_get(fecha_hasta.as_str())?,
     );
     Ok(match campos {
         (

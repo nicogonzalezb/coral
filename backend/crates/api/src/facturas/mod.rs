@@ -16,6 +16,7 @@ mod historial;
 mod idempotencia;
 mod liberacion;
 mod motivos_correccion;
+mod notas_credito;
 mod proveedor_api;
 mod respuesta_factura;
 mod respuestas;
@@ -38,6 +39,10 @@ use estado_proveedor::estado_proveedor;
 use historial::historial_proveedor;
 use liberacion::liberar_factura;
 use motivos_correccion::motivos_correccion;
+use notas_credito::{
+    actualizar_nota_credito, conciliar_nota_credito, crear_nota_credito, emitir_nota_credito,
+    liberar_nota_credito, listar_notas_credito, obtener_nota_credito,
+};
 use ultimo_documento::ultimo_documento_proveedor;
 
 pub fn rutas_facturas() -> Router<AppState> {
@@ -91,7 +96,27 @@ pub fn rutas_facturas() -> Router<AppState> {
             get(descargar_documento),
         )
         .route(
+            "/companies/{company_id}/invoices/{invoice_id}/credit-notes",
+            get(listar_notas_credito).post(crear_nota_credito),
+        )
+        .route(
             "/companies/{company_id}/invoices/{invoice_id}",
             get(obtener_factura).patch(actualizar_factura),
+        )
+        .route(
+            "/companies/{company_id}/credit-notes/{credit_note_id}/issue",
+            post(emitir_nota_credito),
+        )
+        .route(
+            "/companies/{company_id}/credit-notes/{credit_note_id}/reconcile",
+            post(conciliar_nota_credito),
+        )
+        .route(
+            "/companies/{company_id}/credit-notes/{credit_note_id}/release",
+            post(liberar_nota_credito),
+        )
+        .route(
+            "/companies/{company_id}/credit-notes/{credit_note_id}",
+            get(obtener_nota_credito).patch(actualizar_nota_credito),
         )
 }

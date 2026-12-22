@@ -53,3 +53,27 @@ pub async fn sembrar_solo_resolucion(admin: &PgPool, empresa_id: Uuid) {
     .await
     .expect("resolucion sin token");
 }
+
+pub async fn sembrar_resolucion_nota_credito(
+    admin: &PgPool,
+    empresa_id: Uuid,
+    numero: &str,
+    prefijo: &str,
+) {
+    sqlx::query(
+        "UPDATE empresas SET resolucion_nc_numero = $2, resolucion_nc_prefijo = $3,
+         resolucion_nc_rango_desde = $4, resolucion_nc_rango_hasta = $5,
+         resolucion_nc_fecha_desde = $6, resolucion_nc_fecha_hasta = $7
+         WHERE id = $1",
+    )
+    .bind(empresa_id)
+    .bind(numero)
+    .bind(prefijo)
+    .bind(1_i64)
+    .bind(5000_i64)
+    .bind(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap())
+    .bind(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap())
+    .execute(admin)
+    .await
+    .expect("resolucion nota credito");
+}

@@ -47,3 +47,5 @@ pub const ID_REGIMEN_CONTABLE: i64 = 2;
 pub const ID_NIVEL_FISCAL: i64 = 5;
 pub const ID_OPERACION_ESTANDAR: i64 = 1;
 pub const ID_TIPO_DOCUMENTO_FEV: i64 = 7;
+pub(super) const ID_TIPO_DOCUMENTO_NC: i64 = 5;
+pub(super) const ID_OPERACION_NC_FEV: i64 = 12;

@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::super::{
     EmisionPreparada, ErrorProveedor, EstadoRemoto, MotivoCorreccion, MotivoNoEnvio,
     OpcionesDescarga, ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision,
-    SolicitudEmision, TipoDocumento,
+    SolicitudEmision, SolicitudEmisionNotaCredito, TipoDocumento, TipoEmisionPreparada,
 };
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::catalogos::codigo_dian_documento_ui;
@@ -30,7 +30,7 @@ use super::estado_interno::consultar_estado_interno;
 use super::historial::consultar_historial;
 use super::limite::LimitadorMatias;
 use super::motivos_correccion::consultar_motivos_correccion;
-use super::payload::construir_cuerpo_emision;
+use super::payload::{construir_cuerpo_emision, construir_cuerpo_emision_nota_credito};
 use super::respuestas::{
     clasificar_emision_http, consulta_indica_ausencia, desconocida_emision, estado_desde_registro,
     registro_desde_consulta,
@@ -149,19 +149,34 @@ impl ClienteMatias {
 
     fn peticion_de_emision(&self, preparada: &EmisionPreparada) -> Peticion {
         let cuerpo = preparada.cuerpo_json.clone();
-        match &preparada.envio_anterior {
-            None => Peticion::post_json(
+        match (preparada.tipo, &preparada.envio_anterior) {
+            (TipoEmisionPreparada::Factura, None) => Peticion::post_json(
                 "emitir_factura",
                 "/auto-increment/invoices",
                 self.ruta_privada("/auto-increment/invoices"),
                 cuerpo,
             ),
-            Some(envio) => {
+            (TipoEmisionPreparada::Factura, Some(envio)) => {
                 let envio: String = form_urlencoded::byte_serialize(envio.as_bytes()).collect();
                 Peticion::patch_json(
                     "reenviar_factura",
                     "/auto-increment/invoices/{uuid}",
                     self.ruta_privada(&format!("/auto-increment/invoices/{envio}")),
+                    cuerpo,
+                )
+            }
+            (TipoEmisionPreparada::NotaCredito, None) => Peticion::post_json(
+                "emitir_nota_credito",
+                "/auto-increment/credit-notes",
+                self.ruta_privada("/auto-increment/credit-notes"),
+                cuerpo,
+            ),
+            (TipoEmisionPreparada::NotaCredito, Some(envio)) => {
+                let envio: String = form_urlencoded::byte_serialize(envio.as_bytes()).collect();
+                Peticion::patch_json(
+                    "reenviar_nota_credito",
+                    "/auto-increment/credit-notes/{uuid}",
+                    self.ruta_privada(&format!("/auto-increment/credit-notes/{envio}")),
                     cuerpo,
                 )
             }
@@ -260,7 +275,34 @@ impl ProveedorFacturacion for ClienteMatias {
             "emisión preparada sin solicitud HTTP de emisión"
         );
         Ok(EmisionPreparada {
+            tipo: TipoEmisionPreparada::Factura,
             factura_id: solicitud.factura_id,
+            empresa_id: solicitud.empresa_id,
+            impuesto_calculado: solicitud.totales.impuesto,
+            cuerpo_json,
+            envio_anterior: solicitud.envio_anterior.clone(),
+        })
+    }
+
+    async fn preparar_emision_nota_credito(
+        &self,
+        solicitud: &SolicitudEmisionNotaCredito,
+    ) -> Result<EmisionPreparada, ErrorProveedor> {
+        let currency_id = self.id_moneda_cop().await?;
+        let identity_id = self
+            .id_documento_identidad(&solicitud.borrador.customer.document_type)
+            .await?;
+        let cuerpo_json =
+            construir_cuerpo_emision_nota_credito(solicitud, &currency_id, &identity_id)?;
+        tracing::info!(
+            operacion = "preparar_emision_nota_credito",
+            nota_credito_id = %solicitud.nota_credito_id,
+            empresa_id = %solicitud.empresa_id,
+            "emisión de nota crédito preparada sin solicitud HTTP de emisión"
+        );
+        Ok(EmisionPreparada {
+            tipo: TipoEmisionPreparada::NotaCredito,
+            factura_id: solicitud.nota_credito_id,
             empresa_id: solicitud.empresa_id,
             impuesto_calculado: solicitud.totales.impuesto,
             cuerpo_json,

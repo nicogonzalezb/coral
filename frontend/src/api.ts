@@ -85,6 +85,45 @@ export interface Invoice {
   validation_errors?: string[];
   content_locked?: boolean;
 }
+export interface CorrectionReason {
+  id: string;
+  document_id: number;
+  code: string;
+  description: string;
+}
+export interface CorrectionReasonsResponse {
+  document_id: number | null;
+  items: CorrectionReason[];
+}
+export interface CreditNote {
+  id: string;
+  invoice_id: string;
+  status: Status;
+  correction_reason_id: string;
+  observations?: string | null;
+  number?: string | null;
+  cude?: string | null;
+  payload: Draft;
+  totals: Totals;
+  provider_message?: string | null;
+  documents?: { pdf: boolean; xml: boolean };
+  result_code?: string | null;
+  validation_errors?: string[];
+  content_locked?: boolean;
+  issued_at?: string | null;
+  created_at: string;
+}
+export interface InvoiceCreditNotesResponse {
+  invoice_total: string;
+  credited_total: string;
+  available_balance: string;
+  items: CreditNote[];
+}
+export interface CreditNoteInput {
+  correction_reason_id: string;
+  observations?: string | null;
+  payload: Draft;
+}
 export interface ProviderHistoryRecord {
   provider_reference?: string | null;
   number?: string | null;
@@ -170,6 +209,74 @@ export async function downloadDocument(
   anchor.download = `factura-${id}.${format}`;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+export function listInvoiceCreditNotes(
+  companyId: string,
+  invoiceId: string,
+): Promise<InvoiceCreditNotesResponse> {
+  return api<InvoiceCreditNotesResponse>(
+    `/companies/${encodeURIComponent(companyId)}/invoices/${encodeURIComponent(invoiceId)}/credit-notes`,
+  );
+}
+export function createCreditNote(
+  companyId: string,
+  invoiceId: string,
+  input: CreditNoteInput,
+): Promise<CreditNote> {
+  return api<CreditNote>(
+    `/companies/${encodeURIComponent(companyId)}/invoices/${encodeURIComponent(invoiceId)}/credit-notes`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+export function updateCreditNote(
+  companyId: string,
+  creditNoteId: string,
+  input: CreditNoteInput,
+): Promise<CreditNote> {
+  return api<CreditNote>(
+    `/companies/${encodeURIComponent(companyId)}/credit-notes/${encodeURIComponent(creditNoteId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+}
+export function issueCreditNote(
+  companyId: string,
+  creditNoteId: string,
+  idempotencyKey: string,
+): Promise<CreditNote> {
+  return api<CreditNote>(
+    `/companies/${encodeURIComponent(companyId)}/credit-notes/${encodeURIComponent(creditNoteId)}/issue`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({}),
+    },
+  );
+}
+export function reconcileCreditNote(
+  companyId: string,
+  creditNoteId: string,
+): Promise<CreditNote> {
+  return api<CreditNote>(
+    `/companies/${encodeURIComponent(companyId)}/credit-notes/${encodeURIComponent(creditNoteId)}/reconcile`,
+    {
+      method: "POST",
+      body: JSON.stringify({}),
+    },
+  );
+}
+export function listCorrectionReasons(
+  companyId: string,
+  documentId = 5,
+): Promise<CorrectionReasonsResponse> {
+  return api<CorrectionReasonsResponse>(
+    `/companies/${encodeURIComponent(companyId)}/catalogs/correction-notes?document_id=${encodeURIComponent(String(documentId))}`,
+  );
 }
 export function blankDraft(): Draft {
   return {

@@ -1,17 +1,19 @@
 use std::collections::BTreeMap;
 
 use coral_domain::facturas::{
-    redondear_a_centavos, validar_borrador, Borrador, FormaPago, Totales,
+    redondear_a_centavos, validar_borrador, validar_motivo_correccion, validar_referencia_factura,
+    Borrador, FormaPago, Totales,
 };
 use rust_decimal::Decimal;
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use super::super::{ErrorProveedor, SolicitudEmision};
+use super::super::{ErrorProveedor, SolicitudEmision, SolicitudEmisionNotaCredito};
 use super::catalogos::{
     id_forma_pago, id_medio_pago, id_tipo_organizacion, ID_IDENTIFICACION_ITEM, ID_IMPUESTO_IVA,
-    ID_NIVEL_FISCAL, ID_OPERACION_ESTANDAR, ID_PAIS_COLOMBIA, ID_PRECIO_REFERENCIA,
-    ID_REGIMEN_CONTABLE, ID_TIPO_DOCUMENTO_FEV, ID_UNIDAD_MEDIDA,
+    ID_NIVEL_FISCAL, ID_OPERACION_ESTANDAR, ID_OPERACION_NC_FEV, ID_PAIS_COLOMBIA,
+    ID_PRECIO_REFERENCIA, ID_REGIMEN_CONTABLE, ID_TIPO_DOCUMENTO_FEV, ID_TIPO_DOCUMENTO_NC,
+    ID_UNIDAD_MEDIDA,
 };
 
 #[derive(Clone)]
@@ -53,6 +55,42 @@ struct CuerpoEmision {
     customer: ClienteEmision,
     lines: Vec<LineaEmision>,
     tax_totals: Vec<ImpuestoCabecera>,
+    legal_monetary_totals: TotalesMonetarios,
+    notes: String,
+}
+
+#[derive(Serialize)]
+struct DiscrepanciaNotaCredito {
+    reference_id: String,
+    response_id: String,
+}
+
+#[derive(Serialize)]
+struct ReferenciaFacturaNotaCredito {
+    number: String,
+    date: String,
+    uuid: String,
+}
+
+#[derive(Serialize)]
+struct CuerpoEmisionNotaCredito {
+    uuid: String,
+    resolution_number: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix: Option<String>,
+    operation_type_id: i64,
+    type_document_id: i64,
+    graphic_representation: i32,
+    send_email: i32,
+    date: String,
+    currency_id: String,
+    discrepancy_response: DiscrepanciaNotaCredito,
+    billing_reference: ReferenciaFacturaNotaCredito,
+    payments: Vec<PagoEmision>,
+    customer: ClienteEmision,
+    lines: Vec<LineaEmision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tax_totals: Option<Vec<ImpuestoCabecera>>,
     legal_monetary_totals: TotalesMonetarios,
     notes: String,
 }
@@ -165,6 +203,72 @@ pub fn construir_cuerpo_emision(
         tax_totals,
         monetary,
     )?;
+    serde_json::to_vec(&cuerpo).map_err(|_| ErrorProveedor::RespuestaInvalida)
+}
+
+pub fn construir_cuerpo_emision_nota_credito(
+    solicitud: &SolicitudEmisionNotaCredito,
+    currency_id: &str,
+    identity_document_id: &str,
+) -> Result<Vec<u8>, ErrorProveedor> {
+    validar_referencia_factura(&solicitud.referencia_factura).map_err(|_| {
+        ErrorProveedor::ConfiguracionIncompleta("referencia de factura inválida para nota crédito")
+    })?;
+    let motivo_limpio = validar_motivo_correccion(&solicitud.motivo_correccion_id)
+        .map_err(|_| ErrorProveedor::ConfiguracionIncompleta("motivo de corrección inválido"))?;
+    let validado = validar_borrador(&solicitud.borrador).map_err(|_| {
+        ErrorProveedor::ConfiguracionIncompleta("borrador de nota crédito inválido")
+    })?;
+    let lineas = lineas_desde_borrador(&validado)?;
+    let tax_totals = agrupar_impuestos(&lineas)?;
+    let monetary = totales_monetarios(&lineas, &tax_totals, &solicitud.totales)?;
+    let pagos = pagos_desde(&solicitud.borrador, &solicitud.totales)?;
+    let cliente = cliente_desde(&solicitud.borrador, identity_document_id)?;
+    let prefijo = solicitud.resolucion.prefijo.trim();
+    let prefix = if prefijo.is_empty() {
+        None
+    } else {
+        Some(prefijo.to_owned())
+    };
+    let numero_ref = solicitud.referencia_factura.numero.trim().to_owned();
+    let tax_totals_opcional = if tax_totals.is_empty() {
+        None
+    } else {
+        Some(tax_totals)
+    };
+    let notes = solicitud
+        .observaciones
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| solicitud.borrador.notes.trim())
+        .to_owned();
+    let cuerpo = CuerpoEmisionNotaCredito {
+        uuid: solicitud.nota_credito_id.to_string(),
+        resolution_number: solicitud.resolucion.numero.clone(),
+        prefix,
+        operation_type_id: ID_OPERACION_NC_FEV,
+        type_document_id: ID_TIPO_DOCUMENTO_NC,
+        graphic_representation: 0,
+        send_email: 0,
+        date: solicitud.borrador.issue_date.clone(),
+        currency_id: currency_id.to_owned(),
+        discrepancy_response: DiscrepanciaNotaCredito {
+            reference_id: numero_ref.clone(),
+            response_id: motivo_limpio,
+        },
+        billing_reference: ReferenciaFacturaNotaCredito {
+            number: numero_ref,
+            date: solicitud.referencia_factura.fecha.clone(),
+            uuid: solicitud.referencia_factura.cufe.trim().to_owned(),
+        },
+        payments: pagos,
+        customer: cliente,
+        lines: lineas_emision_json(&lineas),
+        tax_totals: tax_totals_opcional,
+        legal_monetary_totals: monetary,
+        notes,
+    };
     serde_json::to_vec(&cuerpo).map_err(|_| ErrorProveedor::RespuestaInvalida)
 }
 

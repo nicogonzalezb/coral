@@ -2,6 +2,7 @@ mod borradores;
 mod liberacion;
 mod logs;
 mod mapeo;
+pub mod notas_credito;
 mod repositorio;
 mod reserva;
 mod resultado;
@@ -25,6 +26,11 @@ use borradores::*;
 use liberacion::*;
 use logs::*;
 use mapeo::*;
+pub use notas_credito::{
+    NotaCreditoRegistro, NuevaNotaCredito, RepositorioNotasCredito,
+    RepositorioNotasCreditoPostgres, ResultadoActualizacionNotaCredito, ResultadoCrearNotaCredito,
+    ResultadoEdicionNotaCredito, ResultadoReservaNotaCredito, ResumenNotasCreditoFactura,
+};
 pub use repositorio::RepositorioFacturasPostgres;
 use reserva::*;
 use resultado::*;

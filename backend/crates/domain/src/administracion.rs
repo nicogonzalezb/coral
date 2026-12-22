@@ -71,6 +71,8 @@ pub struct DatosEmpresa {
     pub maticerts_account_id: Option<i64>,
     #[serde(default)]
     pub resolution: Option<DatosResolucion>,
+    #[serde(default)]
+    pub credit_note_resolution: Option<DatosResolucion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -286,7 +288,10 @@ impl DatosEmpresa {
         datos.revisar_identidad(&mut revision);
         datos.revisar_contacto(&mut revision);
         if let Some(resolucion) = &datos.resolution {
-            resolucion.revisar(&mut revision);
+            resolucion.revisar("resolution", &mut revision);
+        }
+        if let Some(resolucion) = &datos.credit_note_resolution {
+            resolucion.revisar("credit_note_resolution", &mut revision);
         }
         revision.terminar(datos)
     }
@@ -302,6 +307,7 @@ impl DatosEmpresa {
             contact_phone: opcional(self.contact_phone),
             contact_address: opcional(self.contact_address),
             resolution: self.resolution.map(DatosResolucion::normalizar),
+            credit_note_resolution: self.credit_note_resolution.map(DatosResolucion::normalizar),
             ..self
         }
     }
@@ -372,31 +378,31 @@ impl DatosResolucion {
         }
     }
 
-    fn revisar(&self, revision: &mut Revision) {
+    fn revisar(&self, campo: &str, revision: &mut Revision) {
         revision.exigir(
             solo_digitos(&self.number) && self.number.len() <= 30,
-            &["resolution", "number"],
+            &[campo, "number"],
             "El número de resolución debe tener solo dígitos.",
         );
         revision.exigir(
             (1..=10).contains(&self.prefix.len())
                 && self.prefix.chars().all(|c| c.is_ascii_alphanumeric()),
-            &["resolution", "prefix"],
+            &[campo, "prefix"],
             "El prefijo admite de 1 a 10 letras o números.",
         );
         revision.exigir(
             self.range_from >= 1,
-            &["resolution", "range_from"],
+            &[campo, "range_from"],
             "El rango inicial debe ser mayor que cero.",
         );
         revision.exigir(
             self.range_to >= self.range_from,
-            &["resolution", "range_to"],
+            &[campo, "range_to"],
             "El rango final no puede ser menor que el inicial.",
         );
         revision.exigir(
             self.valid_to >= self.valid_from,
-            &["resolution", "valid_to"],
+            &[campo, "valid_to"],
             "La vigencia no puede terminar antes de empezar.",
         );
     }
@@ -461,6 +467,7 @@ mod tests {
             contact_address: None,
             maticerts_account_id: None,
             resolution: None,
+            credit_note_resolution: None,
         }
     }
 
@@ -556,5 +563,41 @@ mod tests {
             active: None,
         };
         assert!(vacio.validar().is_err());
+    }
+
+    #[test]
+    fn valida_y_normaliza_credit_note_resolution() {
+        let mut valido = datos();
+        valido.credit_note_resolution = Some(DatosResolucion {
+            number: " 18769999999 ".to_owned(),
+            prefix: " NC ".to_owned(),
+            range_from: 1,
+            range_to: 500,
+            valid_from: NaiveDate::from_ymd_opt(2026, 1, 1).expect("fecha"),
+            valid_to: NaiveDate::from_ymd_opt(2026, 12, 31).expect("fecha"),
+        });
+        let normalizado = valido.validar().expect("valido");
+        let nc = normalizado.credit_note_resolution.expect("nc");
+        assert_eq!(nc.number, "18769999999");
+        assert_eq!(nc.prefix, "NC");
+
+        let mut invalido = datos();
+        invalido.credit_note_resolution = Some(DatosResolucion {
+            number: "ABC".to_owned(),
+            prefix: "NC-1".to_owned(),
+            range_from: 0,
+            range_to: 10,
+            valid_from: NaiveDate::from_ymd_opt(2026, 5, 1).expect("fecha"),
+            valid_to: NaiveDate::from_ymd_opt(2026, 4, 1).expect("fecha"),
+        });
+        assert_eq!(
+            campos(invalido.validar().unwrap_err()),
+            [
+                "credit_note_resolution.number",
+                "credit_note_resolution.prefix",
+                "credit_note_resolution.range_from",
+                "credit_note_resolution.valid_to"
+            ]
+        );
     }
 }

@@ -26,6 +26,8 @@ pub enum InfraError {
     Secreto(#[from] SecretoError),
     #[error("payload de factura invalido")]
     PayloadInvalido,
+    #[error("la autorizacion de la nota credito excede el saldo disponible de la factura")]
+    SaldoNotaCreditoExcedido,
 }
 
 pub fn registrar_fallo<E>(mensaje: &'static str) -> impl FnOnce(E) -> InfraError

@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use coral_domain::facturas::{Borrador, Totales};
+use coral_domain::facturas::{Borrador, ReferenciaFacturaAutorizada, Totales};
 use coral_domain::Ambiente;
 use uuid::Uuid;
 
@@ -35,7 +35,37 @@ impl fmt::Debug for SolicitudEmision {
 }
 
 #[derive(Clone)]
+pub struct SolicitudEmisionNotaCredito {
+    pub nota_credito_id: Uuid,
+    pub empresa_id: Uuid,
+    pub motivo_correccion_id: String,
+    pub observaciones: Option<String>,
+    pub referencia_factura: ReferenciaFacturaAutorizada,
+    pub borrador: Borrador,
+    pub totales: Totales,
+    pub resolucion: ResolucionEmpresa,
+    pub envio_anterior: Option<String>,
+}
+
+impl fmt::Debug for SolicitudEmisionNotaCredito {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SolicitudEmisionNotaCredito")
+            .field("nota_credito_id", &self.nota_credito_id)
+            .field("empresa_id", &self.empresa_id)
+            .field("motivo_correccion_id", &self.motivo_correccion_id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TipoEmisionPreparada {
+    Factura,
+    NotaCredito,
+}
+
+#[derive(Clone)]
 pub struct EmisionPreparada {
+    pub(crate) tipo: TipoEmisionPreparada,
     pub(crate) factura_id: Uuid,
     pub(crate) empresa_id: Uuid,
     pub(crate) impuesto_calculado: rust_decimal::Decimal,
@@ -46,6 +76,7 @@ pub struct EmisionPreparada {
 impl fmt::Debug for EmisionPreparada {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EmisionPreparada")
+            .field("tipo", &self.tipo)
             .field("factura_id", &self.factura_id)
             .field("empresa_id", &self.empresa_id)
             .field("impuesto_calculado", &self.impuesto_calculado)
@@ -66,7 +97,23 @@ impl EmisionPreparada {
         impuesto_calculado: rust_decimal::Decimal,
     ) -> Self {
         Self {
+            tipo: TipoEmisionPreparada::Factura,
             factura_id,
+            empresa_id,
+            impuesto_calculado,
+            cuerpo_json: br#"{"prueba":true}"#.to_vec(),
+            envio_anterior: None,
+        }
+    }
+
+    pub fn para_pruebas_nota_credito(
+        nota_credito_id: Uuid,
+        empresa_id: Uuid,
+        impuesto_calculado: rust_decimal::Decimal,
+    ) -> Self {
+        Self {
+            tipo: TipoEmisionPreparada::NotaCredito,
+            factura_id: nota_credito_id,
             empresa_id,
             impuesto_calculado,
             cuerpo_json: br#"{"prueba":true}"#.to_vec(),
@@ -601,6 +648,11 @@ pub trait ProveedorFacturacion: Send + Sync {
     async fn preparar_emision(
         &self,
         solicitud: &SolicitudEmision,
+    ) -> Result<EmisionPreparada, ErrorProveedor>;
+
+    async fn preparar_emision_nota_credito(
+        &self,
+        solicitud: &SolicitudEmisionNotaCredito,
     ) -> Result<EmisionPreparada, ErrorProveedor>;
 
     async fn emitir(&self, preparada: &EmisionPreparada) -> ResultadoEmision;

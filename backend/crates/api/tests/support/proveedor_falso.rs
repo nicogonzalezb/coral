@@ -3,12 +3,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use coral_infra::configuracion_emision::ResolucionEmpresa;
 use coral_infra::facturacion::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, DatosAutorizacion, Documento, EmisionPreparada,
     ErrorProveedor, EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FabricaProveedor,
     FiltroHistorial, MotivoCorreccion, OpcionesDescarga, PaginaHistorial, ProveedorFacturacion,
     ReferenciaDocumento, RegistroHistorial, ResultadoEmision, ResultadoReenvioCorreo,
-    SolicitudEmision, TipoDocumento, TokenCandidato, UltimoDocumentoValido,
+    SolicitudEmision, SolicitudEmisionNotaCredito, TipoDocumento, TokenCandidato,
+    UltimoDocumentoValido,
 };
 use uuid::Uuid;
 
@@ -16,6 +18,7 @@ use uuid::Uuid;
 pub struct ContadoresProveedor {
     pub para_empresa: AtomicUsize,
     pub preparar_emision: AtomicUsize,
+    pub preparar_emision_nota_credito: AtomicUsize,
     pub emitir: AtomicUsize,
     pub consultar_estado: AtomicUsize,
     pub consultar_estado_interno: AtomicUsize,
@@ -38,6 +41,7 @@ pub struct EstadoProveedorFalso {
     pub compuerta_emitir: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub ultima_cantidad_emitida: Mutex<Option<String>>,
     pub envios_anteriores: Mutex<Vec<Option<String>>>,
+    pub resoluciones_nota_credito: Mutex<Vec<ResolucionEmpresa>>,
     pub emitir_colas: Mutex<Vec<ResultadoEmision>>,
     pub consultar_colas: Mutex<Vec<Result<EstadoRemoto, ErrorProveedor>>>,
     pub estado_interno_colas: Mutex<Vec<Result<Option<EstadoInternoDocumento>, ErrorProveedor>>>,
@@ -67,6 +71,7 @@ impl EstadoProveedorFalso {
             compuerta_emitir: Mutex::new(None),
             ultima_cantidad_emitida: Mutex::new(None),
             envios_anteriores: Mutex::new(Vec::new()),
+            resoluciones_nota_credito: Mutex::new(Vec::new()),
             emitir_colas: Mutex::new(vec![resultado_autorizado_default()]),
             consultar_colas: Mutex::new(Vec::new()),
             estado_interno_colas: Mutex::new(Vec::new()),
@@ -178,6 +183,36 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
         *self.estado.ultima_cantidad_emitida.lock().unwrap() = cantidad;
         Ok(EmisionPreparada::para_pruebas(
             solicitud.factura_id,
+            solicitud.empresa_id,
+            solicitud.totales.impuesto,
+        ))
+    }
+
+    async fn preparar_emision_nota_credito(
+        &self,
+        solicitud: &SolicitudEmisionNotaCredito,
+    ) -> Result<EmisionPreparada, ErrorProveedor> {
+        self.estado
+            .contadores
+            .preparar_emision_nota_credito
+            .fetch_add(1, Ordering::SeqCst);
+        if let Some(err) = self.estado.preparar_error.lock().unwrap().take() {
+            return Err(err);
+        }
+        self.estado
+            .envios_anteriores
+            .lock()
+            .unwrap()
+            .push(solicitud.envio_anterior.clone());
+        self.estado
+            .resoluciones_nota_credito
+            .lock()
+            .unwrap()
+            .push(solicitud.resolucion.clone());
+        let cantidad = solicitud.borrador.items.first().map(|i| i.quantity.clone());
+        *self.estado.ultima_cantidad_emitida.lock().unwrap() = cantidad;
+        Ok(EmisionPreparada::para_pruebas_nota_credito(
+            solicitud.nota_credito_id,
             solicitud.empresa_id,
             solicitud.totales.impuesto,
         ))
