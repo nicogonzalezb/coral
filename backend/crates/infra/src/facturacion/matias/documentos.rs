@@ -444,9 +444,8 @@ mod tests {
     fn xml_json_con_content_xml_bytes_base64_ok() {
         let xml = b"<?xml version=\"1.0\"?><Invoice/>";
         let b64 = STANDARD.encode(xml);
-        let cuerpo = format!(
-            r#"{{"message":"ok","content":{{"Code":"100","XmlBytesBase64":"{b64}"}}}}"#
-        );
+        let cuerpo =
+            format!(r#"{{"message":"ok","content":{{"Code":"100","XmlBytesBase64":"{b64}"}}}}"#);
         let doc = bytes_desde_xml_json(cuerpo.as_bytes())
             .expect("xml content")
             .expect("doc");

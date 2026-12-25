@@ -219,9 +219,33 @@ async fn otorgar_permisos(admin_pool: &PgPool) {
         .await
         .expect("grant facturas_eventos a coral_app");
     sqlx::query("GRANT SELECT, INSERT ON TABLE facturas_intentos TO coral_app")
-        .execute(admin_pool)
+        .execute(&mut *tx)
         .await
         .expect("grant facturas_intentos a coral_app");
+    sqlx::query("GRANT SELECT, INSERT, UPDATE ON TABLE notas_credito TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant notas_credito a coral_app");
+    sqlx::query("GRANT SELECT, INSERT ON TABLE notas_credito_intentos TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant notas_credito_intentos a coral_app");
+    sqlx::query("GRANT SELECT, INSERT ON TABLE notas_credito_eventos TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant notas_credito_eventos a coral_app");
+    sqlx::query("GRANT SELECT, INSERT, UPDATE ON TABLE notas_debito TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant notas_debito a coral_app");
+    sqlx::query("GRANT SELECT, INSERT ON TABLE notas_debito_intentos TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant notas_debito_intentos a coral_app");
+    sqlx::query("GRANT SELECT, INSERT ON TABLE notas_debito_eventos TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant notas_debito_eventos a coral_app");
     sqlx::query("GRANT SELECT, INSERT ON TABLE instalacion, auditoria TO coral_app")
         .execute(&mut *tx)
         .await

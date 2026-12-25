@@ -41,9 +41,7 @@ fn cliente_sandbox() -> Option<(ClienteMatias, Arc<Mutex<CacheCatalogosMatias>>,
     let clave = match std::env::var(ENV_CLAVE_SANDBOX) {
         Ok(valor) if !valor.trim().is_empty() => valor,
         _ => {
-            eprintln!(
-                "[sandbox] omitido: falta variable {ENV_CLAVE_SANDBOX} para pruebas sandbox"
-            );
+            eprintln!("[sandbox] omitido: falta variable {ENV_CLAVE_SANDBOX} para pruebas sandbox");
             return None;
         }
     };

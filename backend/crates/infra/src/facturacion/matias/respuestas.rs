@@ -813,7 +813,11 @@ fn status_code_para_log(resp: Option<&RespuestaDian>) -> Option<String> {
     if parece_secreto(&codigo) {
         return None;
     }
-    let limpio: String = codigo.chars().filter(|c| !c.is_control()).take(32).collect();
+    let limpio: String = codigo
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(32)
+        .collect();
     (!limpio.is_empty()).then_some(limpio)
 }
 
