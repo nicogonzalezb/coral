@@ -1,3 +1,5 @@
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::Value;
@@ -10,16 +12,23 @@ pub struct RespuestaEmisionCruda {
     code: Option<String>,
     pub uuid: Option<String>,
     #[serde(rename = "XmlDocumentKey")]
-    pub xml_document_key: Option<String>,
+    pub xml_document_key: Option<Value>,
+    #[serde(rename = "xml_document_key")]
+    pub xml_document_key_snake: Option<Value>,
     pub response: Option<RespuestaDian>,
-    pub number: Option<String>,
+    pub number: Option<Value>,
     #[serde(rename = "document_number")]
-    pub document_number: Option<String>,
+    pub document_number: Option<Value>,
+    #[serde(rename = "documentNumber")]
+    pub document_number_camel: Option<Value>,
+    pub prefix: Option<Value>,
+    pub consecutive: Option<Value>,
     pub tax_totals: Option<Vec<Value>>,
     #[serde(rename = "taxTotals")]
     pub tax_totals_camel: Option<Vec<Value>>,
     #[serde(rename = "jsonData")]
     pub json_data: Option<Value>,
+    pub data: Option<Value>,
     pub message: Option<String>,
     errors: Option<Value>,
     pdf: Option<Value>,
@@ -30,12 +39,14 @@ pub struct RespuestaEmisionCruda {
 #[derive(Debug, Deserialize)]
 pub struct RespuestaDian {
     #[serde(rename = "IsValid")]
-    pub is_valid: Option<String>,
+    pub is_valid: Option<Value>,
     #[serde(rename = "StatusCode")]
-    pub status_code: Option<String>,
+    pub status_code: Option<Value>,
+    #[serde(rename = "XmlDocumentKey")]
+    pub xml_document_key: Option<Value>,
     pub message: Option<String>,
     #[serde(rename = "ErrorMessage")]
-    pub error_message: Option<String>,
+    pub error_message: Option<Value>,
 }
 
 const CODIGOS_AMBIGUOS: &[&str] = &[
@@ -53,7 +64,7 @@ pub fn clasificar_emision_http(
     impuesto_calculado: Decimal,
 ) -> ResultadoEmision {
     match estado {
-        200 => clasificar_cuerpo_emision(cuerpo, impuesto_calculado, factura_id, empresa_id),
+        200 | 201 => clasificar_cuerpo_emision(cuerpo, impuesto_calculado, factura_id, empresa_id),
         400 => desconocida(
             "provider_bad_request",
             "el proveedor respondió 400; el documento puede existir",
@@ -103,8 +114,18 @@ fn clasificar_cuerpo_emision(
     factura_id: uuid::Uuid,
     empresa_id: uuid::Uuid,
 ) -> ResultadoEmision {
-    let Ok(parsed) = serde_json::from_slice::<RespuestaEmisionCruda>(cuerpo) else {
-        return desconocida_emision();
+    let parsed = match serde_json::from_slice::<RespuestaEmisionCruda>(cuerpo) {
+        Ok(p) => p,
+        Err(_) => {
+            tracing::warn!(
+                operacion = "emitir_matias",
+                factura_id = %factura_id,
+                empresa_id = %empresa_id,
+                motivo = "json_emision_no_deserializable",
+                "respuesta de emisión del proveedor no pudo interpretarse"
+            );
+            return desconocida_emision();
+        }
     };
     clasificar_respuesta_emision(parsed, impuesto_calculado, factura_id, empresa_id)
 }
@@ -134,15 +155,40 @@ fn clasificar_respuesta_emision(
             referencia_proveedor: parsed.uuid.as_deref().and_then(referencia_segura),
         };
     }
+    tracing::warn!(
+        operacion = "emitir_matias",
+        factura_id = %factura_id,
+        empresa_id = %empresa_id,
+        tiene_response = parsed.response.is_some(),
+        status_code = ?status_code_para_log(parsed.response.as_ref()),
+        motivo = "respuesta_emision_no_clasificada",
+        "respuesta de emisión del proveedor sin estado DIAN concluyente"
+    );
     desconocida_emision()
 }
 
-fn texto_valido(valor: Option<&str>) -> bool {
-    valor.is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+fn valor_es_valido(valor: Option<&Value>) -> bool {
+    match valor {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_i64() == Some(1),
+        Some(Value::String(s)) => {
+            let limpio = s.trim();
+            limpio == "1" || limpio.eq_ignore_ascii_case("true")
+        }
+        _ => false,
+    }
 }
 
-fn texto_invalido(valor: Option<&str>) -> bool {
-    valor.is_some_and(|s| s == "0" || s.eq_ignore_ascii_case("false"))
+fn valor_es_invalido(valor: Option<&Value>) -> bool {
+    match valor {
+        Some(Value::Bool(b)) => !*b,
+        Some(Value::Number(n)) => n.as_i64() == Some(0),
+        Some(Value::String(s)) => {
+            let limpio = s.trim();
+            limpio == "0" || limpio.eq_ignore_ascii_case("false")
+        }
+        _ => false,
+    }
 }
 
 fn codigo_ambiguo(code: Option<&str>) -> bool {
@@ -150,17 +196,58 @@ fn codigo_ambiguo(code: Option<&str>) -> bool {
 }
 
 fn codigo_es_98(parsed: &RespuestaEmisionCruda) -> bool {
-    status_code_dian(parsed.response.as_ref()) == Some("98")
+    status_code_dian(parsed.response.as_ref()).as_deref() == Some("98")
 }
 
 fn es_autorizado_emision(parsed: &RespuestaEmisionCruda) -> bool {
-    texto_valido(parsed.response.as_ref().and_then(|r| r.is_valid.as_deref()))
-        && status_code_dian(parsed.response.as_ref()) == Some("00")
+    valor_es_valido(parsed.response.as_ref().and_then(|r| r.is_valid.as_ref()))
+        && status_code_dian(parsed.response.as_ref()).as_deref() == Some("00")
 }
 
 fn es_rechazo_explicito_emision(parsed: &RespuestaEmisionCruda) -> bool {
-    texto_invalido(parsed.response.as_ref().and_then(|r| r.is_valid.as_deref()))
-        && !codigo_es_98(parsed)
+    if !valor_es_invalido(parsed.response.as_ref().and_then(|r| r.is_valid.as_ref())) {
+        return false;
+    }
+    if codigo_es_98(parsed) {
+        return false;
+    }
+    let codigo = status_code_dian(parsed.response.as_ref());
+    let codigo_rechazo = codigo.as_deref().is_some_and(|c| c != "00");
+    codigo_rechazo || tiene_mensaje_error_emision(parsed)
+}
+
+fn tiene_mensaje_error_emision(parsed: &RespuestaEmisionCruda) -> bool {
+    if parsed
+        .errors
+        .as_ref()
+        .and_then(mensaje_desde_errors)
+        .is_some()
+    {
+        return true;
+    }
+    if parsed
+        .response
+        .as_ref()
+        .and_then(|r| r.error_message.as_ref())
+        .and_then(mensaje_desde_valor_error)
+        .is_some()
+    {
+        return true;
+    }
+    parsed
+        .response
+        .as_ref()
+        .and_then(|r| r.message.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            parsed
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .is_some()
 }
 
 fn autorizada_desde_emision(
@@ -191,21 +278,217 @@ fn datos_autorizacion_emision(
     parsed: RespuestaEmisionCruda,
     impuestos_vacios: bool,
 ) -> DatosAutorizacion {
-    let (tiene_pdf, tiene_xml) =
-        banderas_adjuntos_emision(&parsed, parsed.xml_document_key.is_some());
-    let numero = parsed
-        .number
-        .or(parsed.document_number)
-        .filter(|s| !s.is_empty());
-    let cufe = parsed.xml_document_key.filter(|s| !s.is_empty());
-    let referencia = parsed.uuid.filter(|s| !s.is_empty());
+    let numero = extraer_numero_emision(&parsed);
+    let cufe = extraer_cufe_emision(&parsed);
+    let (tiene_pdf, tiene_xml) = banderas_adjuntos_emision(&parsed, cufe.is_some());
+    let referencia = parsed
+        .uuid
+        .as_deref()
+        .and_then(referencia_segura)
+        .or_else(|| {
+            parsed
+                .data
+                .as_ref()
+                .and_then(|d| texto_valor_opcional(d.get("uuid")))
+                .as_deref()
+                .and_then(referencia_segura)
+        });
     DatosAutorizacion {
         numero,
-        cufe: cufe.clone(),
+        cufe,
         referencia_proveedor: referencia,
         tiene_pdf,
         tiene_xml,
         impuestos_reportados_vacios: impuestos_vacios,
+    }
+}
+
+fn numero_valido(candidato: &str) -> Option<String> {
+    let limpio = candidato.trim();
+    let admitido = !limpio.is_empty()
+        && limpio.len() <= 50
+        && limpio
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+'));
+    admitido.then(|| limpio.to_owned())
+}
+
+fn numero_desde_valor(valor: Option<&Value>) -> Option<String> {
+    texto_valor_opcional(valor).and_then(|s| numero_valido(&s))
+}
+
+fn extraer_numero_emision(parsed: &RespuestaEmisionCruda) -> Option<String> {
+    parsed
+        .xml_base64_bytes
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(extraer_numero_desde_xml_base64)
+        .or_else(|| numero_desde_valor(parsed.number.as_ref()))
+        .or_else(|| numero_desde_valor(parsed.document_number.as_ref()))
+        .or_else(|| numero_desde_valor(parsed.document_number_camel.as_ref()))
+        .or_else(|| {
+            parsed.json_data.as_ref().and_then(|j| {
+                numero_desde_valor(j.get("documentNumber"))
+                    .or_else(|| numero_desde_valor(j.get("document_number")))
+            })
+        })
+        .or_else(|| {
+            parsed.data.as_ref().and_then(|d| {
+                numero_desde_valor(d.get("document_number"))
+                    .or_else(|| numero_desde_valor(d.get("number")))
+                    .or_else(|| numero_desde_valor(d.get("documentNumber")))
+            })
+        })
+        .or_else(|| numero_desde_prefijo_y_consecutivo(parsed))
+}
+
+fn numero_desde_prefijo_y_consecutivo(parsed: &RespuestaEmisionCruda) -> Option<String> {
+    let prefijo = cadena_no_vacia(parsed.prefix.as_ref());
+    let consecutivo = texto_valor_opcional(parsed.consecutive.as_ref())?;
+    let candidato = match prefijo.as_deref() {
+        Some(p) if !consecutivo_tiene_prefijo(&consecutivo, p) => format!("{p}{consecutivo}"),
+        _ => consecutivo,
+    };
+    numero_valido(&candidato)
+}
+
+fn consecutivo_tiene_prefijo(consecutivo: &str, prefijo: &str) -> bool {
+    consecutivo
+        .get(..prefijo.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefijo))
+}
+
+fn raiz_xml_ubl_valida(xml: &str) -> bool {
+    let mut restante = xml.trim_start();
+    loop {
+        if let Some(despues) = restante.strip_prefix("<?") {
+            let Some(fin) = despues.find("?>") else {
+                return false;
+            };
+            restante = despues[fin + 2..].trim_start();
+            continue;
+        }
+        if let Some(despues) = restante.strip_prefix("<!--") {
+            let Some(fin) = despues.find("-->") else {
+                return false;
+            };
+            restante = despues[fin + 3..].trim_start();
+            continue;
+        }
+        break;
+    }
+    let Some(despues_lt) = restante.strip_prefix('<') else {
+        return false;
+    };
+    if despues_lt.is_empty()
+        || despues_lt.starts_with('/')
+        || despues_lt.starts_with('!')
+        || despues_lt.starts_with('?')
+    {
+        return false;
+    }
+    let fin_nombre = despues_lt
+        .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+        .unwrap_or(despues_lt.len());
+    if fin_nombre == 0 {
+        return false;
+    }
+    let nombre = &despues_lt[..fin_nombre];
+    let resto_etiqueta = &despues_lt[fin_nombre..];
+    if !resto_etiqueta.contains('>') {
+        return false;
+    }
+    let local = match nombre.split_once(':') {
+        Some((prefijo, local)) if !prefijo.is_empty() && !local.contains(':') => local,
+        Some(_) => return false,
+        None => nombre,
+    };
+    matches!(local, "Invoice" | "CreditNote" | "DebitNote")
+}
+
+fn extraer_numero_desde_xml_base64(b64: &str) -> Option<String> {
+    let bytes = STANDARD.decode(b64.trim()).ok()?;
+    let xml_bruto = std::str::from_utf8(&bytes).ok()?;
+    let xml = xml_bruto.strip_prefix('\u{FEFF}').unwrap_or(xml_bruto);
+    if !raiz_xml_ubl_valida(xml) {
+        return None;
+    }
+    let inicio_busqueda = xml
+        .find("</ext:UBLExtensions>")
+        .map(|idx| idx + "</ext:UBLExtensions>".len())
+        .unwrap_or(0);
+    let mut restante = &xml[inicio_busqueda..];
+    let etiqueta_inicio = loop {
+        let pos = restante.find("<cbc:ID")?;
+        let despues_nombre = &restante[pos + "<cbc:ID".len()..];
+        if despues_nombre.starts_with('>')
+            || despues_nombre.starts_with('/')
+            || despues_nombre
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_whitespace)
+        {
+            break &restante[pos..];
+        }
+        restante = despues_nombre;
+    };
+    let cierre_apertura = etiqueta_inicio.find('>')?;
+    let apertura = &etiqueta_inicio[..cierre_apertura];
+    if apertura.trim_end().ends_with('/') {
+        return None;
+    }
+    let contenido_inicio = &etiqueta_inicio[cierre_apertura + 1..];
+    let etiqueta_fin = contenido_inicio.find("</cbc:ID>")?;
+    let contenido = &contenido_inicio[..etiqueta_fin];
+    if contenido.contains('<') {
+        return None;
+    }
+    numero_valido(contenido)
+}
+
+fn cadena_no_vacia(valor: Option<&Value>) -> Option<String> {
+    match valor? {
+        Value::String(s) => {
+            let limpio = s.trim();
+            (!limpio.is_empty()).then(|| limpio.to_owned())
+        }
+        _ => None,
+    }
+}
+
+fn extraer_cufe_emision(parsed: &RespuestaEmisionCruda) -> Option<String> {
+    cadena_no_vacia(parsed.xml_document_key.as_ref())
+        .or_else(|| cadena_no_vacia(parsed.xml_document_key_snake.as_ref()))
+        .or_else(|| {
+            cadena_no_vacia(
+                parsed
+                    .response
+                    .as_ref()
+                    .and_then(|r| r.xml_document_key.as_ref()),
+            )
+        })
+        .or_else(|| {
+            parsed.json_data.as_ref().and_then(|j| {
+                cadena_no_vacia(j.get("cufe")).or_else(|| cadena_no_vacia(j.get("cude")))
+            })
+        })
+        .or_else(|| {
+            parsed.data.as_ref().and_then(|d| {
+                cadena_no_vacia(d.get("XmlDocumentKey"))
+                    .or_else(|| cadena_no_vacia(d.get("xml_document_key")))
+                    .or_else(|| cadena_no_vacia(d.get("document_key")))
+            })
+        })
+}
+
+fn texto_valor_opcional(valor: Option<&Value>) -> Option<String> {
+    match valor? {
+        Value::String(s) => {
+            let limpio = s.trim();
+            (!limpio.is_empty()).then(|| limpio.to_owned())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
     }
 }
 
@@ -257,14 +540,38 @@ fn mensaje_rechazo_dian(parsed: &RespuestaEmisionCruda) -> String {
             return texto;
         }
     }
+    if let Some(error_msg) = parsed
+        .response
+        .as_ref()
+        .and_then(|r| r.error_message.as_ref())
+    {
+        if let Some(texto) = mensaje_desde_valor_error(error_msg) {
+            return texto;
+        }
+    }
     let bruto = parsed
         .response
         .as_ref()
-        .and_then(|r| r.error_message.as_deref())
-        .or(parsed.response.as_ref().and_then(|r| r.message.as_deref()))
-        .or(parsed.message.as_deref())
+        .and_then(|r| r.message.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            parsed
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or("rechazo fiscal ante la DIAN");
     mensaje_seguro(bruto)
+}
+
+fn mensaje_desde_valor_error(valor: &Value) -> Option<String> {
+    match valor {
+        Value::String(s) if !s.trim().is_empty() => Some(mensaje_seguro(s)),
+        Value::Array(_) | Value::Object(_) => mensaje_desde_errors(valor),
+        _ => None,
+    }
 }
 
 fn mensaje_desde_errors(errors: &Value) -> Option<String> {
@@ -290,12 +597,14 @@ fn mensaje_desde_errors(errors: &Value) -> Option<String> {
 
 fn extraer_textos_error(valor: &Value, partes: &mut Vec<String>) {
     match valor {
-        Value::String(s) if !s.is_empty() && !parece_secreto(s) => partes.push(s.clone()),
+        Value::String(s) if !s.trim().is_empty() && !parece_secreto(s) => {
+            partes.push(s.trim().to_owned());
+        }
         Value::Array(arr) => {
             for item in arr {
                 if let Value::String(s) = item {
-                    if !s.is_empty() && !parece_secreto(s) {
-                        partes.push(s.clone());
+                    if !s.trim().is_empty() && !parece_secreto(s) {
+                        partes.push(s.trim().to_owned());
                     }
                 }
             }
@@ -495,16 +804,22 @@ pub fn estado_desde_registro(
     super::super::EstadoRemoto::EnProceso
 }
 
-fn status_code_dian(resp: Option<&RespuestaDian>) -> Option<&str> {
-    resp.and_then(|r| r.status_code.as_deref())
+fn status_code_dian(resp: Option<&RespuestaDian>) -> Option<String> {
+    texto_valor_opcional(resp?.status_code.as_ref())
+}
+
+fn status_code_para_log(resp: Option<&RespuestaDian>) -> Option<String> {
+    let codigo = status_code_dian(resp)?;
+    if parece_secreto(&codigo) {
+        return None;
+    }
+    let limpio: String = codigo.chars().filter(|c| !c.is_control()).take(32).collect();
+    (!limpio.is_empty()).then_some(limpio)
 }
 
 fn codigo_dian_registro(registro: &Value) -> Option<String> {
-    registro
-        .pointer("/response/StatusCode")
-        .or_else(|| registro.get("status_code"))
-        .and_then(|v| v.as_str())
-        .map(str::to_owned)
+    texto_valor_opcional(registro.pointer("/response/StatusCode"))
+        .or_else(|| texto_valor_opcional(registro.get("status_code")))
 }
 
 fn es_proceso(registro: &Value) -> bool {
@@ -529,25 +844,15 @@ fn es_autorizado_registro(registro: &Value) -> bool {
 
 fn campo_is_valid_verdadero(registro: &Value) -> bool {
     match registro.get("is_valid") {
-        Some(Value::Number(n)) => n.as_i64() == Some(1),
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => s == "1" || s.eq_ignore_ascii_case("true"),
-        _ => registro
-            .pointer("/response/IsValid")
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true")),
+        Some(v) if !v.is_null() => valor_es_valido(Some(v)),
+        _ => valor_es_valido(registro.pointer("/response/IsValid")),
     }
 }
 
 fn es_invalido_explicito_registro(registro: &Value) -> bool {
     match registro.get("is_valid") {
-        Some(Value::Number(n)) => n.as_i64() == Some(0),
-        Some(Value::Bool(b)) => !*b,
-        Some(Value::String(s)) => s == "0" || s.eq_ignore_ascii_case("false"),
-        _ => registro
-            .pointer("/response/IsValid")
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| s == "0" || s.eq_ignore_ascii_case("false")),
+        Some(v) if !v.is_null() => valor_es_invalido(Some(v)),
+        _ => valor_es_invalido(registro.pointer("/response/IsValid")),
     }
 }
 
@@ -562,12 +867,17 @@ fn es_rechazo_explicito_registro(registro: &Value) -> bool {
     codigo.is_some() || tiene_mensaje_error_registro(registro)
 }
 
-fn tiene_mensaje_error_registro(registro: &Value) -> bool {
+fn mensaje_error_registro(registro: &Value) -> Option<String> {
     registro
         .pointer("/response/ErrorMessage")
-        .or_else(|| registro.pointer("/response/message"))
-        .and_then(|v| v.as_str())
-        .is_some_and(|s| !s.is_empty())
+        .and_then(mensaje_desde_valor_error)
+        .or_else(|| {
+            cadena_no_vacia(registro.pointer("/response/message")).map(|s| mensaje_seguro(&s))
+        })
+}
+
+fn tiene_mensaje_error_registro(registro: &Value) -> bool {
+    mensaje_error_registro(registro).is_some()
 }
 
 fn datos_desde_registro(registro: &Value, referencia_extra: Option<String>) -> DatosAutorizacion {
@@ -613,12 +923,8 @@ fn cufe_desde_registro(registro: &Value) -> Option<String> {
 }
 
 fn mensaje_registro(registro: &Value) -> String {
-    let bruto = registro
-        .pointer("/response/ErrorMessage")
-        .or_else(|| registro.pointer("/response/message"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("rechazo fiscal ante la DIAN");
-    mensaje_seguro(bruto)
+    mensaje_error_registro(registro)
+        .unwrap_or_else(|| mensaje_seguro("rechazo fiscal ante la DIAN"))
 }
 
 #[cfg(test)]
@@ -663,11 +969,36 @@ mod tests {
     }
 
     #[test]
-    fn emision_is_valid_false_sin_codigo_rechaza() {
-        let json = br#"{"response":{"IsValid":"false"}}"#;
+    fn emision_is_valid_false_sin_evidencia_queda_desconocida() {
+        for json in [
+            br#"{"response":{"IsValid":"false"}}"#.as_slice(),
+            br#"{"response":{"IsValid":false}}"#.as_slice(),
+            br#"{"response":{"IsValid":0}}"#.as_slice(),
+            br#"{"response":{"IsValid":false,"StatusCode":"00"}}"#.as_slice(),
+            br#"{"response":{"IsValid":false,"StatusCode":"00","ErrorMessage":{"string":""}}}"#
+                .as_slice(),
+        ] {
+            let r = clasificar_cuerpo_emision(
+                json,
+                Decimal::ZERO,
+                uuid::Uuid::nil(),
+                uuid::Uuid::nil(),
+            );
+            assert!(matches!(r, ResultadoEmision::Desconocida { .. }));
+        }
+    }
+
+    #[test]
+    fn emision_is_valid_false_con_mensaje_rechaza() {
+        let json = br#"{"response":{"IsValid":false,"message":"regla incumplida"}}"#;
         let r =
             clasificar_cuerpo_emision(json, Decimal::ZERO, uuid::Uuid::nil(), uuid::Uuid::nil());
-        assert!(matches!(r, ResultadoEmision::Rechazada { .. }));
+        match r {
+            ResultadoEmision::Rechazada { mensaje, .. } => {
+                assert_eq!(mensaje, "regla incumplida");
+            }
+            otro => panic!("esperaba rechazada: {otro:?}"),
+        }
     }
 
     #[test]
@@ -690,7 +1021,11 @@ mod tests {
 
     #[test]
     fn adjuntos_disponibles_con_cufe_o_campo_presente() {
-        let json = br#"{"response":{"IsValid":"true","StatusCode":"00"},"uuid":"u","XmlDocumentKey":"cufe-1"}"#;
+        let json = concat!(
+            r#"{"response":{"IsValid":"true","StatusCode":"00"},"#,
+            r#""uuid":"u","XmlDocumentKey":"cufe-1"}"#,
+        )
+        .as_bytes();
         let r =
             clasificar_cuerpo_emision(json, Decimal::ZERO, uuid::Uuid::nil(), uuid::Uuid::nil());
         match r {
@@ -816,7 +1151,11 @@ mod tests {
 
     #[test]
     fn consulta_uuid_body_con_shipping_history() {
-        let json = br#"{"shipping_history_uuid":"sh-1","document_uuid":"d-1","shipping_history":{"is_valid":1,"uuid":"sh-1"}}"#;
+        let json = concat!(
+            r#"{"shipping_history_uuid":"sh-1","document_uuid":"d-1","#,
+            r#""shipping_history":{"is_valid":1,"uuid":"sh-1"}}"#,
+        )
+        .as_bytes();
         let r = registro_desde_consulta(json).expect("registro");
         assert_eq!(r.referencia_proveedor.as_deref(), Some("sh-1"));
         assert_eq!(r.registro.get("is_valid").and_then(|v| v.as_i64()), Some(1));
@@ -891,6 +1230,454 @@ mod tests {
                 assert_eq!(d.referencia_proveedor.as_deref(), Some("u1"));
             }
             _ => panic!("esperaba autorizada"),
+        }
+    }
+
+    #[test]
+    fn autorizada_con_error_message_objeto_y_numero_en_xml_base64() {
+        let xml = concat!(
+            "<Invoice>",
+            "<ext:UBLExtensions><ext:UBLExtension><cbc:ID>IGN</cbc:ID>",
+            "</ext:UBLExtension></ext:UBLExtensions>",
+            "<cbc:UBLVersionID>UBL 2.1</cbc:UBLVersionID>",
+            "<cbc:ID>FEV8</cbc:ID>",
+            "</Invoice>"
+        );
+        let b64 = STANDARD.encode(xml.as_bytes());
+        let cuerpo = format!(
+            concat!(
+                r#"{{"uuid":"ship-1","XmlDocumentKey":"cufe-8","response":"#,
+                r#"{{"IsValid":"true","StatusCode":"00","ErrorMessage":{{"string":""}}}},"#,
+                r#""XmlBase64Bytes":"{b64}","success":true}}"#,
+            ),
+            b64 = b64
+        );
+        let r = clasificar_emision_http(
+            201,
+            cuerpo.as_bytes(),
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+            Decimal::ZERO,
+        );
+        match r {
+            ResultadoEmision::Autorizada(d) => {
+                assert_eq!(d.numero.as_deref(), Some("FEV8"));
+                assert_eq!(d.cufe.as_deref(), Some("cufe-8"));
+                assert_eq!(d.referencia_proveedor.as_deref(), Some("ship-1"));
+                assert!(d.tiene_pdf);
+                assert!(d.tiene_xml);
+            }
+            otro => panic!("esperaba autorizada: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn rechazada_con_error_message_objeto_extrae_texto() {
+        let cuerpo = concat!(
+            r#"{"uuid":"ship-2","response":{"IsValid":"false","StatusCode":"99","#,
+            r#""ErrorMessage":{"string":["Regla FAK01 rechazada"]}}}"#,
+        )
+        .as_bytes();
+        let r =
+            clasificar_cuerpo_emision(cuerpo, Decimal::ZERO, uuid::Uuid::nil(), uuid::Uuid::nil());
+        match r {
+            ResultadoEmision::Rechazada {
+                mensaje,
+                referencia_proveedor,
+            } => {
+                assert!(mensaje.contains("Regla FAK01 rechazada"));
+                assert_eq!(referencia_proveedor.as_deref(), Some("ship-2"));
+            }
+            otro => panic!("esperaba rechazada: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn cufe_vacio_cae_a_response_y_json_data() {
+        let json_resp = concat!(
+            r#"{"XmlDocumentKey":"","xml_document_key":"   ","#,
+            r#""response":{"IsValid":"true","StatusCode":"00","XmlDocumentKey":"cufe-resp"}}"#,
+        );
+        match clasificar_cuerpo_emision(
+            json_resp.as_bytes(),
+            Decimal::ZERO,
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+        ) {
+            ResultadoEmision::Autorizada(d) => {
+                assert_eq!(d.cufe.as_deref(), Some("cufe-resp"));
+            }
+            otro => panic!("esperaba autorizada: {otro:?}"),
+        }
+
+        let json_data = concat!(
+            r#"{"XmlDocumentKey":"","response":{"IsValid":"true","StatusCode":"00","#,
+            r#""XmlDocumentKey":""},"jsonData":{"cufe":"cufe-jd"}}"#,
+        );
+        match clasificar_cuerpo_emision(
+            json_data.as_bytes(),
+            Decimal::ZERO,
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+        ) {
+            ResultadoEmision::Autorizada(d) => {
+                assert_eq!(d.cufe.as_deref(), Some("cufe-jd"));
+            }
+            otro => panic!("esperaba autorizada: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn campos_no_cadena_en_emision_no_rompen_deserializacion() {
+        let json = concat!(
+            r#"{"prefix":123,"XmlDocumentKey":{"a":1},"xml_document_key":[1],"#,
+            r#""response":{"IsValid":true,"StatusCode":"00","XmlDocumentKey":456},"#,
+            r#""jsonData":{"cufe":"cufe-ok"},"consecutive":99}"#,
+        );
+        match clasificar_cuerpo_emision(
+            json.as_bytes(),
+            Decimal::ZERO,
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+        ) {
+            ResultadoEmision::Autorizada(d) => {
+                assert_eq!(d.cufe.as_deref(), Some("cufe-ok"));
+                assert_eq!(d.numero.as_deref(), Some("99"));
+            }
+            otro => panic!("esperaba autorizada: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn is_valid_booleano_y_numerico_en_emision_y_registro() {
+        for json in [
+            br#"{"response":{"IsValid":true,"StatusCode":"00"}}"#.as_slice(),
+            br#"{"response":{"IsValid":1,"StatusCode":"00"}}"#.as_slice(),
+        ] {
+            let r = clasificar_cuerpo_emision(
+                json,
+                Decimal::ZERO,
+                uuid::Uuid::nil(),
+                uuid::Uuid::nil(),
+            );
+            assert!(matches!(r, ResultadoEmision::Autorizada(_)));
+        }
+
+        for raw in [
+            r#"{"response":{"IsValid":true,"StatusCode":"00"}}"#,
+            r#"{"response":{"IsValid":1,"StatusCode":"00"}}"#,
+        ] {
+            let v: Value = serde_json::from_str(raw).unwrap();
+            assert!(matches!(
+                estado_desde_registro(&v, None),
+                EstadoRemoto::Autorizada(_)
+            ));
+        }
+
+        for raw in [
+            r#"{"response":{"IsValid":false,"StatusCode":"99"}}"#,
+            r#"{"response":{"IsValid":0,"StatusCode":"99"}}"#,
+        ] {
+            let v: Value = serde_json::from_str(raw).unwrap();
+            assert!(matches!(
+                estado_desde_registro(&v, None),
+                EstadoRemoto::Rechazada { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn status_code_numerico_en_emision_y_registro() {
+        let emision_98 = br#"{"response":{"IsValid":true,"StatusCode":98}}"#;
+        assert!(matches!(
+            clasificar_cuerpo_emision(
+                emision_98,
+                Decimal::ZERO,
+                uuid::Uuid::nil(),
+                uuid::Uuid::nil()
+            ),
+            ResultadoEmision::Desconocida {
+                codigo: "provider_processing",
+                ..
+            }
+        ));
+
+        let emision_99_true = br#"{"response":{"IsValid":true,"StatusCode":99}}"#;
+        assert!(!matches!(
+            clasificar_cuerpo_emision(
+                emision_99_true,
+                Decimal::ZERO,
+                uuid::Uuid::nil(),
+                uuid::Uuid::nil()
+            ),
+            ResultadoEmision::Autorizada(_)
+        ));
+
+        let emision_99_false = br#"{"response":{"IsValid":false,"StatusCode":99}}"#;
+        assert!(matches!(
+            clasificar_cuerpo_emision(
+                emision_99_false,
+                Decimal::ZERO,
+                uuid::Uuid::nil(),
+                uuid::Uuid::nil()
+            ),
+            ResultadoEmision::Rechazada { .. }
+        ));
+
+        let reg_98: Value =
+            serde_json::from_str(r#"{"is_valid":1,"response":{"StatusCode":98}}"#).unwrap();
+        assert!(matches!(
+            estado_desde_registro(&reg_98, None),
+            EstadoRemoto::EnProceso
+        ));
+
+        let reg_99_true: Value =
+            serde_json::from_str(r#"{"is_valid":true,"response":{"StatusCode":99}}"#).unwrap();
+        assert!(!matches!(
+            estado_desde_registro(&reg_99_true, None),
+            EstadoRemoto::Autorizada(_)
+        ));
+
+        let reg_99_false: Value =
+            serde_json::from_str(r#"{"is_valid":false,"response":{"StatusCode":99}}"#).unwrap();
+        assert!(matches!(
+            estado_desde_registro(&reg_99_false, None),
+            EstadoRemoto::Rechazada { .. }
+        ));
+    }
+
+    #[test]
+    fn prefijo_y_consecutivo_evita_duplicacion() {
+        let casos = [
+            (
+                concat!(
+                    r#"{"response":{"IsValid":true,"StatusCode":"00"},"#,
+                    r#""prefix":"FEV","consecutive":8}"#,
+                ),
+                Some("FEV8"),
+            ),
+            (
+                concat!(
+                    r#"{"response":{"IsValid":true,"StatusCode":"00"},"#,
+                    r#""prefix":"FEV","consecutive":"FEV8"}"#,
+                ),
+                Some("FEV8"),
+            ),
+            (
+                concat!(
+                    r#"{"response":{"IsValid":true,"StatusCode":"00"},"#,
+                    r#""prefix":"FEV","consecutive":"fev8"}"#,
+                ),
+                Some("fev8"),
+            ),
+        ];
+        for (json, esperado) in casos {
+            match clasificar_cuerpo_emision(
+                json.as_bytes(),
+                Decimal::ZERO,
+                uuid::Uuid::nil(),
+                uuid::Uuid::nil(),
+            ) {
+                ResultadoEmision::Autorizada(d) => {
+                    assert_eq!(d.numero.as_deref(), esperado);
+                }
+                otro => panic!("esperaba autorizada: {otro:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn numero_valido_filtra_campos_no_xml() {
+        let invalido_y_fallback = concat!(
+            r#"{"response":{"IsValid":true,"StatusCode":"00"},"#,
+            r#""number":"../bad","document_number":"FEV-12"}"#,
+        );
+        match clasificar_cuerpo_emision(
+            invalido_y_fallback.as_bytes(),
+            Decimal::ZERO,
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+        ) {
+            ResultadoEmision::Autorizada(d) => {
+                assert_eq!(d.numero.as_deref(), Some("FEV-12"));
+            }
+            otro => panic!("esperaba autorizada: {otro:?}"),
+        }
+
+        let solo_invalido =
+            br#"{"response":{"IsValid":true,"StatusCode":"00"},"number":"con espacios"}"#;
+        match clasificar_cuerpo_emision(
+            solo_invalido,
+            Decimal::ZERO,
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+        ) {
+            ResultadoEmision::Autorizada(d) => assert!(d.numero.is_none()),
+            otro => panic!("esperaba autorizada: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn xml_fallback_valida_raiz_ubl() {
+        let nota_credito = concat!(
+            "\u{FEFF}<?xml version=\"1.0\"?><!-- c -->",
+            "<ubl:CreditNote xmlns:ubl=\"x\"><cbc:ID>NC1</cbc:ID></ubl:CreditNote>",
+        );
+        for valido in [
+            "<Invoice><cbc:ID>FEV1</cbc:ID></Invoice>",
+            nota_credito,
+            "<DebitNote><cbc:ID>ND1</cbc:ID></DebitNote>",
+        ] {
+            let b64 = STANDARD.encode(valido.as_bytes());
+            assert!(extraer_numero_desde_xml_base64(&b64).is_some());
+        }
+
+        for invalido in [
+            "<ApplicationResponse><cbc:ID>AR1</cbc:ID></ApplicationResponse>",
+            "<AttachedDocument><cbc:ID>AD1</cbc:ID></AttachedDocument>",
+            "</Invoice><cbc:ID>FEV1</cbc:ID>",
+            "<Invoice",
+        ] {
+            let b64 = STANDARD.encode(invalido.as_bytes());
+            assert_eq!(extraer_numero_desde_xml_base64(&b64), None);
+        }
+    }
+
+    #[test]
+    fn xml_fallback_casos_borde_etiqueta_id() {
+        let con_atributos =
+            STANDARD.encode(b"<Invoice><cbc:ID schemeID=\"1\">FEV8</cbc:ID></Invoice>");
+        assert_eq!(
+            extraer_numero_desde_xml_base64(&con_atributos).as_deref(),
+            Some("FEV8")
+        );
+
+        let largo = "A".repeat(51);
+        let id_largo = STANDARD.encode(format!("<Invoice><cbc:ID>{largo}</cbc:ID></Invoice>"));
+        assert_eq!(extraer_numero_desde_xml_base64(&id_largo), None);
+
+        for rechazo in [
+            STANDARD.encode(b"<Invoice><cbc:IDx>FEV8</cbc:IDx></Invoice>"),
+            STANDARD.encode(b"<Invoice><cbc:ID/></Invoice>"),
+            STANDARD.encode(b"<Invoice><cbc:ID attr=\"1\" /></Invoice>"),
+            STANDARD.encode(b"<Invoice><cbc:ID>FEV<x/>8</cbc:ID></Invoice>"),
+            "no-es-base64!!!".to_owned(),
+        ] {
+            assert_eq!(extraer_numero_desde_xml_base64(&rechazo), None);
+        }
+    }
+
+    #[test]
+    fn registro_error_message_objeto_y_fallback_a_message() {
+        let con_objeto: Value = serde_json::from_str(
+            r#"{"is_valid":0,"response":{"ErrorMessage":{"string":["Regla FAK02"]}}}"#,
+        )
+        .unwrap();
+        match estado_desde_registro(&con_objeto, None) {
+            EstadoRemoto::Rechazada { mensaje, .. } => {
+                assert_eq!(mensaje, "Regla FAK02");
+            }
+            otro => panic!("esperaba rechazada: {otro:?}"),
+        }
+
+        let objeto_vacio_con_message: Value = serde_json::from_str(
+            r#"{"is_valid":0,"response":{"ErrorMessage":{"string":""},"message":"fallback msg"}}"#,
+        )
+        .unwrap();
+        match estado_desde_registro(&objeto_vacio_con_message, None) {
+            EstadoRemoto::Rechazada { mensaje, .. } => {
+                assert_eq!(mensaje, "fallback msg");
+            }
+            otro => panic!("esperaba rechazada: {otro:?}"),
+        }
+
+        let ambos_vacios: Value = serde_json::from_str(
+            r#"{"is_valid":0,"response":{"ErrorMessage":{"string":""},"message":"   "}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            estado_desde_registro(&ambos_vacios, None),
+            EstadoRemoto::EnProceso
+        ));
+    }
+
+    #[test]
+    fn data_uuid_validado_con_referencia_segura() {
+        let inseguro = concat!(
+            r#"{"response":{"IsValid":true,"StatusCode":"00"},"#,
+            r#""uuid":"../bad","data":{"uuid":"../../also-bad"}}"#,
+        );
+        match clasificar_cuerpo_emision(
+            inseguro.as_bytes(),
+            Decimal::ZERO,
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+        ) {
+            ResultadoEmision::Autorizada(d) => assert!(d.referencia_proveedor.is_none()),
+            otro => panic!("esperaba autorizada: {otro:?}"),
+        }
+
+        let fallback_valido = concat!(
+            r#"{"response":{"IsValid":true,"StatusCode":"00"},"#,
+            r#""uuid":"../bad","data":{"uuid":"ship-ok-123"}}"#,
+        );
+        match clasificar_cuerpo_emision(
+            fallback_valido.as_bytes(),
+            Decimal::ZERO,
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+        ) {
+            ResultadoEmision::Autorizada(d) => {
+                assert_eq!(d.referencia_proveedor.as_deref(), Some("ship-ok-123"));
+            }
+            otro => panic!("esperaba autorizada: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn status_code_para_log_sanitiza_y_descarta_secretos() {
+        let secreto = RespuestaDian {
+            is_valid: None,
+            status_code: Some(Value::String("a".repeat(48))),
+            xml_document_key: None,
+            message: None,
+            error_message: None,
+        };
+        assert_eq!(status_code_para_log(Some(&secreto)), None);
+
+        let largo = RespuestaDian {
+            is_valid: None,
+            status_code: Some(Value::String(format!("err\u{0001} {}", "x".repeat(40)))),
+            xml_document_key: None,
+            message: None,
+            error_message: None,
+        };
+        let limpio = status_code_para_log(Some(&largo)).expect("status");
+        assert_eq!(limpio.chars().count(), 32);
+        assert!(!limpio.contains('\u{0001}'));
+    }
+
+    #[test]
+    fn numero_en_xml_ubl_prevalece_sobre_number_json() {
+        let xml = "<Invoice><cbc:ID>FEV8</cbc:ID></Invoice>";
+        let b64 = STANDARD.encode(xml.as_bytes());
+        let cuerpo = format!(
+            concat!(
+                r#"{{"number":8,"response":{{"IsValid":"true","StatusCode":"00"}},"#,
+                r#""XmlBase64Bytes":"{b64}"}}"#,
+            ),
+            b64 = b64
+        );
+        match clasificar_cuerpo_emision(
+            cuerpo.as_bytes(),
+            Decimal::ZERO,
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+        ) {
+            ResultadoEmision::Autorizada(d) => {
+                assert_eq!(d.numero.as_deref(), Some("FEV8"));
+            }
+            otro => panic!("esperaba autorizada: {otro:?}"),
         }
     }
 }

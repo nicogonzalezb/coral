@@ -126,7 +126,7 @@ async fn descargar_xml(
                     bytes: resp.cuerpo,
                 }));
             }
-            bytes_desde_base64_campo(&resp.cuerpo, "XmlBase64Bytes")
+            bytes_desde_xml_json(&resp.cuerpo)
         }
         otro => {
             tracing::warn!(
@@ -199,15 +199,42 @@ fn codificar_segmento_ruta(segmento: &str) -> String {
 
 fn bytes_desde_pdf(cuerpo: &[u8]) -> Result<Documento, ErrorProveedor> {
     if let Ok(parsed) = serde_json::from_slice::<Value>(cuerpo) {
-        if let Some(data) = parsed.pointer("/pdf/data").and_then(|v| v.as_str()) {
-            let bytes = STANDARD
-                .decode(data)
-                .map_err(|_| ErrorProveedor::RespuestaInvalida)?;
-            return validar_pdf(bytes);
+        if parsed.get("success").and_then(Value::as_bool) == Some(false) {
+            tracing::warn!(
+                operacion = "descargar_pdf",
+                motivo = "respuesta_success_false",
+                "respuesta PDF rechazada por el proveedor"
+            );
+            return Err(ErrorProveedor::RespuestaInvalida);
         }
-        return Err(ErrorProveedor::RespuestaInvalida);
+        let Some(data) = extraer_pdf_base64(&parsed) else {
+            tracing::warn!(
+                operacion = "descargar_pdf",
+                motivo = "campo_data_ausente",
+                "respuesta JSON de PDF sin campo data utilizable"
+            );
+            return Err(ErrorProveedor::RespuestaInvalida);
+        };
+        let bytes = STANDARD.decode(data).map_err(|_| {
+            tracing::warn!(
+                operacion = "descargar_pdf",
+                motivo = "base64_invalido",
+                "respuesta PDF con base64 inválido"
+            );
+            ErrorProveedor::RespuestaInvalida
+        })?;
+        return validar_pdf(bytes);
     }
     validar_pdf(cuerpo.to_vec())
+}
+
+fn extraer_pdf_base64(parsed: &Value) -> Option<&str> {
+    [parsed.pointer("/pdf/data"), parsed.get("data")]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|valor| !valor.is_empty())
 }
 
 fn validar_pdf(bytes: Vec<u8>) -> Result<Documento, ErrorProveedor> {
@@ -217,26 +244,74 @@ fn validar_pdf(bytes: Vec<u8>) -> Result<Documento, ErrorProveedor> {
             bytes,
         })
     } else {
+        tracing::warn!(
+            operacion = "descargar_pdf",
+            motivo = "firma_pdf_invalida",
+            "contenido recibido no tiene firma PDF válida"
+        );
         Err(ErrorProveedor::RespuestaInvalida)
     }
 }
 
-fn bytes_desde_base64_campo(
-    cuerpo: &[u8],
-    campo: &str,
-) -> Result<Option<Documento>, ErrorProveedor> {
-    let parsed: Value =
-        serde_json::from_slice(cuerpo).map_err(|_| ErrorProveedor::RespuestaInvalida)?;
-    let Some(b64) = parsed.get(campo).and_then(|v| v.as_str()) else {
+fn bytes_desde_xml_json(cuerpo: &[u8]) -> Result<Option<Documento>, ErrorProveedor> {
+    let parsed: Value = serde_json::from_slice(cuerpo).map_err(|_| {
+        tracing::warn!(
+            operacion = "descargar_xml",
+            motivo = "json_invalido",
+            "respuesta XML del proveedor no es XML ni JSON válido"
+        );
+        ErrorProveedor::RespuestaInvalida
+    })?;
+    if parsed.get("success").and_then(Value::as_bool) == Some(false) {
+        tracing::warn!(
+            operacion = "descargar_xml",
+            motivo = "respuesta_success_false",
+            "respuesta XML rechazada por el proveedor"
+        );
+        return Err(ErrorProveedor::RespuestaInvalida);
+    }
+    let Some(b64) = extraer_xml_base64(&parsed) else {
+        tracing::warn!(
+            operacion = "descargar_xml",
+            motivo = "campo_base64_ausente",
+            "respuesta JSON de XML sin campo base64 utilizable"
+        );
         return Err(ErrorProveedor::RespuestaInvalida);
     };
-    let bytes = STANDARD
-        .decode(b64)
-        .map_err(|_| ErrorProveedor::RespuestaInvalida)?;
+    let bytes = STANDARD.decode(b64).map_err(|_| {
+        tracing::warn!(
+            operacion = "descargar_xml",
+            motivo = "base64_invalido",
+            "respuesta XML con base64 inválido"
+        );
+        ErrorProveedor::RespuestaInvalida
+    })?;
+    if !parece_xml(&bytes) {
+        tracing::warn!(
+            operacion = "descargar_xml",
+            motivo = "contenido_no_xml",
+            "contenido decodificado de respuesta XML no parece XML"
+        );
+        return Err(ErrorProveedor::RespuestaInvalida);
+    }
     Ok(Some(Documento {
         content_type: "application/xml".to_owned(),
         bytes,
     }))
+}
+
+fn extraer_xml_base64(parsed: &Value) -> Option<&str> {
+    [
+        parsed.get("XmlBase64Bytes"),
+        parsed.get("XmlBytesBase64"),
+        parsed.pointer("/content/XmlBytesBase64"),
+        parsed.pointer("/content/XmlBase64Bytes"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|valor| !valor.is_empty())
 }
 
 fn bytes_desde_attached(cuerpo: &[u8]) -> Result<Documento, ErrorProveedor> {
@@ -245,7 +320,7 @@ fn bytes_desde_attached(cuerpo: &[u8]) -> Result<Documento, ErrorProveedor> {
             return Err(ErrorProveedor::RespuestaInvalida);
         }
         let texto = extraer_campo_attached(&parsed).ok_or(ErrorProveedor::RespuestaInvalida)?;
-        if texto.trim_start().starts_with('<') {
+        if texto_parece_xml(texto) {
             return Ok(Documento {
                 content_type: "application/xml".to_owned(),
                 bytes: texto.as_bytes().to_vec(),
@@ -293,7 +368,14 @@ fn clasificar_attached_binario(bytes: Vec<u8>) -> Result<Documento, ErrorProveed
 
 fn parece_xml(cuerpo: &[u8]) -> bool {
     let inicio = String::from_utf8_lossy(&cuerpo[..cuerpo.len().min(32)]);
-    inicio.trim_start().starts_with('<')
+    texto_parece_xml(&inicio)
+}
+
+fn texto_parece_xml(texto: &str) -> bool {
+    texto
+        .trim_start_matches('\u{FEFF}')
+        .trim_start()
+        .starts_with('<')
 }
 
 #[cfg(test)]
@@ -317,8 +399,89 @@ mod tests {
     }
 
     #[test]
+    fn pdf_json_con_data_en_raiz_ok() {
+        let b64 = STANDARD.encode(b"%PDF-1.4");
+        let cuerpo = format!(r#"{{"path":"pdf/1.pdf","url":"https://x/1.pdf","data":"{b64}"}}"#);
+        let doc = bytes_desde_pdf(cuerpo.as_bytes()).expect("pdf raiz");
+        assert_eq!(doc.content_type, "application/pdf");
+        assert_eq!(doc.bytes, b"%PDF-1.4");
+    }
+
+    #[test]
+    fn pdf_json_fallback_a_data_raiz_cuando_pdf_data_es_null_o_vacio() {
+        let b64 = STANDARD.encode(b"%PDF-1.4");
+        for cuerpo in [
+            format!(r#"{{"pdf":{{"data":null}},"data":"{b64}"}}"#),
+            format!(r#"{{"pdf":{{"data":""}},"data":"{b64}"}}"#),
+            format!(r#"{{"pdf":{{"data":"   "}},"data":"{b64}"}}"#),
+        ] {
+            let doc = bytes_desde_pdf(cuerpo.as_bytes()).expect("pdf fallback raiz");
+            assert_eq!(doc.content_type, "application/pdf");
+            assert_eq!(doc.bytes, b"%PDF-1.4");
+        }
+    }
+
+    #[test]
+    fn pdf_json_success_false_es_invalido() {
+        let b64 = STANDARD.encode(b"%PDF-1.4");
+        let cuerpo = format!(r#"{{"success":false,"data":"{b64}"}}"#);
+        assert!(bytes_desde_pdf(cuerpo.as_bytes()).is_err());
+    }
+
+    #[test]
     fn xml_json_sin_campo_base64_es_invalido() {
-        assert!(bytes_desde_base64_campo(br#"{"otro":1}"#, "XmlBase64Bytes").is_err());
+        assert!(bytes_desde_xml_json(br#"{"otro":1}"#).is_err());
+    }
+
+    #[test]
+    fn xml_json_base64_no_xml_es_invalido() {
+        let b64 = STANDARD.encode(b"no es xml");
+        let cuerpo = format!(r#"{{"content":{{"XmlBytesBase64":"{b64}"}}}}"#);
+        assert!(bytes_desde_xml_json(cuerpo.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn xml_json_con_content_xml_bytes_base64_ok() {
+        let xml = b"<?xml version=\"1.0\"?><Invoice/>";
+        let b64 = STANDARD.encode(xml);
+        let cuerpo = format!(
+            r#"{{"message":"ok","content":{{"Code":"100","XmlBytesBase64":"{b64}"}}}}"#
+        );
+        let doc = bytes_desde_xml_json(cuerpo.as_bytes())
+            .expect("xml content")
+            .expect("doc");
+        assert_eq!(doc.content_type, "application/xml");
+        assert_eq!(doc.bytes, xml);
+    }
+
+    #[test]
+    fn xml_json_con_xml_bytes_base64_en_raiz_ok() {
+        let xml = b"<?xml version=\"1.0\"?><Invoice/>";
+        let b64 = STANDARD.encode(xml);
+        let cuerpo = format!(r#"{{"XmlBytesBase64":"{b64}"}}"#);
+        let doc = bytes_desde_xml_json(cuerpo.as_bytes())
+            .expect("xml raiz")
+            .expect("doc");
+        assert_eq!(doc.content_type, "application/xml");
+        assert_eq!(doc.bytes, xml);
+    }
+
+    #[test]
+    fn xml_con_bom_utf8_es_reconocido_en_crudo_y_en_json() {
+        let xml = "\u{FEFF}<?xml version=\"1.0\"?><Invoice/>".as_bytes();
+        assert!(parece_xml(xml));
+
+        let b64 = STANDARD.encode(xml);
+        let cuerpo = format!(r#"{{"XmlBytesBase64":"{b64}"}}"#);
+        let doc = bytes_desde_xml_json(cuerpo.as_bytes())
+            .expect("xml bom json")
+            .expect("doc");
+        assert_eq!(doc.content_type, "application/xml");
+        assert_eq!(doc.bytes, xml);
+
+        let attached = br#"{"success":true,"attachedDocument":"\uFEFF<AttachedDocument/>"}"#;
+        let doc_attached = bytes_desde_attached(attached).expect("attached bom");
+        assert_eq!(doc_attached.content_type, "application/xml");
     }
 
     #[test]
