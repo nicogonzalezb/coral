@@ -60,8 +60,7 @@ No inventar observaciones ni repetir variantes a ciegas. Un sandbox no prueba la
 ## Instalación
 
 - Para instalar, configurar o arrancar coral, seguir [.claude/skills/instalar-coral/SKILL.md](.claude/skills/instalar-coral/SKILL.md). Sirve para cualquier agente, no solo Claude.
-- `scripts/instalar.sh` prepara base, Auth, migraciones, claves y `.env`; `scripts/arrancar.sh` levanta backend y frontend.
-- `supabase/config.toml` exige `supabase/signing_keys.json`, que crea el instalador: en un clon nuevo, `supabase start` falla hasta entonces.
+- `scripts/instalar.sh` prepara base, configuración de Neon Auth, migraciones, claves y `.env`; `scripts/arrancar.sh` levanta backend y frontend (y el contenedor `coral-postgres` en modo local si existe).
 - Las pruebas de PostgreSQL cambian la clave de `coral_app`: nunca correrlas contra la base de la aplicación. Usar `scripts/test-neon.sh`, que crea y borra una rama temporal de Neon.
 
 ## Verificación

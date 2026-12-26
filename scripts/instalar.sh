@@ -7,34 +7,38 @@ ENV_BACKEND="$RAIZ/backend/.env"
 ENV_FRONTEND="$RAIZ/frontend/.env.local"
 URL_INTERFAZ="http://127.0.0.1:5173"
 URL_INTERFAZ_ALTERNA="http://localhost:5173"
-CONTENEDORES_SOBRANTES="realtime,storage-api,imgproxy,edge-runtime,logflare,vector,supavisor,postgres-meta"
+CONTENEDOR_POSTGRES="coral-postgres"
+PUERTO_POSTGRES_LOCAL="54322"
 
 MODO=""
+NEON_AUTH_URL=""
+ADMIN_ID=""
 ADMIN_EMAIL=""
+DATABASE_URL_LOCAL=""
 NEON_PROYECTO=""
 NEON_ORG=""
 NEON_NOMBRE="coral"
 NEON_REGION="aws-us-east-1"
 NEON_ROL=""
 NEON_BASE=""
-SUPABASE_REF=""
-URLS_YA_CONFIGURADAS="no"
 
 uso() {
   cat <<'TEXTO'
 Uso:
-  scripts/instalar.sh --modo local --admin-email CORREO
-  scripts/instalar.sh --modo nube  --admin-email CORREO --supabase-ref REF
-                      [--neon-org ID] [--neon-nombre NOMBRE] [--neon-proyecto ID] [--neon-region REGION] [--neon-rol ROL] [--neon-base BASE]
-                      [--urls-ya-configuradas]
+  scripts/instalar.sh --modo local --neon-auth-url URL (--admin-id UUID | --admin-email CORREO)
+                      [--database-url URL]
+  scripts/instalar.sh --modo nube  --neon-auth-url URL (--admin-id UUID | --admin-email CORREO)
+                      [--neon-org ID] [--neon-nombre NOMBRE] [--neon-proyecto ID]
+                      [--neon-region REGION] [--neon-rol ROL] [--neon-base BASE]
 
 Modos:
-  local  PostgreSQL y Auth de Supabase en Docker. No necesita cuentas.
-  nube   PostgreSQL en Neon y Auth en un proyecto de Supabase.
+  local  PostgreSQL local (contenedor Docker postgres:17 en el puerto 54322 o --database-url)
+         y autenticación con Neon Auth.
+  nube   PostgreSQL en Neon (vía neonctl) y autenticación con Neon Auth.
 
-En modo nube, Supabase Auth tiene que permitir http://127.0.0.1:5173:
-  - configúralo en el panel (Authentication > URL Configuration) y pasa --urls-ya-configuradas; o
-  - exporta SUPABASE_ACCESS_TOKEN en tu terminal y el script lo configura.
+Administrador inicial:
+  --admin-id UUID       UUID del usuario en Neon Auth.
+  --admin-email CORREO  Busca el UUID en la tabla neon_auth."user" de la base de datos.
 
 Se puede repetir sin perder datos: reutiliza las claves de backend/.env y conserva tus otras variables.
 TEXTO
@@ -54,31 +58,36 @@ leer_argumentos() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --modo) MODO="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
+      --neon-auth-url) NEON_AUTH_URL="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
+      --admin-id) ADMIN_ID="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
       --admin-email) ADMIN_EMAIL="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
+      --database-url) DATABASE_URL_LOCAL="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
       --neon-nombre) NEON_NOMBRE="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
       --neon-org) NEON_ORG="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
       --neon-proyecto) NEON_PROYECTO="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
       --neon-region) NEON_REGION="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
       --neon-rol) NEON_ROL="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
       --neon-base) NEON_BASE="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
-      --supabase-ref) SUPABASE_REF="$(valor_de_opcion "$1" "${2:-}")"; shift 2 ;;
-      --urls-ya-configuradas) URLS_YA_CONFIGURADAS="si"; shift ;;
       -h|--help) uso; exit 0 ;;
       *) uso; fallar "argumento desconocido: $1" ;;
     esac
   done
   case "$MODO" in local|nube) ;; *) uso; fallar "falta --modo local o --modo nube" ;; esac
-  [[ "$ADMIN_EMAIL" =~ ^[^[:space:]\'@]+@[^[:space:]\'@]+\.[^[:space:]\'@]+$ ]] \
-    || fallar "falta --admin-email con un correo válido: el de la persona que administra la empresa"
-  if [ "$MODO" = "nube" ]; then
-    [[ "$SUPABASE_REF" =~ ^[a-z]{20}$ ]] \
-      || fallar "falta --supabase-ref: las 20 letras del proyecto de Supabase (supabase projects list)"
-    if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ] && [ "$URLS_YA_CONFIGURADAS" != "si" ]; then
-      fallar "Supabase tiene que permitir $URL_INTERFAZ para el enlace de invitación.
-       En el panel: Authentication > URL Configuration. Site URL = $URL_INTERFAZ
-       y agrega $URL_INTERFAZ a Redirect URLs. Después vuelve a correr con --urls-ya-configuradas.
-       (O exporta SUPABASE_ACCESS_TOKEN en tu terminal y el script lo configura.)"
-    fi
+  [ -n "$NEON_AUTH_URL" ] || fallar "falta --neon-auth-url con la URL base de Neon Auth"
+  [[ "$NEON_AUTH_URL" =~ ^https?:// ]] || fallar "--neon-auth-url debe empezar por http:// o https://"
+  if [ -z "$ADMIN_ID" ] && [ -z "$ADMIN_EMAIL" ]; then
+    fallar "indica --admin-id UUID o --admin-email CORREO para definir al administrador inicial"
+  fi
+  if [ -n "$ADMIN_ID" ]; then
+    [[ "$ADMIN_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] \
+      || fallar "--admin-id debe ser un UUID válido"
+  fi
+  if [ -n "$ADMIN_EMAIL" ]; then
+    [[ "$ADMIN_EMAIL" =~ ^[^[:space:]\'@]+@[^[:space:]\'@]+\.[^[:space:]\'@]+$ ]] \
+      || fallar "--admin-email debe ser un correo válido"
+  fi
+  if [ "$MODO" = "nube" ] && [ -n "$DATABASE_URL_LOCAL" ]; then
+    fallar "--database-url solo aplica en --modo local"
   fi
 }
 
@@ -95,12 +104,13 @@ comprobar_requisitos() {
   exigir openssl "brew install openssl"
   exigir psql "brew install libpq && brew link --force libpq   (Linux: apt install postgresql-client)"
   exigir sqlx "cargo install sqlx-cli --no-default-features --features rustls,postgres"
-  exigir supabase "brew install supabase/tap/supabase"
   [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 20 ] \
     || fallar "se necesita Node.js 20 o posterior; tienes $(node -v)"
   if [ "$MODO" = "local" ]; then
-    exigir docker "brew install colima docker && colima start   (o Docker Desktop)"
-    docker info >/dev/null 2>&1 || fallar "Docker no responde. Arráncalo: colima start (o abre Docker Desktop)"
+    if [ -z "$DATABASE_URL_LOCAL" ]; then
+      exigir docker "brew install colima docker && colima start   (o Docker Desktop)"
+      docker info >/dev/null 2>&1 || fallar "Docker no responde. Arráncalo: colima start (o abre Docker Desktop)"
+    fi
   else
     exigir neonctl "brew install neonctl"
   fi
@@ -139,70 +149,43 @@ psql_como() {
   PGPASSWORD="$clave" psql "$sin_clave" -v ON_ERROR_STOP=1 -qtA "$@"
 }
 
-valor_de_estado() {
-  printf '%s\n' "$1" | sed -n "s/^$2=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p" | tail -n 1
+esperar_postgres_docker() {
+  local intento
+  for intento in $(seq 1 30); do
+    if docker exec "$CONTENEDOR_POSTGRES" pg_isready -h 127.0.0.1 -U postgres -d coral >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  fallar "el contenedor $CONTENEDOR_POSTGRES no respondió a tiempo"
 }
 
-arrancar_supabase_local() {
-  local salida
-  salida="$(cd "$RAIZ" && supabase start -x "$CONTENEDORES_SOBRANTES" 2>&1)" \
-    || { printf '%s\n' "$salida" >&2; fallar "supabase start falló"; }
-  avisar "Supabase local en marcha (Studio: http://127.0.0.1:54323)"
-}
-
-preparar_supabase_local() {
-  paso "Arranco Supabase local (PostgreSQL y Auth en Docker)"
-  local claves_firma="$RAIZ/supabase/signing_keys.json"
-  if [ ! -s "$claves_firma" ] || [ "$(tr -d '[:space:]' < "$claves_firma")" = "[]" ]; then
-    printf '[]' > "$claves_firma"
-    chmod 600 "$claves_firma"
-    (cd "$RAIZ" && supabase gen signing-key --algorithm ES256 --append >/dev/null)
-    avisar "clave de firma ES256 creada en supabase/signing_keys.json"
-  fi
-  arrancar_supabase_local
-  local estado url_servidor
-  estado="$(cd "$RAIZ" && supabase status -o env)" || fallar "supabase status falló"
-  SUPABASE_URL="$(valor_de_estado "$estado" API_URL)"
-  ANON_KEY="$(valor_de_estado "$estado" ANON_KEY)"
-  [ -n "$ANON_KEY" ] || ANON_KEY="$(valor_de_estado "$estado" PUBLISHABLE_KEY)"
-  SERVICE_KEY="$(valor_de_estado "$estado" SERVICE_ROLE_KEY)"
-  [ -n "$SERVICE_KEY" ] || SERVICE_KEY="$(valor_de_estado "$estado" SECRET_KEY)"
-  url_servidor="$(valor_de_estado "$estado" DB_URL)"
-  [ -n "$SUPABASE_URL" ] && [ -n "$ANON_KEY" ] && [ -n "$SERVICE_KEY" ] && [ -n "$url_servidor" ] \
-    || fallar "supabase status no devolvió la URL de la API, las claves y la URL de la base"
-  psql_como "$url_servidor" >/dev/null <<'SQL'
-SELECT 'CREATE DATABASE coral' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'coral')
-\gexec
-SQL
-  URL_PROPIETARIO="$(CORAL_URL="$url_servidor" herramienta url-con-base coral)"
-  avisar "base 'coral' lista en el PostgreSQL de Supabase local"
-}
-
-preparar_supabase_nube() {
-  paso "Leo las claves del proyecto de Supabase $SUPABASE_REF"
-  local claves
-  claves="$(supabase projects api-keys --project-ref "$SUPABASE_REF" --output json 2>/dev/null)" \
-    || fallar "no pude leer las claves del proyecto $SUPABASE_REF. Inicia sesión en una terminal con: supabase login"
-  ANON_KEY="$(printf '%s' "$claves" | herramienta clave-api anon)" || fallar "el proyecto no tiene clave 'anon'"
-  SERVICE_KEY="$(printf '%s' "$claves" | herramienta clave-api service_role)" \
-    || fallar "el proyecto no tiene clave 'service_role'"
-  SUPABASE_URL="https://${SUPABASE_REF}.supabase.co"
-  configurar_urls_auth_nube
-}
-
-configurar_urls_auth_nube() {
-  if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ]; then
-    avisar "uso las URLs de Auth que configuraste en el panel"
+preparar_postgres_local() {
+  if [ -n "$DATABASE_URL_LOCAL" ]; then
+    paso "Uso el PostgreSQL local indicado con --database-url"
+    URL_PROPIETARIO="$DATABASE_URL_LOCAL"
+    psql_como "$URL_PROPIETARIO" -c "SELECT 1" >/dev/null \
+      || fallar "no pude conectarme a PostgreSQL con --database-url"
+    avisar "conexión verificada"
     return
   fi
-  paso "Permito $URL_INTERFAZ en Supabase Auth"
-  local cuerpo
-  cuerpo="$(herramienta json-urls-auth "$URL_INTERFAZ" "$URL_INTERFAZ_ALTERNA")"
-  printf 'header = "Authorization: Bearer %s"\n' "$SUPABASE_ACCESS_TOKEN" \
-    | curl -fsS -K - -X PATCH -H "Content-Type: application/json" --data "$cuerpo" \
-      "https://api.supabase.com/v1/projects/$SUPABASE_REF/config/auth" >/dev/null \
-    || fallar "no pude cambiar la configuración de Auth. Revisa SUPABASE_ACCESS_TOKEN, o hazlo en el panel y usa --urls-ya-configuradas"
-  avisar "Site URL y Redirect URLs actualizadas"
+  paso "Preparo PostgreSQL 17 local en Docker ($CONTENEDOR_POSTGRES)"
+  if docker ps -a --format '{{.Names}}' | grep -qx "$CONTENEDOR_POSTGRES"; then
+    docker start "$CONTENEDOR_POSTGRES" >/dev/null
+    avisar "contenedor $CONTENEDOR_POSTGRES en marcha"
+  else
+    docker run -d \
+      --name "$CONTENEDOR_POSTGRES" \
+      -e POSTGRES_USER=postgres \
+      -e POSTGRES_PASSWORD=postgres \
+      -e POSTGRES_DB=coral \
+      -p "127.0.0.1:${PUERTO_POSTGRES_LOCAL}:5432" \
+      postgres:17 >/dev/null
+    avisar "contenedor $CONTENEDOR_POSTGRES creado en 127.0.0.1:$PUERTO_POSTGRES_LOCAL"
+  fi
+  esperar_postgres_docker
+  URL_PROPIETARIO="postgres://postgres:postgres@127.0.0.1:${PUERTO_POSTGRES_LOCAL}/coral"
+  avisar "base 'coral' lista"
 }
 
 resolver_org_neon() {
@@ -247,14 +230,21 @@ preparar_neon() {
     || fallar "no pude obtener la cadena de conexión de Neon (rol $NEON_ROL, base $NEON_BASE). Usa --neon-rol y --neon-base"
 }
 
+preparar_neon_auth() {
+  NEON_AUTH_URL="$(CORAL_URL="$NEON_AUTH_URL" herramienta url-sin-barra-final)" \
+    || fallar "--neon-auth-url no es una URL válida"
+  JWKS_URL="$NEON_AUTH_URL/.well-known/jwks.json"
+  ISSUER="$(CORAL_URL="$NEON_AUTH_URL" herramienta url-origen)"
+  AUDIENCE="$ISSUER"
+}
+
 comprobar_jwks() {
-  paso "Compruebo que Supabase firma los JWT con clave asimétrica"
+  paso "Compruebo que Neon Auth publica claves asimétricas"
   local cantidad
   cantidad="$(curl -fsS "$JWKS_URL" | herramienta jwks-asimetricas)" || fallar "no pude leer $JWKS_URL"
   if [ "$cantidad" = "0" ]; then
-    fallar "el JWKS no tiene claves ES256 ni RS256, y coral rechaza HS256.
-       En el panel de Supabase: Project Settings > JWT Keys > migra a JWT Signing Keys y rota a la clave ECC (P-256).
-       Después vuelve a correr este script."
+    fallar "el JWKS en $JWKS_URL no tiene claves EdDSA (OKP), ES256 (EC) ni RS256 (RSA), y coral rechaza HS256.
+       Verifica que --neon-auth-url apunte a tu endpoint de Neon Auth."
   fi
   avisar "$cantidad clave(s) asimétrica(s) publicadas"
 }
@@ -282,34 +272,28 @@ migrar() {
   (cd "$RAIZ/backend" && DATABASE_URL="$URL_PROPIETARIO" sqlx migrate run --source migrations)
 }
 
-pedir_a_auth() {
-  local metodo="$1" ruta="$2" cuerpo="${3:-}"
-  local datos=()
-  [ -z "$cuerpo" ] || datos=(--data "$cuerpo")
-  {
-    printf 'header = "apikey: %s"\n' "$SERVICE_KEY"
-    printf 'header = "Authorization: Bearer %s"\n' "$SERVICE_KEY"
-  } | curl -sS -K - -X "$metodo" -H "Content-Type: application/json" \
-      "${datos[@]+"${datos[@]}"}" "$SUPABASE_URL/auth/v1/$ruta"
-}
-
-invitar_admin() {
-  paso "Invito a $ADMIN_EMAIL como administrador inicial"
-  local cuerpo destino respuesta usuarios
-  cuerpo="$(herramienta json-correo "$ADMIN_EMAIL")"
-  destino="$(herramienta codificar-uri "$URL_INTERFAZ")"
-  respuesta="$(pedir_a_auth POST "invite?redirect_to=$destino" "$cuerpo")" \
-    || fallar "no pude contactar Supabase Auth en $SUPABASE_URL"
-  ADMIN_ID="$(printf '%s' "$respuesta" | herramienta json id || true)"
+resolver_admin() {
+  paso "Configuro el administrador inicial"
   if [ -n "$ADMIN_ID" ]; then
-    avisar "invitación enviada"
+    avisar "uso el UUID indicado con --admin-id"
     return
   fi
-  usuarios="$(pedir_a_auth GET "admin/users?page=1&per_page=1000")" \
-    || fallar "no pude contactar Supabase Auth en $SUPABASE_URL"
-  ADMIN_ID="$(printf '%s' "$usuarios" | herramienta usuario-por-correo "$ADMIN_EMAIL")" \
-    || fallar "no pude invitar ni encontrar a $ADMIN_EMAIL en Supabase Auth"
-  avisar "el usuario ya existía; uso su identificador"
+  local tabla_existe
+  tabla_existe="$(psql_como "$URL_PROPIETARIO" -c "SELECT CASE WHEN to_regclass('neon_auth.\"user\"') IS NOT NULL THEN 'si' ELSE 'no' END")"
+  if [ "$tabla_existe" = "si" ]; then
+    ADMIN_ID="$(psql_como "$URL_PROPIETARIO" -v correo="$ADMIN_EMAIL" <<'SQL'
+SELECT id FROM neon_auth."user" WHERE lower(email) = lower(:'correo') LIMIT 1;
+SQL
+)"
+  fi
+  if [ -z "$ADMIN_ID" ]; then
+    fallar "no encontré al usuario '$ADMIN_EMAIL' en neon_auth.\"user\".
+       1. Crea el usuario en la consola de Neon (Neon Auth) y define su contraseña con "¿Olvidaste tu contraseña?" en la pantalla de inicio de sesión.
+       2. Obtén su UUID desde el panel de Neon Auth o ejecutando en tu base Neon:
+          SELECT id, email FROM neon_auth.\"user\";
+       3. Vuelve a correr este script pasando --admin-id UUID (o con --admin-email cuando el usuario ya exista en esa base)."
+  fi
+  avisar "UUID resuelto desde neon_auth.\"user\" para $ADMIN_EMAIL"
 }
 
 escribir_entorno() {
@@ -322,6 +306,7 @@ escribir_entorno() {
     printf 'CORAL_APP_DB_PASSWORD=%s\n' "$CLAVE_APP"
     printf 'CORAL_JWKS_URL=%s\n' "$JWKS_URL"
     printf 'CORAL_JWT_ISSUER=%s\n' "$ISSUER"
+    printf 'CORAL_JWT_AUDIENCE=%s\n' "$AUDIENCE"
     printf 'CORAL_SECRETS_KEY=%s\n' "$CLAVE_SECRETOS"
     printf 'CORAL_BOOTSTRAP_ADMIN_ID=%s\n' "$ADMIN_ID"
     printf 'CORAL_CORS_ORIGIN=%s,%s\n' "$URL_INTERFAZ" "$URL_INTERFAZ_ALTERNA"
@@ -334,8 +319,7 @@ escribir_entorno() {
   } | herramienta env-escribir "$ENV_BACKEND"
   {
     printf 'VITE_API_URL=%s\n' "http://127.0.0.1:8000"
-    printf 'VITE_SUPABASE_URL=%s\n' "$SUPABASE_URL"
-    printf 'VITE_SUPABASE_ANON_KEY=%s\n' "$ANON_KEY"
+    printf 'VITE_NEON_AUTH_URL=%s\n' "$NEON_AUTH_URL"
   } | herramienta env-escribir "$ENV_FRONTEND"
   avisar "archivos con permisos 600; si ya existían, conservan tus otras variables y la copia anterior queda en .env.bak"
 }
@@ -354,12 +338,7 @@ resumen() {
   paso "coral está instalado (modo $MODO)"
   avisar "Arráncalo con:  scripts/arrancar.sh"
   avisar "Interfaz:       $URL_INTERFAZ"
-  if [ "$MODO" = "local" ]; then
-    avisar "El correo de invitación llega a Mailpit: http://127.0.0.1:54324"
-  else
-    avisar "El correo de invitación llega a $ADMIN_EMAIL"
-  fi
-  avisar "Abre el enlace del correo, define tu contraseña y crea la empresa."
+  avisar "Inicia sesión con tu cuenta de Neon Auth y crea la empresa."
   avisar "Guarda una copia segura de CORAL_SECRETS_KEY (backend/.env): sin ella no se descifran los secretos guardados."
 }
 
@@ -367,18 +346,16 @@ principal() {
   leer_argumentos "$@"
   comprobar_requisitos
   preparar_claves
+  preparar_neon_auth
+  comprobar_jwks
   if [ "$MODO" = "local" ]; then
-    preparar_supabase_local
+    preparar_postgres_local
   else
-    preparar_supabase_nube
     preparar_neon
   fi
-  JWKS_URL="$SUPABASE_URL/auth/v1/.well-known/jwks.json"
-  ISSUER="$SUPABASE_URL/auth/v1"
-  comprobar_jwks
   crear_rol_app
   migrar
-  invitar_admin
+  resolver_admin
   escribir_entorno
   instalar_frontend
   compilar_backend

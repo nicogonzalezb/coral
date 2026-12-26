@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { configured } from "../api";
 import { Login } from "../auth/login";
 import { SetPassword } from "../auth/set-password";
 import { useSession } from "../auth/use-session";
@@ -22,14 +23,23 @@ export function App() {
     navigation.reset();
   }
 
+  if ((auth.resetToken || auth.resetError) && configured) {
+    return (
+      <SetPassword
+        token={auth.resetToken}
+        initialError={auth.resetError}
+        onDone={auth.passwordSaved}
+        onBack={auth.cancelReset}
+      />
+    );
+  }
   if (!auth.ready)
     return (
       <main className="loading" role="status">
         Cargando Coral…
       </main>
     );
-  if (!auth.session) return <Login />;
-  if (auth.needsPassword) return <SetPassword onDone={auth.passwordSaved} />;
+  if (!auth.session) return <Login notice={auth.passwordNotice} />;
   return (
     <AppShell
       sessionEmail={auth.session.user.email}

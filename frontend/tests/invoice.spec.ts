@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Draft, Invoice } from "../src/api";
 import { formatCop } from "../src/money";
+import { mockNeonAuth } from "./auth-mock";
 
 test("keeps tenant data separate and emits decimal-string draft only after review", async ({
   page,
@@ -17,29 +18,7 @@ test("keeps tenant data separate and emits decimal-string draft only after revie
   }));
   let saved: Invoice | undefined;
   let issueCount = 0;
-  await page.addInitScript(() =>
-    localStorage.setItem(
-      "sb-coral-ui-test-auth-token",
-      JSON.stringify({
-        access_token: "test-token",
-        refresh_token: "test-refresh",
-        expires_at: Math.floor(Date.now() / 1000) + 3600,
-        expires_in: 3600,
-        token_type: "bearer",
-        user: {
-          id: "user-test",
-          aud: "authenticated",
-          email: "test@example.com",
-          app_metadata: {},
-          user_metadata: {},
-          created_at: "2026-01-01T00:00:00Z",
-        },
-      }),
-    ),
-  );
-  await page.route("https://coral-ui-test.supabase.co/**", (route) =>
-    route.fulfill({ json: {} }),
-  );
+  await mockNeonAuth(page, { authenticated: true });
   await page.route("http://127.0.0.1:8000/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -180,6 +159,7 @@ test("keeps tenant data separate and emits decimal-string draft only after revie
 test("login remains usable on mobile without horizontal page overflow", async ({
   page,
 }) => {
+  await mockNeonAuth(page, { authenticated: false });
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
   await expect(
@@ -219,11 +199,7 @@ test("production tenant shows its own records and fails closed when issue config
     payload: { ...draft.payload, customer: { ...draft.payload.customer, name: "Sandbox only" } },
   };
   let issueCount = 0;
-  await page.addInitScript(() => localStorage.setItem("sb-coral-ui-test-auth-token", JSON.stringify({
-    access_token: "test-token", refresh_token: "test-refresh", expires_at: Math.floor(Date.now() / 1000) + 3600,
-    expires_in: 3600, token_type: "bearer", user: { id: "user-test", aud: "authenticated", email: "test@example.com", app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" },
-  })));
-  await page.route("https://coral-ui-test.supabase.co/**", (route) => route.fulfill({ json: {} }));
+  await mockNeonAuth(page, { authenticated: true });
   await page.route("http://127.0.0.1:8000/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -272,11 +248,7 @@ test("translates issue block codes from the server into readable messages", asyn
     },
     totals: { subtotal: "10000.00", discount: "0.00", tax: "1900.00", total: "11900.00" },
   };
-  await page.addInitScript(() => localStorage.setItem("sb-coral-ui-test-auth-token", JSON.stringify({
-    access_token: "test-token", refresh_token: "test-refresh", expires_at: Math.floor(Date.now() / 1000) + 3600,
-    expires_in: 3600, token_type: "bearer", user: { id: "user-test", aud: "authenticated", email: "test@example.com", app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" },
-  })));
-  await page.route("https://coral-ui-test.supabase.co/**", (route) => route.fulfill({ json: {} }));
+  await mockNeonAuth(page, { authenticated: true });
   await page.route("http://127.0.0.1:8000/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/me") return route.fulfill({ json: { user_id: "user-test", email: "test@example.com", companies: [company] } });
@@ -309,11 +281,7 @@ test("lets a writer reconcile an invoice stuck while submitting", async ({ page 
   };
   let reconcileCount = 0;
   let issueCount = 0;
-  await page.addInitScript(() => localStorage.setItem("sb-coral-ui-test-auth-token", JSON.stringify({
-    access_token: "test-token", refresh_token: "test-refresh", expires_at: Math.floor(Date.now() / 1000) + 3600,
-    expires_in: 3600, token_type: "bearer", user: { id: "user-test", aud: "authenticated", email: "test@example.com", app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" },
-  })));
-  await page.route("https://coral-ui-test.supabase.co/**", (route) => route.fulfill({ json: {} }));
+  await mockNeonAuth(page, { authenticated: true });
   await page.route("http://127.0.0.1:8000/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/me") return route.fulfill({ json: { user_id: "user-test", email: "test@example.com", companies: [company] } });
@@ -354,11 +322,7 @@ test("consulta role can read invoices and provider history without mutation cont
     totals: { subtotal: "10000.00", discount: "0.00", tax: "1900.00", total: "11900.00" },
   };
   const unknown: Invoice = { ...base, id: "consulta-unknown", status: "unknown", provider_message: "Pendiente" };
-  await page.addInitScript(() => localStorage.setItem("sb-coral-ui-test-auth-token", JSON.stringify({
-    access_token: "test-token", refresh_token: "test-refresh", expires_at: Math.floor(Date.now() / 1000) + 3600,
-    expires_in: 3600, token_type: "bearer", user: { id: "user-test", aud: "authenticated", email: "test@example.com", app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" },
-  })));
-  await page.route("https://coral-ui-test.supabase.co/**", (route) => route.fulfill({ json: {} }));
+  await mockNeonAuth(page, { authenticated: true });
   await page.route("http://127.0.0.1:8000/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/me") return route.fulfill({ json: { user_id: "user-test", email: "test@example.com", companies: [company] } });
@@ -401,11 +365,7 @@ test("shows why production issue was refused when the token cannot be verified",
     totals: { subtotal: "10000.00", discount: "0.00", tax: "1900.00", total: "11900.00" },
   };
   const detail = "El token guardado pertenece a otro NIT; la factura no se envió. Un administrador debe reemplazarlo.";
-  await page.addInitScript(() => localStorage.setItem("sb-coral-ui-test-auth-token", JSON.stringify({
-    access_token: "test-token", refresh_token: "test-refresh", expires_at: Math.floor(Date.now() / 1000) + 3600,
-    expires_in: 3600, token_type: "bearer", user: { id: "user-test", aud: "authenticated", email: "test@example.com", app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" },
-  })));
-  await page.route("https://coral-ui-test.supabase.co/**", (route) => route.fulfill({ json: {} }));
+  await mockNeonAuth(page, { authenticated: true });
   await page.route("http://127.0.0.1:8000/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/me") return route.fulfill({ json: { user_id: "user-test", email: "test@example.com", companies: [company] } });
@@ -433,29 +393,7 @@ async function abrirConFactura(
 ) {
   let factura = inicial;
   const llamadas: { path: string; key: string; body: unknown }[] = [];
-  await page.addInitScript(() =>
-    localStorage.setItem(
-      "sb-coral-ui-test-auth-token",
-      JSON.stringify({
-        access_token: "test-token",
-        refresh_token: "test-refresh",
-        expires_at: Math.floor(Date.now() / 1000) + 3600,
-        expires_in: 3600,
-        token_type: "bearer",
-        user: {
-          id: "user-test",
-          aud: "authenticated",
-          email: "test@example.com",
-          app_metadata: {},
-          user_metadata: {},
-          created_at: "2026-01-01T00:00:00Z",
-        },
-      }),
-    ),
-  );
-  await page.route("https://coral-ui-test.supabase.co/**", (route) =>
-    route.fulfill({ json: {} }),
-  );
+  await mockNeonAuth(page, { authenticated: true });
   await page.route("http://127.0.0.1:8000/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;

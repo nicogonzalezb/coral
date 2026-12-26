@@ -1,20 +1,226 @@
-import { createClient } from "@supabase/supabase-js";
+import { createAuthClient } from "@neon/auth";
+import { BetterAuthReactAdapter } from "@neon/auth/react/adapters";
 
-export const API_URL = (
-  import.meta.env.VITE_API_URL || "http://127.0.0.1:8000"
-).replace(/\/$/, "");
-export const configured = Boolean(
-  import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY,
-);
-export const passwordSetupLink =
-  typeof window !== "undefined" &&
-  /(^|[#&])type=(invite|recovery)(&|$)/.test(window.location.hash);
-export const supabase = configured
-  ? createClient(
-      import.meta.env.VITE_SUPABASE_URL,
-      import.meta.env.VITE_SUPABASE_ANON_KEY,
-    )
+function resolveApiUrl() {
+  const raw = import.meta.env.VITE_API_URL;
+  if (typeof raw === "string") return raw.replace(/\/$/, "");
+  return import.meta.env.PROD ? "" : "http://127.0.0.1:8000";
+}
+
+const neonAuthUrl = import.meta.env.VITE_NEON_AUTH_URL?.trim() ?? "";
+export const API_URL = resolveApiUrl();
+export const configured = Boolean(neonAuthUrl);
+export const authClient = configured
+  ? createAuthClient(neonAuthUrl, {
+      adapter: BetterAuthReactAdapter({
+        fetchOptions: { credentials: "include" },
+      }),
+    })
   : null;
+
+export function readResetToken(): string {
+  if (typeof window === "undefined") return "";
+  return new URLSearchParams(window.location.search).get("token")?.trim() ?? "";
+}
+
+export function readResetError(): string {
+  if (typeof window === "undefined") return "";
+  return new URLSearchParams(window.location.search).get("error")?.trim() ?? "";
+}
+
+export function clearResetParamsFromUrl(): void {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("token") && !url.searchParams.has("error")) return;
+  url.searchParams.delete("token");
+  url.searchParams.delete("error");
+  const search = url.searchParams.toString();
+  const nextUrl = `${url.pathname}${search ? `?${search}` : ""}${url.hash}`;
+  window.history.replaceState({}, "", nextUrl);
+}
+
+type TokenResult =
+  | { kind: "ok"; token: string }
+  | { kind: "unauthorized" }
+  | { kind: "retryable"; status: number }
+  | { kind: "stale" };
+
+const NETWORK_ERROR_MESSAGE =
+  "No se pudo conectar con Coral. Revisa tu conexión e intenta de nuevo.";
+
+let activeTokenUserId: string | null = null;
+let cachedJwt: string | null = null;
+let cachedJwtUserId: string | null = null;
+let pendingJwt: Promise<TokenResult> | null = null;
+let pendingJwtUserId: string | null = null;
+let tokenCacheVersion = 0;
+let pendingSignOut: Promise<void> | null = null;
+
+export function clearAccessTokenCache(): void {
+  tokenCacheVersion += 1;
+  cachedJwt = null;
+  cachedJwtUserId = null;
+  pendingJwt = null;
+  pendingJwtUserId = null;
+}
+
+export function setAccessTokenUserId(userId: string | null): void {
+  if (activeTokenUserId === userId) return;
+  activeTokenUserId = userId;
+  clearAccessTokenCache();
+}
+
+async function endExpiredSession(): Promise<void> {
+  clearAccessTokenCache();
+  if (!authClient) return;
+  if (pendingSignOut) return pendingSignOut;
+  const request = Promise.resolve(authClient.signOut())
+    .then(() => undefined)
+    .catch(() => undefined);
+  pendingSignOut = request;
+  try {
+    await request;
+  } finally {
+    if (pendingSignOut === request) pendingSignOut = null;
+  }
+}
+
+function extractErrorStatus(error: unknown): number {
+  if (!error || typeof error !== "object") return 0;
+  const candidate = error as {
+    status?: unknown;
+    error?: { status?: unknown; error?: { status?: unknown } };
+  };
+  if (typeof candidate.error?.error?.status === "number") {
+    return candidate.error.error.status;
+  }
+  if (typeof candidate.error?.status === "number") {
+    return candidate.error.status;
+  }
+  if (typeof candidate.status === "number") {
+    return candidate.status;
+  }
+  return 0;
+}
+
+function classifyTokenError(error: unknown): TokenResult {
+  const status = extractErrorStatus(error);
+  if (status === 401 || status === 403) {
+    return { kind: "unauthorized" };
+  }
+  return { kind: "retryable", status };
+}
+
+async function fetchFreshJwt(
+  version: number,
+  userId: string | null,
+): Promise<TokenResult> {
+  if (!authClient) return { kind: "unauthorized" };
+  try {
+    const { data, error } = await authClient.token();
+    if (tokenCacheVersion !== version || activeTokenUserId !== userId) {
+      return { kind: "stale" };
+    }
+    if (error) {
+      cachedJwt = null;
+      cachedJwtUserId = null;
+      return classifyTokenError(error);
+    }
+    const token = data?.token?.trim();
+    if (!token) {
+      cachedJwt = null;
+      cachedJwtUserId = null;
+      return { kind: "retryable", status: 0 };
+    }
+    cachedJwt = token;
+    cachedJwtUserId = userId;
+    return { kind: "ok", token };
+  } catch (err) {
+    if (tokenCacheVersion !== version || activeTokenUserId !== userId) {
+      return { kind: "stale" };
+    }
+    cachedJwt = null;
+    cachedJwtUserId = null;
+    return classifyTokenError(err);
+  }
+}
+
+async function getAccessTokenResult(
+  forceRefresh = false,
+): Promise<TokenResult> {
+  if (!authClient) return { kind: "unauthorized" };
+  const userId = activeTokenUserId;
+  if (!forceRefresh && cachedJwt && cachedJwtUserId === userId) {
+    return { kind: "ok", token: cachedJwt };
+  }
+  if (!forceRefresh && pendingJwt && pendingJwtUserId === userId) {
+    return pendingJwt;
+  }
+  cachedJwt = null;
+  cachedJwtUserId = null;
+  const version = tokenCacheVersion;
+  const request = fetchFreshJwt(version, userId);
+  pendingJwt = request;
+  pendingJwtUserId = userId;
+  try {
+    return await request;
+  } finally {
+    if (pendingJwt === request) {
+      pendingJwt = null;
+      pendingJwtUserId = null;
+    }
+  }
+}
+
+export async function getAccessToken(
+  forceRefresh = false,
+): Promise<string | null> {
+  const result = await getAccessTokenResult(forceRefresh);
+  return result.kind === "ok" ? result.token : null;
+}
+
+async function resolveTokenForRequest(
+  forceRefresh: boolean,
+  sessionErrorMessage: string,
+): Promise<string> {
+  let result = await getAccessTokenResult(forceRefresh);
+  if (result.kind === "stale" && activeTokenUserId) {
+    result = await getAccessTokenResult(true);
+  }
+  if (result.kind === "ok") return result.token;
+  if (result.kind === "unauthorized") {
+    await endExpiredSession();
+    throw new ApiError(sessionErrorMessage, {}, 401);
+  }
+  if (result.kind === "retryable") {
+    throw new ApiError(NETWORK_ERROR_MESSAGE, {}, result.status);
+  }
+  throw new ApiError(NETWORK_ERROR_MESSAGE, {}, 0);
+}
+
+async function fetchWithAuth(
+  url: string,
+  init: RequestInit,
+  sessionErrorMessage: string,
+): Promise<Response> {
+  const token = await resolveTokenForRequest(false, sessionErrorMessage);
+  const send = (jwt: string) =>
+    fetch(url, {
+      ...init,
+      headers: {
+        ...init.headers,
+        Authorization: `Bearer ${jwt}`,
+      },
+    });
+  const firstResponse = await send(token);
+  if (firstResponse.status !== 401) return firstResponse;
+  const refreshed = await resolveTokenForRequest(true, sessionErrorMessage);
+  const retryResponse = await send(refreshed);
+  if (retryResponse.status === 401) {
+    await endExpiredSession();
+  }
+  return retryResponse;
+}
 export interface Company {
   id: string;
   nit: string;
@@ -178,20 +384,21 @@ export class ApiError extends Error {
   }
 }
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const { data } = await supabase!.auth.getSession();
-  if (!data.session)
-    throw new ApiError("Tu sesión terminó. Inicia sesión de nuevo.", {}, 401);
   let response: Response;
   try {
-    response = await fetch(`${API_URL}${path}`, {
-      ...init,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${data.session.access_token}`,
-        ...init.headers,
+    response = await fetchWithAuth(
+      `${API_URL}${path}`,
+      {
+        ...init,
+        headers: {
+          "Content-Type": "application/json",
+          ...init.headers,
+        },
       },
-    });
-  } catch {
+      "Tu sesión terminó. Inicia sesión de nuevo.",
+    );
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
     throw new ApiError(
       "No se pudo conectar con Coral. Revisa tu conexión e intenta de nuevo.",
     );
@@ -220,16 +427,24 @@ export async function downloadDocument(
   id: string,
   format: "pdf" | "xml",
 ) {
-  const { data } = await supabase!.auth.getSession();
-  if (!data.session)
-    throw new ApiError("Inicia sesión de nuevo para descargar.");
-  const response = await fetch(
-    `${API_URL}/companies/${encodeURIComponent(company)}/invoices/${encodeURIComponent(id)}/documents/${format}`,
-    { headers: { Authorization: `Bearer ${data.session.access_token}` } },
-  );
+  let response: Response;
+  try {
+    response = await fetchWithAuth(
+      `${API_URL}/companies/${encodeURIComponent(company)}/invoices/${encodeURIComponent(id)}/documents/${format}`,
+      {},
+      "Inicia sesión de nuevo para descargar.",
+    );
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(
+      "No se pudo descargar el archivo. Consulta el estado e intenta de nuevo.",
+    );
+  }
   if (!response.ok)
     throw new ApiError(
       "No se pudo descargar el archivo. Consulta el estado e intenta de nuevo.",
+      {},
+      response.status,
     );
   const url = URL.createObjectURL(await response.blob());
   const anchor = document.createElement("a");

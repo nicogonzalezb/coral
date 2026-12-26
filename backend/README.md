@@ -15,14 +15,16 @@ API de coral en Rust, organizada como workspace de Cargo.
 Requeridas para iniciar el servidor:
 
 - `DATABASE_URL` — cadena de conexión PostgreSQL de la aplicación usando un rol no propietario (ej. `postgres://coral_app:coral_app_pass_ejemplo@127.0.0.1:5432/coral`).
-- `CORAL_JWKS_URL` — URL del endpoint JWKS para validar tokens JWT (ej. `https://auth.ejemplo.test/.well-known/jwks.json`).
-- `CORAL_JWT_ISSUER` — emisor (`iss`) esperado en los JWT (ej. `https://auth.ejemplo.test/auth/v1`).
+- `CORAL_JWKS_URL` — URL del endpoint JWKS para validar tokens JWT (ej. `https://example.neonauth.example.aws.neon.tech/neondb/auth/.well-known/jwks.json`). Se aceptan algoritmos asimétricos `EdDSA`, `ES256` y `RS256`.
+- `CORAL_JWT_ISSUER` — emisor (`iss`) esperado en los JWT. Con Neon Auth debe ser el origen de la URL de Neon Auth sin la ruta `/<db>/auth` (ej. `https://example.neonauth.example.aws.neon.tech`).
 
 Opcionales y cifrado de secretos:
 
 - `CORAL_BOOTSTRAP_ADMIN_ID` — UUID (claim `sub`) del único usuario que puede crear la empresa de la instalación. Sin esta variable no se puede crear desde la API.
-- `CORAL_JWT_AUDIENCE` — audiencia (`aud`) esperada en los JWT (por defecto `authenticated`).
-- `CORAL_BIND_ADDR` — dirección y puerto de escucha (por defecto `127.0.0.1:8000`).
+- `CORAL_JWT_AUDIENCE` — audiencia (`aud`) esperada en los JWT (por defecto `authenticated`). Con Neon Auth debe ser el mismo origen de la URL de Neon Auth (sin `/<db>/auth`).
+- `CORAL_BIND_ADDR` — dirección y puerto de escucha (por defecto `127.0.0.1:8000`). Tiene prioridad sobre `PORT`.
+- `PORT` — puerto de escucha en `0.0.0.0:<PORT>` cuando `CORAL_BIND_ADDR` no está definida.
+- `CORAL_STATIC_DIR` — directorio del build estático de Vite para servir el frontend desde el mismo origen con fallback SPA a `index.html`.
 - `CORAL_CORS_ORIGIN` — orígenes CORS permitidos, separados por coma.
 - `CORAL_SECRETS_KEY` — clave en base64 de 32 bytes para cifrado AES-256-GCM en `infra`; nunca se guarda en la base de datos.
 - `CORAL_MATIAS_URL_PRODUCCION` — URL base HTTPS del proveedor Matías en producción. Sin ella, una empresa en producción no puede guardar el token (se verifica contra su NIT) ni emitir; en habilitación se usa el endpoint de sandbox.

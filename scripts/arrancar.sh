@@ -3,14 +3,20 @@ set -euo pipefail
 
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_BACKEND="$RAIZ/backend/.env"
-CONTENEDORES_SOBRANTES="realtime,storage-api,imgproxy,edge-runtime,logflare,vector,supavisor,postgres-meta"
+CONTENEDOR_POSTGRES="coral-postgres"
 
 [ -f "$ENV_BACKEND" ] || { echo "ERROR: falta backend/.env. Corre primero scripts/instalar.sh" >&2; exit 1; }
 
 if [ "$(node "$RAIZ/scripts/lib/herramientas.mjs" env-leer "$ENV_BACKEND" CORAL_MODO)" = "local" ]; then
-  echo "==> Arranco Supabase local"
-  salida="$(cd "$RAIZ" && supabase start -x "$CONTENEDORES_SOBRANTES" 2>&1)" \
-    || { printf '%s\n' "$salida" >&2; exit 1; }
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 \
+    && docker ps -a --format '{{.Names}}' | grep -qx "$CONTENEDOR_POSTGRES"; then
+    echo "==> Arranco PostgreSQL local ($CONTENEDOR_POSTGRES)"
+    docker start "$CONTENEDOR_POSTGRES" >/dev/null
+    for _ in $(seq 1 30); do
+      docker exec "$CONTENEDOR_POSTGRES" pg_isready -U postgres -d coral >/dev/null 2>&1 && break
+      sleep 1
+    done
+  fi
 fi
 
 set -m

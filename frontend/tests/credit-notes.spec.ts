@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { mockNeonAuth } from "./auth-mock";
 import type {
   CorrectionReason,
   CreditNote,
@@ -67,29 +68,7 @@ const correctionReasons: CorrectionReason[] = [
 ];
 
 async function injectSession(page: import("@playwright/test").Page) {
-  await page.addInitScript(() =>
-    localStorage.setItem(
-      "sb-coral-ui-test-auth-token",
-      JSON.stringify({
-        access_token: "test-token",
-        refresh_token: "test-refresh",
-        expires_at: Math.floor(Date.now() / 1000) + 3600,
-        expires_in: 3600,
-        token_type: "bearer",
-        user: {
-          id: "user-test",
-          aud: "authenticated",
-          email: "test@example.com",
-          app_metadata: {},
-          user_metadata: {},
-          created_at: "2026-01-01T00:00:00Z",
-        },
-      }),
-    ),
-  );
-  await page.route("https://coral-ui-test.supabase.co/**", (route) =>
-    route.fulfill({ json: {} }),
-  );
+  await mockNeonAuth(page, { authenticated: true });
 }
 
 test("shows credit notes section with available balance and existing credit notes", async ({

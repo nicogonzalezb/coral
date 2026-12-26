@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::env;
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 
 use http::HeaderValue;
 use thiserror::Error;
@@ -31,6 +32,7 @@ pub struct Configuracion {
     pub jwt_issuer: String,
     pub jwt_audience: String,
     pub bootstrap_admin_id: Option<Uuid>,
+    pub static_dir: Option<PathBuf>,
 }
 
 impl fmt::Debug for Configuracion {
@@ -43,6 +45,7 @@ impl fmt::Debug for Configuracion {
             .field("jwt_issuer", &self.jwt_issuer)
             .field("jwt_audience", &self.jwt_audience)
             .field("bootstrap_admin_id", &self.bootstrap_admin_id)
+            .field("static_dir", &self.static_dir)
             .finish()
     }
 }
@@ -64,11 +67,7 @@ impl Configuracion {
         let jwks_url = leer_requerida(&mut obtener, "CORAL_JWKS_URL")?;
         let jwt_issuer = leer_requerida(&mut obtener, "CORAL_JWT_ISSUER")?;
 
-        let bind_raw = leer_opcional(&mut obtener, "CORAL_BIND_ADDR")
-            .unwrap_or_else(|| DIRECCION_POR_DEFECTO.to_owned());
-        let bind_addr = bind_raw
-            .parse::<SocketAddr>()
-            .map_err(|_| ConfigError::DireccionInvalida { valor: bind_raw })?;
+        let bind_addr = resolver_bind_addr(&mut obtener)?;
 
         let cors_origins = match leer_opcional(&mut obtener, "CORAL_CORS_ORIGIN") {
             Some(raw) => parsear_origenes_cors(&raw)?,
@@ -85,6 +84,8 @@ impl Configuracion {
             })
             .transpose()?;
 
+        let static_dir = leer_opcional(&mut obtener, "CORAL_STATIC_DIR").map(PathBuf::from);
+
         Ok(Self {
             bootstrap_admin_id,
             database_url,
@@ -93,8 +94,33 @@ impl Configuracion {
             jwks_url,
             jwt_issuer,
             jwt_audience,
+            static_dir,
         })
     }
+}
+
+fn resolver_bind_addr<F>(obtener: &mut F) -> Result<SocketAddr, ConfigError>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    if let Some(bind_raw) = leer_opcional(obtener, "CORAL_BIND_ADDR") {
+        return bind_raw
+            .parse::<SocketAddr>()
+            .map_err(|_| ConfigError::DireccionInvalida { valor: bind_raw });
+    }
+
+    if let Some(port_raw) = leer_opcional(obtener, "PORT") {
+        let puerto = port_raw
+            .parse::<u16>()
+            .map_err(|_| ConfigError::DireccionInvalida { valor: port_raw })?;
+        return Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), puerto));
+    }
+
+    DIRECCION_POR_DEFECTO
+        .parse::<SocketAddr>()
+        .map_err(|_| ConfigError::DireccionInvalida {
+            valor: DIRECCION_POR_DEFECTO.to_owned(),
+        })
 }
 
 fn leer_requerida<F>(obtener: &mut F, nombre: &'static str) -> Result<String, ConfigError>
@@ -251,5 +277,66 @@ mod tests {
                 valor: "origen\ninvalido".to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn usa_port_en_todas_las_interfaces_cuando_no_hay_bind_addr() {
+        let mut mapa = mapa_valido();
+        mapa.insert("PORT", "3000");
+
+        let config = Configuracion::desde_mapa(&mapa).expect("config valida con PORT");
+        assert_eq!(
+            config.bind_addr,
+            "0.0.0.0:3000".parse::<SocketAddr>().unwrap()
+        );
+
+        mapa.insert("CORAL_BIND_ADDR", "   ");
+        let config_vacio = Configuracion::desde_mapa(&mapa).expect("config valida con bind vacio");
+        assert_eq!(
+            config_vacio.bind_addr,
+            "0.0.0.0:3000".parse::<SocketAddr>().unwrap()
+        );
+    }
+
+    #[test]
+    fn bind_addr_tiene_prioridad_sobre_port() {
+        let mut mapa = mapa_valido();
+        mapa.insert("CORAL_BIND_ADDR", "127.0.0.1:9000");
+        mapa.insert("PORT", "3000");
+
+        let config = Configuracion::desde_mapa(&mapa).expect("config valida");
+        assert_eq!(
+            config.bind_addr,
+            "127.0.0.1:9000".parse::<SocketAddr>().unwrap()
+        );
+    }
+
+    #[test]
+    fn rechaza_port_invalido() {
+        for invalido in ["no-es-puerto", "99999", "-1"] {
+            let mut mapa = mapa_valido();
+            mapa.insert("PORT", invalido);
+            assert_eq!(
+                Configuracion::desde_mapa(&mapa),
+                Err(ConfigError::DireccionInvalida {
+                    valor: invalido.to_owned(),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn carga_static_dir_opcional_y_lo_muestra_en_debug() {
+        let config_defecto = Configuracion::desde_mapa(&mapa_valido()).expect("config valida");
+        assert_eq!(config_defecto.static_dir, None);
+
+        let mut mapa = mapa_valido();
+        mapa.insert("CORAL_STATIC_DIR", "/srv/coral/dist");
+        let config = Configuracion::desde_mapa(&mapa).expect("config valida");
+        assert_eq!(config.static_dir, Some(PathBuf::from("/srv/coral/dist")));
+
+        let debug_texto = format!("{config:?}");
+        assert!(debug_texto.contains("static_dir"));
+        assert!(debug_texto.contains("/srv/coral/dist"));
     }
 }

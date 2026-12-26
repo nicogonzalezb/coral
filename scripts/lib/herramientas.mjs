@@ -59,7 +59,11 @@ function escribirEnv(archivo) {
 function urlDelEntorno() {
   const texto = process.env.CORAL_URL;
   if (!texto) terminar("falta CORAL_URL");
-  return new URL(texto);
+  try {
+    return new URL(texto);
+  } catch {
+    terminar("URL inválida");
+  }
 }
 
 function campoJson(ruta) {
@@ -94,14 +98,13 @@ const ordenes = {
     url.password = process.env.CORAL_CLAVE_APP ?? terminar("falta CORAL_CLAVE_APP");
     process.stdout.write(url.toString());
   },
+  "url-origen": () => process.stdout.write(urlDelEntorno().origin),
+  "url-sin-barra-final": () => process.stdout.write(urlDelEntorno().toString().replace(/\/+$/, "")),
   json: ([ruta]) => campoJson(ruta),
-  "clave-api": ([nombre]) => {
-    const clave = JSON.parse(leerEntrada()).find((c) => c.name === nombre);
-    if (!clave) process.exit(1);
-    process.stdout.write(clave.api_key);
-  },
   "jwks-asimetricas": () => {
-    const claves = (JSON.parse(leerEntrada()).keys ?? []).filter((k) => k.kty === "EC" || k.kty === "RSA");
+    const claves = (JSON.parse(leerEntrada()).keys ?? []).filter(
+      (k) => k.kty === "OKP" || k.kty === "EC" || k.kty === "RSA",
+    );
     process.stdout.write(String(claves.length));
   },
   "proyecto-neon-por-nombre": ([nombre]) => {
@@ -120,16 +123,6 @@ const ordenes = {
     }
     if (lista.length === 1) process.stdout.write(lista[0].id);
   },
-  "usuario-por-correo": ([correo]) => {
-    const buscado = correo.toLowerCase();
-    const usuario = (JSON.parse(leerEntrada()).users ?? []).find((u) => (u.email ?? "").toLowerCase() === buscado);
-    if (!usuario) process.exit(1);
-    process.stdout.write(usuario.id);
-  },
-  "json-correo": ([correo]) => process.stdout.write(JSON.stringify({ email: correo })),
-  "json-urls-auth": ([sitio, ...extra]) =>
-    process.stdout.write(JSON.stringify({ site_url: sitio, uri_allow_list: [sitio, ...extra].join(",") })),
-  "codificar-uri": ([texto]) => process.stdout.write(encodeURIComponent(texto)),
   "fecha-en-horas": ([horas]) => process.stdout.write(new Date(Date.now() + Number(horas) * 3_600_000).toISOString()),
 };
 

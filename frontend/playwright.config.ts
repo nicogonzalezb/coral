@@ -7,8 +7,9 @@ export default defineConfig({
     url: "http://127.0.0.1:5174",
     reuseExistingServer: false,
     env: {
-      VITE_SUPABASE_URL: "https://coral-ui-test.supabase.co",
-      VITE_SUPABASE_ANON_KEY: "public-ui-test-key",
+      CHOKIDAR_USEPOLLING: "1",
+      VITE_NEON_AUTH_URL:
+        "https://coral-ui-test.neonauth.example.aws.neon.tech/neondb/auth",
       VITE_API_URL: "http://127.0.0.1:8000",
     },
   },

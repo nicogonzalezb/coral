@@ -256,7 +256,10 @@ impl VerificadorJwt {
     pub async fn verificar(&self, token: &str) -> Result<UsuarioAutenticado, AuthError> {
         let encabezado = decode_header(token).map_err(|_| AuthError::TokenInvalido)?;
 
-        if !matches!(encabezado.alg, Algorithm::ES256 | Algorithm::RS256) {
+        if !matches!(
+            encabezado.alg,
+            Algorithm::ES256 | Algorithm::RS256 | Algorithm::EdDSA
+        ) {
             return Err(AuthError::AlgoritmoNoPermitido);
         }
 
@@ -372,7 +375,10 @@ mod tests {
     use base64::Engine;
     use jsonwebtoken::{encode, EncodingKey, Header};
     use ring::rand::SystemRandom;
-    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+    use ring::signature::{
+        EcdsaKeyPair, Ed25519KeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING,
+        ECDSA_P384_SHA384_FIXED_SIGNING,
+    };
     use rsa::pkcs1::EncodeRsaPrivateKey;
     use rsa::traits::PublicKeyParts;
     use rsa::RsaPrivateKey;
@@ -476,6 +482,24 @@ mod tests {
             "n": n,
             "e": e,
             "alg": "RS256",
+            "use": "sig",
+            "kid": kid
+        });
+
+        (encoding, jwk)
+    }
+
+    fn generar_par_ed25519(kid: &str) -> (EncodingKey, serde_json::Value) {
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("generar pkcs8 ed25519");
+        let par = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("cargar par ed25519");
+        let x = URL_SAFE_NO_PAD.encode(par.public_key().as_ref());
+        let encoding = EncodingKey::from_ed_der(pkcs8.as_ref());
+        let jwk = json!({
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": x,
+            "alg": "EdDSA",
             "use": "sig",
             "kid": kid
         });
@@ -899,6 +923,159 @@ mod tests {
         assert_eq!(
             cache.obtener_clave(Some("ec-1")).await.err(),
             Some(AuthError::JwksInvalido)
+        );
+    }
+
+    #[tokio::test]
+    async fn verifica_token_eddsa_valido_con_clave_okp() {
+        let (ed_key, ed_jwk) = generar_par_ed25519("ed-1");
+        let proveedor = ProveedorJwksFalso::con_unico(construir_jwks(vec![ed_jwk]));
+        let verificador = VerificadorJwt::nuevo(
+            proveedor,
+            ISSUER_PRUEBA.to_owned(),
+            AUDIENCE_PRUEBA.to_owned(),
+        );
+
+        let usuario_id = Uuid::new_v4();
+        let sub = usuario_id.to_string();
+        let token = firmar_token(
+            Algorithm::EdDSA,
+            Some("ed-1"),
+            &ed_key,
+            &ClaimsPrueba {
+                sub: &sub,
+                email: Some("eddsa@coral.test"),
+                iss: ISSUER_PRUEBA,
+                aud: AUDIENCE_PRUEBA,
+                exp: ahora_unix() + 300,
+            },
+        );
+
+        let autenticado = verificador.verificar(&token).await.expect("eddsa valido");
+        assert_eq!(autenticado.usuario_id, usuario_id);
+        assert_eq!(autenticado.email.as_deref(), Some("eddsa@coral.test"));
+    }
+
+    #[tokio::test]
+    async fn rechaza_token_eddsa_por_firma_issuer_audiencia_o_expiracion() {
+        let (ed_key, ed_jwk) = generar_par_ed25519("ed-1");
+        let (otra_key, _) = generar_par_ed25519("ed-1");
+        let proveedor = ProveedorJwksFalso::con_unico(construir_jwks(vec![ed_jwk]));
+        let verificador = VerificadorJwt::nuevo(
+            proveedor,
+            ISSUER_PRUEBA.to_owned(),
+            AUDIENCE_PRUEBA.to_owned(),
+        );
+        let sub = Uuid::new_v4().to_string();
+
+        let firma_invalida = firmar_token(
+            Algorithm::EdDSA,
+            Some("ed-1"),
+            &otra_key,
+            &ClaimsPrueba {
+                sub: &sub,
+                email: None,
+                iss: ISSUER_PRUEBA,
+                aud: AUDIENCE_PRUEBA,
+                exp: ahora_unix() + 300,
+            },
+        );
+        assert_eq!(
+            verificador.verificar(&firma_invalida).await,
+            Err(AuthError::TokenInvalido)
+        );
+
+        let mal_issuer = firmar_token(
+            Algorithm::EdDSA,
+            Some("ed-1"),
+            &ed_key,
+            &ClaimsPrueba {
+                sub: &sub,
+                email: None,
+                iss: "https://otro-issuer.test",
+                aud: AUDIENCE_PRUEBA,
+                exp: ahora_unix() + 300,
+            },
+        );
+        assert_eq!(
+            verificador.verificar(&mal_issuer).await,
+            Err(AuthError::TokenInvalido)
+        );
+
+        let mala_audiencia = firmar_token(
+            Algorithm::EdDSA,
+            Some("ed-1"),
+            &ed_key,
+            &ClaimsPrueba {
+                sub: &sub,
+                email: None,
+                iss: ISSUER_PRUEBA,
+                aud: "otra-audiencia",
+                exp: ahora_unix() + 300,
+            },
+        );
+        assert_eq!(
+            verificador.verificar(&mala_audiencia).await,
+            Err(AuthError::TokenInvalido)
+        );
+
+        let expirado = firmar_token(
+            Algorithm::EdDSA,
+            Some("ed-1"),
+            &ed_key,
+            &ClaimsPrueba {
+                sub: &sub,
+                email: None,
+                iss: ISSUER_PRUEBA,
+                aud: AUDIENCE_PRUEBA,
+                exp: ahora_unix() - 10,
+            },
+        );
+        assert_eq!(
+            verificador.verificar(&expirado).await,
+            Err(AuthError::TokenInvalido)
+        );
+    }
+
+    #[tokio::test]
+    async fn rechaza_algoritmos_no_permitidos_hs256_hs384_hs512_y_es384() {
+        let (_, ed_jwk) = generar_par_ed25519("ed-1");
+        let proveedor = ProveedorJwksFalso::con_unico(construir_jwks(vec![ed_jwk]));
+        let verificador = VerificadorJwt::nuevo(
+            proveedor,
+            ISSUER_PRUEBA.to_owned(),
+            AUDIENCE_PRUEBA.to_owned(),
+        );
+        let sub = Uuid::new_v4().to_string();
+        let claims = ClaimsPrueba {
+            sub: &sub,
+            email: None,
+            iss: ISSUER_PRUEBA,
+            aud: AUDIENCE_PRUEBA,
+            exp: ahora_unix() + 300,
+        };
+
+        for algoritmo in [Algorithm::HS256, Algorithm::HS384, Algorithm::HS512] {
+            let token = firmar_token(
+                algoritmo,
+                Some("ed-1"),
+                &EncodingKey::from_secret(b"secreto-hmac-no-permitido"),
+                &claims,
+            );
+            assert_eq!(
+                verificador.verificar(&token).await,
+                Err(AuthError::AlgoritmoNoPermitido)
+            );
+        }
+
+        let rng = SystemRandom::new();
+        let pkcs8_es384 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &rng)
+            .expect("generar pkcs8 es384");
+        let es384_key = EncodingKey::from_ec_der(pkcs8_es384.as_ref());
+        let token_es384 = firmar_token(Algorithm::ES384, Some("ed-1"), &es384_key, &claims);
+        assert_eq!(
+            verificador.verificar(&token_es384).await,
+            Err(AuthError::AlgoritmoNoPermitido)
         );
     }
 }

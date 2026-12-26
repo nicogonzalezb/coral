@@ -1,69 +1,92 @@
 import { expect, test } from "@playwright/test";
+import { mockNeonAuth } from "./auth-mock";
 
-test("invitation link asks for a password before opening the app", async ({
+test("password reset link asks for a password without an active session and returns to login", async ({
   page,
 }) => {
-  const user = {
-    id: "user-test",
-    aud: "authenticated",
-    email: "test@example.com",
-    app_metadata: {},
-    user_metadata: {},
-    created_at: "2026-01-01T00:00:00Z",
-  };
-  await page.addInitScript(
-    (u) =>
-      localStorage.setItem(
-        "sb-coral-ui-test-auth-token",
-        JSON.stringify({
-          access_token: "test-token",
-          refresh_token: "test-refresh",
-          expires_at: Math.floor(Date.now() / 1000) + 3600,
-          expires_in: 3600,
-          token_type: "bearer",
-          user: u,
-        }),
-      ),
-    user,
-  );
-  let savedPassword: string | undefined;
-  await page.route("https://coral-ui-test.supabase.co/**", (route) => {
-    const request = route.request();
-    if (
-      new URL(request.url()).pathname === "/auth/v1/user" &&
-      request.method() === "PUT"
-    ) {
-      savedPassword = request.postDataJSON().password;
-      return route.fulfill({ json: user });
-    }
-    return route.fulfill({ json: {} });
+  const auth = await mockNeonAuth(page, {
+    authenticated: false,
   });
-  await page.route("http://127.0.0.1:8000/**", (route) =>
-    new URL(route.request().url()).pathname === "/me"
-      ? route.fulfill({
-          json: {
-            user_id: "user-test",
-            email: "test@example.com",
-            companies: [],
-          },
-        })
-      : route.fulfill({ json: [] }),
-  );
-  await page.goto("/#type=invite");
+
+  await page.goto("/?token=reset-token-123");
   await expect(
     page.getByRole("heading", { name: "Crea tu contraseña" }),
   ).toBeVisible();
+
   await page.getByLabel("Nueva contraseña").fill("clave-segura-1");
   await page.getByLabel("Confirma la contraseña").fill("otra-clave-12");
   await page.getByRole("button", { name: "Guardar y entrar" }).click();
   await expect(page.getByRole("alert")).toHaveText(
     "Las contraseñas no coinciden.",
   );
-  expect(savedPassword).toBeUndefined();
+  expect(auth.getLastResetPassword()).toBeNull();
+
   await page.getByLabel("Confirma la contraseña").fill("clave-segura-1");
   await page.getByRole("button", { name: "Guardar y entrar" }).click();
+
+  await expect(
+    page.getByRole("heading", { name: "Entra a Coral" }),
+  ).toBeVisible();
+  expect(auth.getLastResetPassword()).toEqual({
+    newPassword: "clave-segura-1",
+    token: "reset-token-123",
+  });
+  expect(new URL(page.url()).searchParams.has("token")).toBe(false);
+});
+
+test("password reset shows a clear error when the token is rejected", async ({
+  page,
+}) => {
+  await mockNeonAuth(page, {
+    authenticated: false,
+    onResetPassword: () => ({
+      status: 400,
+      json: { code: "INVALID_TOKEN", message: "Invalid token" },
+    }),
+  });
+
+  await page.goto("/?token=expired-token");
+  await page.getByLabel("Nueva contraseña").fill("clave-segura-1");
+  await page.getByLabel("Confirma la contraseña").fill("clave-segura-1");
+  await page.getByRole("button", { name: "Guardar y entrar" }).click();
+
+  await expect(page.getByRole("alert")).toHaveText(
+    "No pudimos guardar la contraseña. Pide un nuevo enlace de recuperación.",
+  );
+});
+
+test("back to login button clears reset token from URL and returns to login", async ({
+  page,
+}) => {
+  await mockNeonAuth(page, { authenticated: false });
+
+  await page.goto("/?token=reset-token-123");
   await expect(
     page.getByRole("heading", { name: "Crea tu contraseña" }),
-  ).toBeHidden();
-  expect(savedPassword).toBe("clave-segura-1");
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Volver a iniciar sesión" }).click();
+
+  await expect(page.getByRole("heading", { name: "Entra a Coral" })).toBeVisible();
+  expect(new URL(page.url()).searchParams.has("token")).toBe(false);
+});
+
+test("invalid token error query shows message without form and back button clears URL", async ({
+  page,
+}) => {
+  await mockNeonAuth(page, { authenticated: false });
+
+  await page.goto("/?error=INVALID_TOKEN");
+  await expect(
+    page.getByRole("heading", { name: "Crea tu contraseña" }),
+  ).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveText(
+    "El enlace de recuperación no es válido o venció. Solicita uno nuevo desde el inicio de sesión.",
+  );
+  await expect(page.getByLabel("Nueva contraseña")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Volver a iniciar sesión" }).click();
+
+  await expect(page.getByRole("heading", { name: "Entra a Coral" })).toBeVisible();
+  expect(new URL(page.url()).searchParams.has("error")).toBe(false);
 });

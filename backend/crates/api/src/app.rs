@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,7 @@ use uuid::Uuid;
 
 use crate::administracion::{rutas_administracion, Administracion};
 use crate::auth::{ExtractorUsuario, VerificadorJwt};
+use crate::static_files::servir_estatico_o_spa;
 
 const HEADER_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_REQUEST_ID_LEN: usize = 128;
@@ -111,6 +113,14 @@ async fn construir_empresa_respuesta(
 }
 
 pub fn construir_router(estado: AppState, cors_origins: Vec<HeaderValue>) -> Router {
+    construir_router_con_estaticos(estado, cors_origins, None)
+}
+
+pub fn construir_router_con_estaticos(
+    estado: AppState,
+    cors_origins: Vec<HeaderValue>,
+    static_dir: Option<PathBuf>,
+) -> Router {
     let router = Router::new()
         .route("/health", get(health))
         .route("/me", get(me))
@@ -120,6 +130,10 @@ pub fn construir_router(estado: AppState, cors_origins: Vec<HeaderValue>) -> Rou
         None => router,
     };
     let router = router.with_state(estado);
+    let router = match static_dir {
+        Some(dir) => router.fallback(move |request| servir_estatico_o_spa(dir.clone(), request)),
+        None => router,
+    };
 
     let router = if cors_origins.is_empty() {
         router
@@ -1523,5 +1537,244 @@ mod tests {
         assert!(!salida.contains(track_valido));
         assert!(!salida.contains(track_invalido));
         assert!(!salida.contains(track_404));
+    }
+
+    struct DirEstaticoTemporal {
+        base: PathBuf,
+        dist: PathBuf,
+    }
+
+    impl DirEstaticoTemporal {
+        fn crear() -> Self {
+            let base = std::env::temp_dir().join(format!("coral-static-test-{}", Uuid::new_v4()));
+            let dist = base.join("dist");
+            let assets = dist.join("assets");
+            std::fs::create_dir_all(&assets).expect("crear directorios temporales");
+            std::fs::write(base.join("secreto.txt"), "contenido-privado-fuera-de-dist")
+                .expect("escribir archivo fuera de dist");
+            std::fs::write(dist.join("index.html"), "<!doctype html><html>coral</html>")
+                .expect("escribir index.html");
+            std::fs::write(assets.join("app-12345.js"), "console.log('coral');")
+                .expect("escribir asset");
+            std::fs::write(dist.join("favicon.ico"), "ico-bytes").expect("escribir favicon");
+            Self { base, dist }
+        }
+    }
+
+    impl Drop for DirEstaticoTemporal {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn app_con_estaticos(static_dir: Option<PathBuf>) -> Router {
+        let (verificador, _) = crear_verificador_y_clave();
+        construir_router_con_estaticos(
+            estado_prueba(
+                verificador,
+                RepositorioMembresiasFalso::con_datos(HashMap::new()),
+                ConfiguracionEmisionFalsa::sin_configuracion(),
+            ),
+            Vec::new(),
+            static_dir,
+        )
+    }
+
+    async fn leer_texto(respuesta: Response) -> String {
+        let bytes = to_bytes(respuesta.into_body(), usize::MAX)
+            .await
+            .expect("leer cuerpo");
+        String::from_utf8(bytes.to_vec()).expect("utf8 valido")
+    }
+
+    #[tokio::test]
+    async fn estaticos_sirve_index_assets_otros_y_fallback_spa_con_cache_control() {
+        let temp = DirEstaticoTemporal::crear();
+        let app = app_con_estaticos(Some(temp.dist.clone()));
+
+        let raiz = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(raiz.status(), StatusCode::OK);
+        assert_eq!(
+            raiz.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache"
+        );
+        assert_eq!(leer_texto(raiz).await, "<!doctype html><html>coral</html>");
+
+        let asset = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/app-12345.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(asset.status(), StatusCode::OK);
+        assert_eq!(
+            asset.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000, immutable"
+        );
+        let content_type = asset
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(content_type.contains("javascript"));
+        assert_eq!(leer_texto(asset).await, "console.log('coral');");
+
+        let favicon = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/favicon.ico")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(favicon.status(), StatusCode::OK);
+        assert_eq!(
+            favicon.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=3600"
+        );
+
+        let spa_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/alguna-ruta")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spa_get.status(), StatusCode::OK);
+        assert_eq!(
+            spa_get.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache"
+        );
+        assert_eq!(
+            leer_texto(spa_get).await,
+            "<!doctype html><html>coral</html>"
+        );
+
+        let spa_head = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::HEAD)
+                    .uri("/alguna-ruta")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spa_head.status(), StatusCode::OK);
+        assert_eq!(
+            spa_head.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache"
+        );
+        assert!(leer_texto(spa_head).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn estaticos_rechaza_metodos_no_seguros_prefijos_api_y_path_traversal() {
+        let temp = DirEstaticoTemporal::crear();
+        let app = app_con_estaticos(Some(temp.dist.clone()));
+
+        let post_spa = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/alguna-ruta")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post_spa.status(), StatusCode::NOT_FOUND);
+        assert!(!leer_texto(post_spa).await.contains("<!doctype html>"));
+
+        let api_inexistente = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/companies/inexistente/ruta")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(api_inexistente.status(), StatusCode::NOT_FOUND);
+        assert!(!leer_texto(api_inexistente)
+            .await
+            .contains("<!doctype html>"));
+
+        let health_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health_resp.status(), StatusCode::OK);
+        assert_eq!(leer_json(health_resp).await["status"], "ok");
+
+        let me_resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/me").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(me_resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            leer_json(me_resp).await,
+            json!({ "detail": "Token inválido o expirado." })
+        );
+
+        for ruta_traversal in [
+            "/../secreto.txt",
+            "/%2e%2e/secreto.txt",
+            "/..%2fsecreto.txt",
+            "/%2e%2e%2fsecreto.txt",
+            "/%2F..%2Fsecreto.txt",
+            "/..%5csecreto.txt",
+            "/assets/..%2f..%2fsecreto.txt",
+        ] {
+            let traversal = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(ruta_traversal)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                traversal.status(),
+                StatusCode::NOT_FOUND,
+                "ruta {ruta_traversal} debio devolver 404"
+            );
+            assert!(!leer_texto(traversal).await.contains("contenido-privado"));
+        }
+    }
+
+    #[tokio::test]
+    async fn sin_static_dir_raiz_devuelve_404() {
+        let app = app_con_estaticos(None);
+
+        let respuesta = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(respuesta.status(), StatusCode::NOT_FOUND);
     }
 }

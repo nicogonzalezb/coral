@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page, Route } from "@playwright/test";
+import { mockNeonAuth } from "./auth-mock";
 
 const userId = "11111111-1111-4111-8111-111111111111";
 const otherId = "22222222-2222-4222-8222-222222222222";
@@ -21,29 +22,7 @@ const failure = (route: Route, status: number, code: string, detail: unknown) =>
   route.fulfill({ status, json: { code, detail } });
 
 async function signIn(page: Page, api: (route: Route, path: string) => Promise<void>) {
-  await page.addInitScript(
-    (id) =>
-      localStorage.setItem(
-        "sb-coral-ui-test-auth-token",
-        JSON.stringify({
-          access_token: "test-token",
-          refresh_token: "test-refresh",
-          expires_at: Math.floor(Date.now() / 1000) + 3600,
-          expires_in: 3600,
-          token_type: "bearer",
-          user: {
-            id,
-            aud: "authenticated",
-            email: "test@example.com",
-            app_metadata: {},
-            user_metadata: {},
-            created_at: "2026-01-01T00:00:00Z",
-          },
-        }),
-      ),
-    userId,
-  );
-  await page.route("https://coral-ui-test.supabase.co/**", (route) => route.fulfill({ json: {} }));
+  await mockNeonAuth(page, { authenticated: true, userId });
   await page.route("http://127.0.0.1:8000/**", (route) =>
     api(route, new URL(route.request().url()).pathname),
   );

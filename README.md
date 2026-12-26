@@ -28,7 +28,7 @@ La meta es que otras personas extiendan coral con plugins, por ejemplo uno para 
 
 ```mermaid
 flowchart LR
-  UI["frontend<br/>React + Vite"] -->|inicio de sesión| AUTH["Supabase Auth"]
+  UI["frontend<br/>React + Vite"] -->|inicio de sesión| AUTH["Neon Auth"]
   UI -->|JWT| API["backend<br/>coral-api (Rust)"]
   API -->|valida JWT con JWKS| AUTH
   API --> DB[("PostgreSQL<br/>con RLS")]
@@ -52,30 +52,35 @@ Abre el repo en Claude Code y escribe:
 
 > Instala coral
 
-Claude sigue [la skill de instalación](.claude/skills/instalar-coral/SKILL.md). Te pregunta el modo y el correo del administrador, instala lo que falte, crea la base, aplica las migraciones, genera las claves, escribe los `.env` y arranca todo. Solo se detiene para lo que tienes que hacer tú: iniciar sesión en Neon o Supabase (modo nube) y abrir el correo de invitación.
+Claude sigue [la skill de instalación](.claude/skills/instalar-coral/SKILL.md). Te pregunta el modo, la URL de Neon Auth y el administrador inicial, instala lo que falte, crea la base, aplica las migraciones, genera las claves, escribe los `.env` y arranca todo. Solo se detiene para lo que tienes que hacer tú: iniciar sesión en Neon y activar Neon Auth o crear el usuario administrador.
 
 | Modo | Base de datos | Inicio de sesión | Cuentas necesarias |
 |---|---|---|---|
-| `local` | PostgreSQL de Supabase en Docker | Supabase Auth en Docker | Ninguna |
-| `nube` | Neon | Proyecto de Supabase | Neon y Supabase |
+| `local` | PostgreSQL local (Docker `postgres:17` o `--database-url`) | Neon Auth | Neon (para Neon Auth) |
+| `nube` | Neon | Neon Auth | Neon |
 
 ### Con el script
 
 ```bash
-scripts/instalar.sh --modo local --admin-email tu@correo.com
+scripts/instalar.sh --modo local \
+  --neon-auth-url https://TU_ENDPOINT.neonauth.REGION.aws.neon.tech/neondb/auth \
+  --admin-id UUID_DEL_ADMIN
 scripts/arrancar.sh
 ```
+
+Si ya tienes PostgreSQL local y no quieres usar Docker, pasa `--database-url postgres://usuario:clave@127.0.0.1:5432/coral`.
 
 En modo nube:
 
 ```bash
 neonctl auth
-supabase login
-scripts/instalar.sh --modo nube --admin-email tu@correo.com --supabase-ref TU_REF --urls-ya-configuradas
+scripts/instalar.sh --modo nube \
+  --neon-auth-url https://TU_ENDPOINT.neonauth.REGION.aws.neon.tech/neondb/auth \
+  --admin-email tu@correo.com
 scripts/arrancar.sh
 ```
 
-Usa `--urls-ya-configuradas` después de permitir `http://127.0.0.1:5173` en Supabase (Authentication > URL Configuration). También puedes exportar `SUPABASE_ACCESS_TOKEN` y el script lo configura solo. Si tu cuenta de Neon tiene varias organizaciones, agrega `--neon-org ID` (`neonctl orgs list`). Corre `scripts/instalar.sh --help` para ver todas las opciones.
+Con `--admin-email`, el script busca el UUID en la tabla `neon_auth."user"` de la base de datos. Si el usuario aún no está ahí (o estás en modo local), créalo en Neon Auth y pásalo con `--admin-id UUID`. Si tu cuenta de Neon tiene varias organizaciones, agrega `--neon-org ID` (`neonctl orgs list`). Corre `scripts/instalar.sh --help` para ver todas las opciones.
 
 El script se puede repetir: reutiliza las claves de `backend/.env`. Guarda una copia de `CORAL_SECRETS_KEY`, porque sin ella no se descifran los secretos guardados.
 
@@ -85,19 +90,22 @@ El script te dice cuál falta y cómo instalarlo:
 
 - Rust 1.85.1 o posterior, y [`sqlx-cli`](https://crates.io/crates/sqlx-cli).
 - Node.js 20 o posterior, con npm.
-- `psql`, `openssl` y la CLI de [Supabase](https://supabase.com/docs/guides/cli).
-- Modo local: Docker (Docker Desktop, o `colima` en macOS).
+- `psql`, `openssl` y `curl`.
+- Una cuenta de Neon con Neon Auth habilitado.
+- Modo local: Docker (Docker Desktop, o `colima` en macOS) si no pasas `--database-url`.
 - Modo nube: [`neonctl`](https://neon.com/docs/reference/neon-cli).
 - Para emitir: una cuenta de Matías. Sin ella puedes usar la interfaz, pero no emitir.
 
-coral solo acepta JWT firmados con ES256 o RS256. En modo local el script crea la clave de firma. En la nube, si el proyecto de Supabase todavía usa HS256, el script te avisa y te dice cómo rotar la clave.
+coral solo acepta JWT firmados con EdDSA (Ed25519), ES256 o RS256. Con Neon Auth, el JWKS expone claves EdDSA (`OKP` / `Ed25519`).
 
 ### Primer uso
 
-1. Abre el correo de invitación. En modo local llega a Mailpit: `http://127.0.0.1:54324`.
-2. Define tu contraseña desde el enlace y crea la empresa. Quedas como `admin`.
+Antes de iniciar sesión, agrega el origen de la aplicación (por ejemplo `http://127.0.0.1:5173` y `http://localhost:5173` en local) en los dominios de confianza (*trusted domains*) de Neon Auth; sin esto, el inicio de sesión y los enlaces de restablecimiento de contraseña no funcionan.
+
+1. Crea el usuario en la consola de Neon (Neon Auth), verifica que su UUID esté en `CORAL_BOOTSTRAP_ADMIN_ID` y define su contraseña usando «¿Olvidaste tu contraseña?» en la pantalla de inicio de sesión.
+2. Inicia sesión en `http://127.0.0.1:5173` y crea la empresa. Quedas como `admin`.
 3. Guarda el token de Matías y completa la resolución de facturación.
-4. Para agregar a otra persona: ella crea su cuenta, entra a coral y te da el identificador que ve en pantalla. Tú la agregas en «Usuarios».
+4. Para agregar a otra persona: créala en la consola de Neon (Neon Auth); ella define su contraseña usando «¿Olvidaste tu contraseña?» en la pantalla de inicio de sesión, entra a coral y te da el identificador que ve en pantalla. Tú la agregas en «Usuarios».
 
 ### Instalación manual
 
@@ -118,7 +126,30 @@ Si prefieres no usar el script, estos son los pasos que hace.
 
 3. Define las variables de entorno de la tabla de abajo y arranca el backend con `cargo run -p coral-api`. Comprueba con `curl http://127.0.0.1:8000/health`.
 4. En `frontend/`, copia `.env.example` a `.env.local`, edítalo y corre `npm install` y `npm run dev`.
-5. Invita al administrador desde Supabase y pon su UUID en `CORAL_BOOTSTRAP_ADMIN_ID`.
+5. Crea el administrador en Neon Auth y pon su UUID en `CORAL_BOOTSTRAP_ADMIN_ID`.
+
+### Contenedor de producción (un solo origen)
+
+El `Dockerfile` en la raíz construye el frontend y el binario `coral-api` en una sola imagen. El backend sirve los archivos estáticos desde `CORAL_STATIC_DIR` en el mismo origen que la API:
+
+```bash
+docker build \
+  --build-arg VITE_NEON_AUTH_URL=https://example.neonauth.example.aws.neon.tech/neondb/auth \
+  --build-arg VITE_API_URL= \
+  -t coral:latest .
+
+docker run --rm -p 8080:8080 \
+  -e DATABASE_URL=postgres://coral_app:cambia-esta-clave@host:5432/coral \
+  -e CORAL_JWKS_URL=https://example.neonauth.example.aws.neon.tech/neondb/auth/.well-known/jwks.json \
+  -e CORAL_JWT_ISSUER=https://example.neonauth.example.aws.neon.tech \
+  -e CORAL_JWT_AUDIENCE=https://example.neonauth.example.aws.neon.tech \
+  -e CORAL_SECRETS_KEY=reemplaza-con-clave-base64-de-32-bytes \
+  coral:latest
+```
+
+Con Neon Auth, tanto `CORAL_JWT_ISSUER` como `CORAL_JWT_AUDIENCE` corresponden al origen de la URL de Neon Auth (sin la ruta `/<db>/auth`).
+
+Agrega también el dominio público donde despliegues la aplicación (por ejemplo `https://facturacion.ejemplo.com`) en los dominios de confianza (*trusted domains*) de Neon Auth para que funcionen el inicio de sesión y los enlaces de restablecimiento de contraseña.
 
 ## Variables de entorno
 
@@ -127,23 +158,24 @@ Si prefieres no usar el script, estos son los pasos que hace.
 | Variable | Obligatoria | Para qué sirve |
 |---|---|---|
 | `DATABASE_URL` | Sí | Conexión a PostgreSQL con el rol `coral_app`. |
-| `CORAL_JWKS_URL` | Sí | URL del JWKS para validar los JWT de Supabase. |
-| `CORAL_JWT_ISSUER` | Sí | Emisor (`iss`) esperado en los JWT. |
+| `CORAL_JWKS_URL` | Sí | URL del JWKS para validar los JWT (con Neon Auth: `<base>/.well-known/jwks.json`). |
+| `CORAL_JWT_ISSUER` | Sí | Emisor (`iss`) esperado en los JWT. Con Neon Auth es el origen de la URL de Neon Auth (sin `/<db>/auth`). |
 | `CORAL_SECRETS_KEY` | Sí | Clave de 32 bytes en base64 para cifrar los secretos (AES-256-GCM). Nunca se guarda en la base. |
 | `CORAL_BOOTSTRAP_ADMIN_ID` | Para crear la empresa | UUID del único usuario que puede crear la empresa de la instalación. |
 | `CORAL_MATIAS_URL_PRODUCCION` | Para producción | URL HTTPS de Matías en producción. En habilitación se usa el sandbox. |
 | `CORAL_CORS_ORIGIN` | No | Orígenes permitidos, separados por coma. |
-| `CORAL_BIND_ADDR` | No | Dirección de escucha. Por defecto `127.0.0.1:8000`. |
-| `CORAL_JWT_AUDIENCE` | No | Audiencia (`aud`) esperada. Por defecto `authenticated`. |
+| `CORAL_BIND_ADDR` | No | Dirección de escucha. Tiene prioridad sobre `PORT`. Por defecto `127.0.0.1:8000`. |
+| `PORT` | No | Puerto de escucha en `0.0.0.0:PORT` cuando `CORAL_BIND_ADDR` no está definida. |
+| `CORAL_STATIC_DIR` | No | Directorio del build de Vite servido por `coral-api` en el mismo origen. |
+| `CORAL_JWT_AUDIENCE` | No | Audiencia (`aud`) esperada. Por defecto `authenticated`. Con Neon Auth debe ser el origen de la URL de Neon Auth (sin `/<db>/auth`). |
 | `RUST_LOG` | No | Nivel de los logs JSON. Por defecto `info`. |
 
 ### Frontend
 
 | Variable | Para qué sirve |
 |---|---|
-| `VITE_API_URL` | URL del backend. Por defecto en el ejemplo: `http://127.0.0.1:8000`. |
-| `VITE_SUPABASE_URL` | URL del proyecto de Supabase. |
-| `VITE_SUPABASE_ANON_KEY` | Clave pública (anon) de Supabase. Nunca uses la clave `service_role`. |
+| `VITE_API_URL` | URL del backend. Si está vacía o no se define en producción, usa el mismo origen (`""`). En desarrollo local el valor por defecto es `http://127.0.0.1:8000`. |
+| `VITE_NEON_AUTH_URL` | URL base de Neon Auth (ej. `https://example.neonauth.example.aws.neon.tech/neondb/auth`). |
 
 Nunca subas archivos `.env`, tokens, certificados ni claves al repositorio: todo lo que entra aquí es público.
 
@@ -188,7 +220,7 @@ npm run build
 npm test
 ```
 
-Las pruebas usan Playwright con HTTP simulado: no necesitan backend ni Supabase.
+Las pruebas usan Playwright con HTTP simulado: no necesitan backend ni Neon Auth.
 
 ### Integración continua
 
