@@ -29,6 +29,9 @@ const optionalFields = [
 const certificateAccountHelpText =
   "Es el número de tu cuenta en MATICERTS, el servicio con el que se obtiene el certificado digital para firmar facturas. No es el certificado en sí. Puedes dejar este campo vacío y completarlo más adelante, antes de necesitarlo para facturar en producción.";
 
+const certificateNoticeText =
+  "Para emitir facturas reales en producción necesitas un certificado digital de firma real y vigente, a nombre del NIT de tu empresa. El certificado de prueba es distinto: se asigna automáticamente para ensayar y no sirve para facturas reales.";
+
 const regimeHelpText =
   "El régimen indica cómo está clasificada tu empresa ante la DIAN para efectos de impuestos, en particular si es o no responsable de IVA. Este dato aparece en el RUT o te lo puede confirmar tu contador. Es distinto de las demás responsabilidades fiscales del RUT, que detallan obligaciones específicas como retención en la fuente o facturación electrónica.";
 
@@ -186,6 +189,7 @@ function EnvironmentNotice({ saved }: { saved: Environment | null }) {
           </p>
         </>
       )}
+      <p>{certificateNoticeText}</p>
     </div>
   );
 }

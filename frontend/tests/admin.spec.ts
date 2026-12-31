@@ -660,6 +660,27 @@ test("the environment notice fits a mobile screen before the first field", async
   await fitsMobile(page);
 });
 
+const certificateNoticeText =
+  "Para emitir facturas reales en producción necesitas un certificado digital de firma real y vigente, a nombre del NIT de tu empresa. El certificado de prueba es distinto: se asigna automáticamente para ensayar y no sirve para facturas reales.";
+
+const expectCertificateNotice = async (page: Page) => {
+  const notice = environmentNotice(page);
+  await expect(notice.getByText(certificateNoticeText)).toBeVisible();
+  await expect(notice).not.toContainText(/MATICERTS|cuenta de certificados/i);
+};
+
+test("creating a company explains the test and real certificates", async ({ page }) => {
+  await openNewCompany(page);
+  await expectCertificateNotice(page);
+});
+
+for (const environment of ["sandbox", "production"] as const) {
+  test(`a ${environment} company explains the test and real certificates`, async ({ page }) => {
+    await openSavedCompany(page, environment);
+    await expectCertificateNotice(page);
+  });
+}
+
 const certificateHelpText =
   "Es el número de tu cuenta en MATICERTS, el servicio con el que se obtiene el certificado digital para firmar facturas. No es el certificado en sí. Puedes dejar este campo vacío y completarlo más adelante, antes de necesitarlo para facturar en producción.";
 

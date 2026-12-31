@@ -116,3 +116,31 @@ async fn me_can_issue_solo_en_empresa_con_token_y_resolucion() {
     assert_eq!(pend_fin["issue_block_reason"], "falta_token_proveedor");
     assert_eq!(pend_fin["can_view_provider_history"], false);
 }
+
+#[tokio::test]
+async fn me_can_issue_sin_cuenta_maticerts() {
+    let Some(e) = preparar().await else {
+        return;
+    };
+    sembrar_resolucion_y_token(&e.admin, e.empresa_lista).await;
+    let cuenta: Option<i64> =
+        sqlx::query_scalar("SELECT maticerts_cuenta_id FROM empresas WHERE id = $1")
+            .bind(e.empresa_lista)
+            .fetch_one(&e.admin)
+            .await
+            .expect("cuenta maticerts");
+    assert_eq!(cuenta, None);
+
+    let respuesta = e
+        .cliente
+        .get(format!("{}/me", e.base))
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("me");
+    assert_eq!(respuesta.status(), StatusCode::OK);
+    let cuerpo: Value = respuesta.json().await.expect("json");
+    let empresa = empresa_en_me(&cuerpo, e.empresa_lista);
+    assert_eq!(empresa["can_issue"], true);
+    assert!(empresa["issue_block_reason"].is_null());
+}
