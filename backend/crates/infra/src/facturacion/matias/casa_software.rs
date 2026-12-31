@@ -292,3 +292,137 @@ fn cuerpo_subcuenta(solicitud: &SolicitudSubcuenta) -> Result<Vec<u8>, ErrorCasa
     }))
     .map_err(|_| ErrorCasaSoftware::DatosInvalidos)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UUID_UNO: &str = "c9bf9b52-3c24-4a86-a716-446655440000";
+    const UUID_DOS: &str = "1f3a0b11-b698-11f1-a6c7-d843ae899220";
+    const NIT: &str = "900123456";
+
+    fn respuesta(estado: u16, cuerpo: Value) -> RespuestaHttp {
+        RespuestaHttp {
+            estado,
+            cuerpo: cuerpo.to_string().into_bytes(),
+        }
+    }
+
+    fn empresas_principales(datos: Value) -> RespuestaHttp {
+        respuesta(
+            200,
+            json!({ "success": true, "dataRecords": { "data": datos } }),
+        )
+    }
+
+    fn fila(activa: Value) -> Value {
+        json!({ "uuid": UUID_UNO, "company": { "active": activa } })
+    }
+
+    fn encontrada(correo: &str, activa: bool) -> Subcuenta {
+        Subcuenta {
+            uuid: Uuid::parse_str(UUID_UNO).expect("uuid"),
+            correo: correo.to_owned(),
+            activa,
+        }
+    }
+
+    #[test]
+    fn cada_error_de_transporte_conserva_su_categoria() {
+        let casos = [
+            (
+                ErrorProveedor::Limite {
+                    retry_after_secs: None,
+                },
+                ErrorCasaSoftware::Limite,
+            ),
+            (
+                ErrorProveedor::RespuestaInvalida,
+                ErrorCasaSoftware::RespuestaInvalida,
+            ),
+            (ErrorProveedor::Prohibido, ErrorCasaSoftware::NoDisponible),
+        ];
+        for (transporte, esperado) in casos {
+            assert_eq!(error_de_transporte(transporte), esperado);
+        }
+    }
+
+    #[test]
+    fn un_estado_429_se_clasifica_como_limite() {
+        assert_eq!(
+            exigir_exito(&respuesta(429, json!({}))),
+            Err(ErrorCasaSoftware::Limite)
+        );
+    }
+
+    #[test]
+    fn la_empresa_principal_se_acepta_como_objeto_o_como_lista_de_un_solo_registro() {
+        let registro = json!({ "uuid": UUID_UNO });
+        for datos in [registro.clone(), json!([registro])] {
+            assert_eq!(
+                interpretar_empresa_principal(&empresas_principales(datos)),
+                Ok(Uuid::parse_str(UUID_UNO).expect("uuid"))
+            );
+        }
+    }
+
+    #[test]
+    fn una_lista_sin_exactamente_una_empresa_principal_es_invalida() {
+        for datos in [
+            json!([]),
+            json!([{ "uuid": UUID_UNO }, { "uuid": UUID_DOS }]),
+        ] {
+            assert_eq!(
+                interpretar_empresa_principal(&empresas_principales(datos)),
+                Err(ErrorCasaSoftware::RespuestaInvalida)
+            );
+        }
+    }
+
+    #[test]
+    fn el_nit_coincide_tanto_si_llega_como_texto_o_como_numero() {
+        assert!(coincide_nit(&json!({ "dni": NIT }), NIT));
+        assert!(coincide_nit(&json!({ "dni": 900_123_456_u64 }), NIT));
+        assert!(!coincide_nit(&json!({ "dni": 900_123_457_u64 }), NIT));
+        assert!(!coincide_nit(&json!({ "dni": null }), NIT));
+    }
+
+    #[test]
+    fn una_subcuenta_solo_esta_activa_si_la_lista_y_la_relacion_lo_estan() {
+        let casos = [
+            (true, json!(1), true),
+            (true, json!(true), true),
+            (true, json!(0), false),
+            (true, json!(false), false),
+            (false, json!(1), false),
+            (false, json!(0), false),
+        ];
+        for (listada_activa, relacion, esperada) in casos {
+            let interpretada = subcuenta(&fila(relacion.clone()), listada_activa).expect("fila");
+            assert_eq!(
+                interpretada.activa, esperada,
+                "lista {listada_activa}, relacion {relacion}"
+            );
+        }
+    }
+
+    #[test]
+    fn deduplicar_conserva_el_primer_correo_conocido() {
+        let unicas = deduplicar_subcuentas(vec![
+            encontrada("primero@ejemplo.test", false),
+            encontrada("segundo@ejemplo.test", true),
+        ]);
+
+        assert_eq!(unicas, [encontrada("primero@ejemplo.test", true)]);
+    }
+
+    #[test]
+    fn deduplicar_completa_un_correo_vacio_con_el_repetido() {
+        let unicas = deduplicar_subcuentas(vec![
+            encontrada("", true),
+            encontrada("segundo@ejemplo.test", false),
+        ]);
+
+        assert_eq!(unicas, [encontrada("segundo@ejemplo.test", true)]);
+    }
+}

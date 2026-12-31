@@ -933,3 +933,102 @@ async fn borrar_el_correo_de_contacto_sin_alta_previa_detiene_y_con_alta_previa_
     assert_eq!(instalacion.matias.cuantas(&alta()), 1);
     instalacion.bases.eliminar().await;
 }
+
+const CODIGO_CONFLICTO: &str = "matias_subcuenta_conflicto_nit";
+
+fn assert_requiere_revision(estado: &Value, codigo: &str) {
+    assert_eq!(
+        estado["provisioning_status"], "error_requiere_revision",
+        "{estado}"
+    );
+    assert_eq!(estado["provisioning_error_code"], codigo, "{estado}");
+    assert_eq!(estado["has_client_uuid"], false);
+    assert_eq!(estado["configured"], false);
+}
+
+#[tokio::test]
+async fn un_duplicado_tras_un_alta_propia_previa_recupera_la_subcuenta() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    instalacion.matias.sin_subcuentas();
+    instalacion.matias.alta(500, json!({}));
+    instalacion.matias.sin_subcuentas();
+    let empresa = instalacion.crear_empresa().await;
+    assert_eq!(
+        instalacion.estado(&empresa).await["provisioning_status"],
+        "error_reintentable"
+    );
+
+    instalacion.matias.sin_subcuentas();
+    instalacion
+        .matias
+        .alta(422, json!({ "errors": { "dni": ["El NIT ya existe"] } }));
+    instalacion.matias.con_subcuenta(CORREO);
+
+    assert_conectada(&instalacion.reintentar(&empresa).await);
+    assert_eq!(instalacion.matias.cuantas(&alta()), 2);
+    assert_eq!(
+        instalacion.client_uuid().await,
+        Some(SUBCUENTA.parse().expect("uuid"))
+    );
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn un_rechazo_definitivo_no_reconcilia_ni_habilita_adoptar_despues() {
+    for (estado_http, codigo) in [
+        (401, "matias_casa_software_no_autenticado"),
+        (403, "matias_casa_software_no_autorizado"),
+        (422, "matias_datos_invalidos"),
+    ] {
+        let Some(instalacion) = Instalacion::nueva().await else {
+            return;
+        };
+        instalacion.matias.sin_subcuentas();
+        instalacion.matias.alta(estado_http, json!({}));
+        instalacion.matias.con_subcuenta(CORREO);
+
+        let empresa = instalacion.crear_empresa().await;
+
+        let estado = instalacion.estado(&empresa).await;
+        assert_eq!(estado["provisioning_status"], "error_reintentable");
+        assert_eq!(estado["provisioning_error_code"], codigo);
+        assert_eq!(instalacion.client_uuid().await, None);
+        assert_eq!(instalacion.matias.cuantas(CLIENTES), 2);
+
+        let reintento = instalacion.reintentar(&empresa).await;
+
+        assert_requiere_revision(&reintento, CODIGO_CONFLICTO);
+        assert_eq!(instalacion.client_uuid().await, None);
+        assert_eq!(instalacion.matias.cuantas(&alta()), 1);
+        instalacion.bases.eliminar().await;
+    }
+}
+
+#[tokio::test]
+async fn tras_un_alta_incierta_solo_se_adopta_una_subcuenta_propia_y_activa() {
+    let fila = |correo: &str, activa: u8| {
+        json!([{
+            "uuid": SUBCUENTA, "dni": NIT, "email": correo, "company": { "active": activa }
+        }])
+    };
+    for (filas, codigo) in [
+        (fila("otra@ejemplo.test", 1), CODIGO_CONFLICTO),
+        (fila(CORREO, 0), "matias_subcuenta_inactiva"),
+    ] {
+        let Some(instalacion) = Instalacion::nueva().await else {
+            return;
+        };
+        instalacion.matias.sin_subcuentas();
+        instalacion.matias.alta(500, json!({}));
+        instalacion.matias.listado(filas, json!([]));
+
+        let empresa = instalacion.crear_empresa().await;
+
+        assert_requiere_revision(&instalacion.estado(&empresa).await, codigo);
+        assert_eq!(instalacion.client_uuid().await, None);
+        assert_eq!(instalacion.matias.cuantas(&alta()), 1);
+        instalacion.bases.eliminar().await;
+    }
+}

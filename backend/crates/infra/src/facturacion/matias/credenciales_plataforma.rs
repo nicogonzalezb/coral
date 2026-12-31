@@ -94,6 +94,42 @@ fn leer_uuid(obtener: &impl Fn(&str) -> Option<String>, variable: &'static str) 
 mod tests {
     use super::*;
 
+    const MARCA_PROCESO_HIJO: &str = "CORAL_PRUEBA_ENTORNO_CASA_SOFTWARE";
+    const PRUEBA_ENTORNO: &str = concat!(
+        module_path!(),
+        "::desde_entorno_lee_las_credenciales_del_proceso"
+    );
+
+    #[test]
+    fn desde_entorno_lee_las_credenciales_del_proceso() {
+        if std::env::var_os(MARCA_PROCESO_HIJO).is_some() {
+            let credenciales = CredencialesCasaSoftware::desde_entorno();
+            assert_eq!(
+                credenciales.disponibilidad(),
+                DisponibilidadCasaSoftware {
+                    habilitacion: true,
+                    produccion: true
+                }
+            );
+            let produccion = credenciales.para(Ambiente::Produccion).expect("produccion");
+            assert_eq!(produccion.empresa_principal, Some(Uuid::from_u128(2)));
+            return;
+        }
+        let (_, nombre) = PRUEBA_ENTORNO.split_once("::").expect("ruta de la prueba");
+        let salida = std::process::Command::new(std::env::current_exe().expect("binario"))
+            .args([nombre, "--exact", "--test-threads=1"])
+            .env(MARCA_PROCESO_HIJO, "1")
+            .env(ENV_TOKEN_SANDBOX, "token-ficticio-sandbox")
+            .env(ENV_TOKEN_PRODUCCION, "token-ficticio-produccion")
+            .env(ENV_UUID_SANDBOX, Uuid::from_u128(1).to_string())
+            .env(ENV_UUID_PRODUCCION, Uuid::from_u128(2).to_string())
+            .output()
+            .expect("proceso hijo");
+        let texto = String::from_utf8_lossy(&salida.stdout);
+        assert!(salida.status.success(), "{texto}");
+        assert!(texto.contains("1 passed"), "{texto}");
+    }
+
     #[test]
     fn cada_ambiente_usa_solo_su_variable_y_no_expone_el_token() {
         let credenciales = CredencialesCasaSoftware::desde_lookup(|nombre| {
