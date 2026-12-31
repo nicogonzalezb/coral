@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use axum::http::{header, StatusCode};
 use coral_infra::facturacion::{
     DatosAutorizacion, ErrorProveedor, EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto,
-    EstadoValidacionMatias, NumeroConsultaEstado, OpcionesDescarga, QrDocumento, ResultadoEmision,
-    TipoDocumento, UltimoDocumentoValido,
+    EstadoValidacionProveedor, NumeroConsultaEstado, OpcionesDescarga, QrDocumento,
+    ResultadoEmision, TipoDocumento, UltimoDocumentoValido,
 };
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -497,7 +497,7 @@ async fn estado_proveedor_ok_con_qr_y_resolucion_por_defecto() {
             document_number: Some("SETT900".to_owned()),
             document_key: Some("CUFE-900".to_owned()),
             is_valid: true,
-            validation_state: EstadoValidacionMatias::Valid,
+            validation_state: EstadoValidacionProveedor::Valid,
             type_document_id: Some(7),
             qr: Some(QrDocumento {
                 qr_dian: Some("https://dian.example/qr".to_owned()),
@@ -592,7 +592,7 @@ async fn estado_proveedor_distingue_pendiente_98_de_rechazo_99() {
             document_number: Some("SETT980".to_owned()),
             document_key: None,
             is_valid: false,
-            validation_state: EstadoValidacionMatias::NotFoundOrRejected,
+            validation_state: EstadoValidacionProveedor::NotFoundOrRejected,
             type_document_id: Some(7),
             qr: None,
             estado_remoto: EstadoRemoto::EnProceso,
@@ -607,7 +607,7 @@ async fn estado_proveedor_distingue_pendiente_98_de_rechazo_99() {
             document_number: Some("SETT990".to_owned()),
             document_key: None,
             is_valid: false,
-            validation_state: EstadoValidacionMatias::NotFoundOrRejected,
+            validation_state: EstadoValidacionProveedor::NotFoundOrRejected,
             type_document_id: Some(7),
             qr: None,
             estado_remoto: EstadoRemoto::Rechazada {
@@ -713,7 +713,7 @@ async fn estado_proveedor_rechazo_no_expone_credenciales_en_respuesta_api() {
             document_number: Some("SETT905".to_owned()),
             document_key: None,
             is_valid: false,
-            validation_state: EstadoValidacionMatias::NotFoundOrRejected,
+            validation_state: EstadoValidacionProveedor::NotFoundOrRejected,
             type_document_id: Some(7),
             qr: None,
             estado_remoto: EstadoRemoto::Rechazada {

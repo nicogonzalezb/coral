@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use super::super::{
     ConsultaEstadoInterno, DatosAutorizacion, ErrorProveedor, EstadoInternoDocumento, EstadoRemoto,
-    EstadoValidacionMatias, QrDocumento,
+    EstadoValidacionProveedor, QrDocumento,
 };
 use super::cliente::ClienteMatias;
 use super::respuestas::referencia_segura;
@@ -219,7 +219,7 @@ const CLAVES_CODIGO_DIAN: &[&str] = &[
 fn clasificar_estado_remoto(
     doc: &Value,
     is_valid: bool,
-    validation_state: EstadoValidacionMatias,
+    validation_state: EstadoValidacionProveedor,
     uuid: Option<&str>,
     document_number: Option<&str>,
     document_key: Option<&str>,
@@ -233,16 +233,16 @@ fn clasificar_estado_remoto(
     }
     if matches!(
         validation_state,
-        EstadoValidacionMatias::Pending
-            | EstadoValidacionMatias::PendingRevalidation
-            | EstadoValidacionMatias::PendingResend
-            | EstadoValidacionMatias::CertificateExpired
-            | EstadoValidacionMatias::Unknown
+        EstadoValidacionProveedor::Pending
+            | EstadoValidacionProveedor::PendingRevalidation
+            | EstadoValidacionProveedor::PendingResend
+            | EstadoValidacionProveedor::CertificateExpired
+            | EstadoValidacionProveedor::Unknown
     ) {
         return EstadoRemoto::EnProceso;
     }
     if is_valid
-        && validation_state == EstadoValidacionMatias::Valid
+        && validation_state == EstadoValidacionProveedor::Valid
         && codigo_autorizable(&codigo_dian)
     {
         let tiene_cufe = document_key.is_some();
@@ -258,7 +258,7 @@ fn clasificar_estado_remoto(
     if !is_valid
         && matches!(
             validation_state,
-            EstadoValidacionMatias::NotFoundOrRejected | EstadoValidacionMatias::NotValidated
+            EstadoValidacionProveedor::NotFoundOrRejected | EstadoValidacionProveedor::NotValidated
         )
     {
         if let CodigoDian::Presente(ref codigo) = codigo_dian {
@@ -355,12 +355,12 @@ fn leer_is_valid(doc: &Value) -> Option<bool> {
     }
 }
 
-fn leer_validation_state(doc: &Value) -> Option<EstadoValidacionMatias> {
+fn leer_validation_state(doc: &Value) -> Option<EstadoValidacionProveedor> {
     let texto = doc.get("validation_state")?.as_str()?.trim();
     if texto.is_empty() {
         return None;
     }
-    Some(EstadoValidacionMatias::desde_texto(texto))
+    Some(EstadoValidacionProveedor::desde_texto(texto))
 }
 
 fn leer_u32(valor: &Value) -> Option<u32> {
@@ -506,7 +506,7 @@ mod tests {
     fn validation_state_desconocido_mantiene_compatibilidad_hacia_adelante() {
         let cuerpo = br#"{"success":true,"document":{"is_valid":false,"validation_state":"FUTURE_STATE_2027"}}"#;
         let estado = mapear_respuesta(cuerpo).unwrap().unwrap();
-        assert_eq!(estado.validation_state, EstadoValidacionMatias::Unknown);
+        assert_eq!(estado.validation_state, EstadoValidacionProveedor::Unknown);
         assert!(matches!(estado.estado_remoto, EstadoRemoto::EnProceso));
     }
 

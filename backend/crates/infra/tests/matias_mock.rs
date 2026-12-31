@@ -8,9 +8,9 @@ use base64::Engine;
 use coral_infra::facturacion::matias::CacheCatalogosMatias;
 use coral_infra::facturacion::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, ErrorProveedor, EstadoRemoto,
-    EstadoValidacionMatias, FiltroHistorial, MotivoCorreccion, MotivoNoEnvio, NumeroConsultaEstado,
-    OpcionesDescarga, ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision,
-    ResultadoReenvioCorreo, TipoDocumento,
+    EstadoValidacionProveedor, FiltroHistorial, MotivoCorreccion, MotivoNoEnvio,
+    NumeroConsultaEstado, OpcionesDescarga, ProveedorFacturacion, ReferenciaDocumento,
+    ResultadoEmision, ResultadoReenvioCorreo, TipoDocumento,
 };
 use matias::cuerpos::{
     emision_autorizada, identidades, monedas, solicitud_dos_por_ciento_cinco,
@@ -1390,7 +1390,7 @@ async fn estado_interno_validado_envia_number_con_prefijo_y_mapea_qr_sin_filtrar
     assert_eq!(estado.document_number.as_deref(), Some("SETT900"));
     assert_eq!(estado.document_key.as_deref(), Some("CUFE-900-VALIDO"));
     assert!(estado.is_valid);
-    assert_eq!(estado.validation_state, EstadoValidacionMatias::Valid);
+    assert_eq!(estado.validation_state, EstadoValidacionProveedor::Valid);
     assert_eq!(estado.type_document_id, Some(7));
     let qr = estado.qr.as_ref().expect("qr");
     assert_eq!(
@@ -1533,7 +1533,7 @@ async fn estado_interno_rechazado_con_mensaje_fijo_sin_filtrar_credenciales() {
     assert!(!estado.is_valid);
     assert_eq!(
         estado.validation_state,
-        EstadoValidacionMatias::NotFoundOrRejected
+        EstadoValidacionProveedor::NotFoundOrRejected
     );
     let debug = format!("{estado:?}");
     assert!(!debug.contains("super-secret-token-value-1234567890"));
