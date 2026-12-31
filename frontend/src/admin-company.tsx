@@ -19,8 +19,10 @@ const optionalFields = [
   ["contact_phone", "Teléfono de contacto", "tel"],
   ["contact_address", "Dirección de contacto", "text"],
   ["logo_url", "Dirección del logo (https)", "url"],
-  ["maticerts_account_id", "Cuenta de certificados (número)", "number"],
 ] as const;
+
+const certificateAccountHelpText =
+  "Es el número de tu cuenta en MATICERTS, el servicio con el que se obtiene el certificado digital para firmar facturas. No es el certificado en sí. Puedes dejar este campo vacío y completarlo más adelante, antes de necesitarlo para facturar en producción.";
 
 const regimeHelpText =
   "El régimen indica cómo está clasificada tu empresa ante la DIAN para efectos de impuestos, en particular si es o no responsable de IVA. Este dato aparece en el RUT o te lo puede confirmar tu contador. Es distinto de las demás responsabilidades fiscales del RUT, que detallan obligaciones específicas como retención en la fuente o facturación electrónica.";
@@ -153,6 +155,7 @@ function valuesFrom(company: CompanySettings | null): Values {
     environment: company?.environment ?? "sandbox",
   };
   for (const [key] of optionalFields) values[key] = String(company?.[key] ?? "");
+  values.maticerts_account_id = String(company?.maticerts_account_id ?? "");
   for (const [key] of resolutionFields)
     values[`resolution.${key}`] = String(company?.resolution?.[key] ?? "");
   return values;
@@ -245,6 +248,8 @@ function CompanyForm({
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(company?.maticerts_account_id != null);
+  const certificateAccountHelpId = useId();
   const input = (
     name: string,
     label: string,
@@ -290,7 +295,10 @@ function CompanyForm({
       onSaved(result);
     } catch (e) {
       setError((e as Error).message);
-      if (e instanceof ApiError) setFields(e.fields);
+      if (e instanceof ApiError) {
+        setFields(e.fields);
+        if (e.fields.maticerts_account_id) setAdvancedOpen(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -364,6 +372,24 @@ function CompanyForm({
             ),
           )}
         </div>
+        <details
+          className="advanced-options"
+          open={advancedOpen}
+          onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+          onInvalid={(e) => {
+            e.currentTarget.open = true;
+          }}
+        >
+          <summary>Opciones avanzadas</summary>
+          <div className="fields-grid">
+            {input("maticerts_account_id", "Cuenta de certificados (número)", "number", {
+              "aria-describedby": certificateAccountHelpId,
+            })}
+          </div>
+          <p id={certificateAccountHelpId} className="small muted">
+            {certificateAccountHelpText}
+          </p>
+        </details>
       </section>
       <section className="form-section">
         <div className="section-heading">

@@ -646,3 +646,166 @@ test("the environment notice fits a mobile screen before the first field", async
   await expectNoticeBeforeFirstField(page);
   await fitsMobile(page);
 });
+
+const certificateHelpText =
+  "Es el número de tu cuenta en MATICERTS, el servicio con el que se obtiene el certificado digital para firmar facturas. No es el certificado en sí. Puedes dejar este campo vacío y completarlo más adelante, antes de necesitarlo para facturar en producción.";
+
+const advancedOptions = (page: Page) => ({
+  section: page.locator("details.advanced-options"),
+  summary: page.locator("summary", { hasText: "Opciones avanzadas" }),
+  input: page.locator('input[name="maticerts_account_id"]'),
+  help: page.getByText(certificateHelpText),
+});
+
+const fillRequiredCompanyFields = async (page: Page) => {
+  await page.getByRole("textbox", { name: "Razón social" }).fill("Empresa Ficticia SAS");
+  await page.getByRole("textbox", { name: "NIT sin dígito de verificación" }).fill("900123456");
+  await page.getByRole("textbox", { name: "DV" }).fill("8");
+};
+
+test("advanced options start closed and open with mouse and keyboard", async ({ page }) => {
+  await openNewCompany(page);
+  const { section, summary, input, help } = advancedOptions(page);
+  await expect(summary).toBeVisible();
+  await expect(section).not.toHaveAttribute("open");
+  await expect(input).toBeHidden();
+  await expect(help).toBeHidden();
+
+  await summary.click();
+  await expect(input).toBeVisible();
+  await expect(input).toHaveAccessibleName("Cuenta de certificados (número)");
+  await expect(input).toHaveAccessibleDescription(certificateHelpText);
+  await expect(help).toBeVisible();
+  await summary.click();
+  await expect(input).toBeHidden();
+
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  await expect(input).toBeVisible();
+  await page.keyboard.press("Space");
+  await expect(input).toBeHidden();
+});
+
+test.describe("advanced options on touch devices", () => {
+  test.use({ hasTouch: true });
+
+  test("advanced options toggle with tap without horizontal overflow", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await openNewCompany(page);
+    const { summary, input } = advancedOptions(page);
+    await summary.tap();
+    await expect(input).toBeVisible();
+    await fitsMobile(page);
+    await summary.tap();
+    await expect(input).toBeHidden();
+  });
+});
+
+test("creating a company without opening advanced options sends no certificate account", async ({
+  page,
+}) => {
+  let companies: unknown[] = [];
+  let sent: Record<string, unknown> | undefined;
+  await signIn(page, async (route, path) => {
+    const request = route.request();
+    if (path === "/me") return me(route, companies);
+    if (path === "/setup") return route.fulfill({ json: { can_create_company: true } });
+    if (path === "/companies" && request.method() === "POST") {
+      sent = request.postDataJSON();
+      companies = [companySummary("admin")];
+      return route.fulfill({ status: 201, json: { id: companyId, ...sent } });
+    }
+    return route.fulfill({ json: { items: [] } });
+  });
+  await fillRequiredCompanyFields(page);
+  await page.getByRole("button", { name: "Crear empresa" }).click();
+  await expect(page.getByRole("heading", { name: "Facturas de venta." })).toBeVisible();
+  expect(sent?.maticerts_account_id).toBeNull();
+});
+
+test("editing a company keeps its certificate account while the section is closed", async ({
+  page,
+}) => {
+  const sent: Record<string, unknown>[] = [];
+  const company = {
+    id: companyId,
+    nit: "900123456",
+    dv: "8",
+    legal_name: "Empresa Ficticia SAS",
+    environment: "sandbox",
+    regime: null,
+    logo_url: null,
+    contact_email: null,
+    contact_phone: null,
+    contact_address: null,
+    maticerts_account_id: 4321,
+    resolution: null,
+  };
+  await signIn(page, async (route, path) => {
+    const request = route.request();
+    if (path === "/me") return me(route, [companySummary("admin")]);
+    if (path === `/companies/${companyId}`) {
+      if (request.method() === "GET") return route.fulfill({ json: company });
+      sent.push(request.postDataJSON());
+      return route.fulfill({ json: { id: companyId, ...request.postDataJSON() } });
+    }
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.getByRole("button", { name: "Empresa", exact: true }).click();
+  const { summary, input } = advancedOptions(page);
+  await expect(input).toBeVisible();
+  await expect(input).toHaveValue("4321");
+  await summary.click();
+  await expect(input).toBeHidden();
+  await page.getByRole("textbox", { name: "Razón social" }).fill("Empresa Renombrada SAS");
+  await page.getByRole("button", { name: "Guardar cambios" }).click();
+  await expect(page.getByText("Empresa guardada.")).toBeVisible();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({
+    legal_name: "Empresa Renombrada SAS",
+    maticerts_account_id: 4321,
+  });
+  await expect(input).toBeHidden();
+});
+
+test("a server error on the certificate account opens the section and shows it", async ({
+  page,
+}) => {
+  const message = "La cuenta de certificados debe ser un número positivo.";
+  await signIn(page, async (route, path) => {
+    if (path === "/me") return me(route, []);
+    if (path === "/setup") return route.fulfill({ json: { can_create_company: true } });
+    if (path === "/companies")
+      return failure(route, 422, "validation_failed", [
+        { loc: ["body", "maticerts_account_id"], msg: message },
+      ]);
+    return route.fulfill({ json: { items: [] } });
+  });
+  await fillRequiredCompanyFields(page);
+  const { summary, input } = advancedOptions(page);
+  await summary.click();
+  await input.fill("-5");
+  await summary.click();
+  await expect(input).toBeHidden();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.getByRole("button", { name: "Crear empresa" }).click();
+    await expect(input).toBeVisible();
+    await expect(page.getByText(message)).toBeVisible();
+    await expect(input).toHaveValue("-5");
+    await summary.click();
+    await expect(input).toBeHidden();
+  }
+});
+
+test("an invalid certificate account hidden in the closed section reopens it", async ({ page }) => {
+  await openNewCompany(page);
+  await fillRequiredCompanyFields(page);
+  const { summary, input } = advancedOptions(page);
+  await summary.click();
+  await input.pressSequentially("1e");
+  await summary.click();
+  await expect(input).toBeHidden();
+  await page.getByRole("button", { name: "Crear empresa" }).click();
+  await expect(input).toBeVisible();
+  await expect(input).toBeFocused();
+});

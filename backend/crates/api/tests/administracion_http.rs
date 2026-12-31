@@ -1995,3 +1995,67 @@ async fn admin_distinto_del_usuario_inicial_consulta_el_catalogo() {
 
     instalacion.bases.eliminar().await;
 }
+
+#[tokio::test]
+async fn la_cuenta_de_certificados_es_opcional_se_conserva_y_debe_ser_positiva() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let inicial = instalacion.inicial;
+    let con_cuenta = |cuenta: i64| {
+        let mut datos = empresa();
+        datos["maticerts_account_id"] = json!(cuenta);
+        datos
+    };
+    for cuenta in [0, -1] {
+        let (estado, cuerpo) = instalacion
+            .pedir(
+                inicial,
+                Method::POST,
+                "/companies",
+                Some(con_cuenta(cuenta)),
+            )
+            .await;
+        assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY, "{cuerpo}");
+        assert_eq!(campos_con_error(&cuerpo), ["body.maticerts_account_id"]);
+    }
+
+    let ruta = instalacion.crear_empresa().await;
+    let (estado, cuerpo) = instalacion.pedir(inicial, Method::GET, &ruta, None).await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["maticerts_account_id"], Value::Null);
+
+    let (estado, cuerpo) = instalacion
+        .pedir(inicial, Method::PUT, &ruta, Some(empresa()))
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["maticerts_account_id"], Value::Null);
+
+    let (estado, cuerpo) = instalacion
+        .pedir(inicial, Method::PUT, &ruta, Some(con_cuenta(4321)))
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["maticerts_account_id"], 4321);
+
+    let mut renombrada = con_cuenta(4321);
+    renombrada["legal_name"] = json!("Empresa Renombrada SAS");
+    let (estado, cuerpo) = instalacion
+        .pedir(inicial, Method::PUT, &ruta, Some(renombrada))
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["maticerts_account_id"], 4321);
+
+    for cuenta in [0, -1] {
+        let (estado, cuerpo) = instalacion
+            .pedir(inicial, Method::PUT, &ruta, Some(con_cuenta(cuenta)))
+            .await;
+        assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY, "{cuerpo}");
+        assert_eq!(campos_con_error(&cuerpo), ["body.maticerts_account_id"]);
+    }
+
+    let (estado, cuerpo) = instalacion.pedir(inicial, Method::GET, &ruta, None).await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["maticerts_account_id"], 4321);
+    assert_eq!(cuerpo["legal_name"], "Empresa Renombrada SAS");
+    instalacion.bases.eliminar().await;
+}

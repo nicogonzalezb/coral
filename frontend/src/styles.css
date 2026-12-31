@@ -509,6 +509,19 @@ small {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 20px 24px;
 }
+.advanced-options {
+  margin-top: 18px;
+}
+.advanced-options summary {
+  min-height: 44px;
+  padding: 12px 0;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.advanced-options p {
+  margin: 10px 0 0;
+}
 .field-with-help {
   display: flex;
   flex-direction: column;
