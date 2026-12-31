@@ -8,7 +8,7 @@ use coral_api::administracion::Administracion;
 use coral_domain::{ContextoTenant, TipoSecreto};
 use coral_infra::administracion::{ErrorAdministracion, RepositorioAdministracion};
 use coral_infra::db::iniciar_tx_tenant;
-use coral_infra::facturacion::ErrorProveedor;
+use coral_infra::facturacion::{ErrorProveedor, RegimenContable};
 use coral_infra::facturas::{RepositorioFacturas, RepositorioFacturasPostgres, ResultadoReserva};
 use coral_infra::pruebas::{preparar_base_aislada, BaseAislada};
 use coral_infra::secretos::{AlmacenSecretosPostgres, CifradorSecretos};
@@ -1250,5 +1250,590 @@ async fn en_sandbox_el_token_se_guarda_sin_consultar_al_proveedor() {
         .lock()
         .unwrap()
         .is_empty());
+    instalacion.bases.eliminar().await;
+}
+
+impl Instalacion {
+    fn consultas_regimenes(&self) -> usize {
+        self.proveedor
+            .estado
+            .contadores
+            .consultar_regimenes_contables
+            .load(Ordering::SeqCst)
+    }
+
+    async fn pedir_respuesta(
+        &self,
+        usuario: Uuid,
+        metodo: Method,
+        ruta: &str,
+        cuerpo: Option<Value>,
+    ) -> reqwest::Response {
+        let token = firmar_token(
+            &self.clave,
+            usuario,
+            Some("persona@ejemplo.test"),
+            ahora_unix() + 600,
+        );
+        let mut solicitud = self
+            .cliente
+            .request(metodo, format!("{}{ruta}", self.base))
+            .bearer_auth(token);
+        if let Some(cuerpo) = cuerpo {
+            solicitud = solicitud.json(&cuerpo);
+        }
+        solicitud.send().await.expect("respuesta")
+    }
+}
+
+#[tokio::test]
+async fn catalogo_regimenes_contables_valida_permisos_y_errores_del_proveedor() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let ruta = "/catalogs/accounting-regimes";
+    let extrano = Uuid::new_v4();
+
+    let sin_auth = instalacion
+        .cliente
+        .get(format!("{}{ruta}", instalacion.base))
+        .send()
+        .await
+        .expect("respuesta");
+    assert_eq!(sin_auth.status(), StatusCode::UNAUTHORIZED);
+    let cuerpo: Value = sin_auth.json().await.expect("json");
+    assert_eq!(cuerpo["code"], "unauthenticated");
+    assert_eq!(instalacion.consultas_regimenes(), 0);
+
+    let (estado, cuerpo) = instalacion.pedir(extrano, Method::GET, ruta, None).await;
+    assert_eq!(estado, StatusCode::FORBIDDEN);
+    assert_eq!(cuerpo["code"], "forbidden");
+    assert_eq!(instalacion.consultas_regimenes(), 0);
+
+    let (estado, cuerpo) = instalacion
+        .pedir(instalacion.inicial, Method::GET, ruta, None)
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["items"][0]["code"], "48");
+    assert_eq!(cuerpo["items"][1]["code"], "49");
+    assert_eq!(instalacion.consultas_regimenes(), 1);
+
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let facturador = instalacion.agregar(&empresa_ruta, "facturador").await;
+
+    let (estado, cuerpo) = instalacion
+        .pedir(instalacion.inicial, Method::GET, ruta, None)
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(instalacion.consultas_regimenes(), 2);
+
+    for usuario in [facturador, extrano] {
+        let (estado, cuerpo) = instalacion.pedir(usuario, Method::GET, ruta, None).await;
+        assert_eq!(estado, StatusCode::FORBIDDEN);
+        assert_eq!(cuerpo["code"], "forbidden");
+    }
+    assert_eq!(instalacion.consultas_regimenes(), 2);
+
+    instalacion
+        .proveedor
+        .estado
+        .regimenes_contables_colas
+        .lock()
+        .unwrap()
+        .extend([
+            Err(ErrorProveedor::NoDisponible),
+            Err(ErrorProveedor::Limite {
+                retry_after_secs: Some(45),
+            }),
+            Ok(Vec::new()),
+        ]);
+
+    let (estado, cuerpo) = instalacion
+        .pedir(instalacion.inicial, Method::GET, ruta, None)
+        .await;
+    assert_eq!(estado, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(cuerpo["code"], "provider_unavailable");
+
+    let respuesta_429 = instalacion
+        .pedir_respuesta(instalacion.inicial, Method::GET, ruta, None)
+        .await;
+    assert_eq!(respuesta_429.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        respuesta_429
+            .headers()
+            .get("retry-after")
+            .and_then(|valor| valor.to_str().ok()),
+        Some("45")
+    );
+    let cuerpo_429: Value = respuesta_429.json().await.expect("json");
+    assert_eq!(cuerpo_429["code"], "provider_rate_limited");
+
+    let (estado, cuerpo) = instalacion
+        .pedir(instalacion.inicial, Method::GET, ruta, None)
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo, json!({ "items": [] }));
+
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn crear_empresa_valida_regimen_contra_catalogo() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+
+    let mut invalida = empresa();
+    invalida["regime"] = json!("99");
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::POST,
+            "/companies",
+            Some(invalida),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(cuerpo["code"], "validation_failed");
+    assert_eq!(cuerpo["detail"][0]["loc"], json!(["body", "regime"]));
+    assert_eq!(instalacion.consultas_regimenes(), 1);
+
+    instalacion
+        .proveedor
+        .estado
+        .regimenes_contables_colas
+        .lock()
+        .unwrap()
+        .push(Err(ErrorProveedor::NoDisponible));
+    let mut con_regimen = empresa();
+    con_regimen["regime"] = json!("48");
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::POST,
+            "/companies",
+            Some(con_regimen.clone()),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(cuerpo["code"], "provider_unavailable");
+    assert_eq!(instalacion.consultas_regimenes(), 2);
+
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::POST,
+            "/companies",
+            Some(con_regimen),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::CREATED, "{cuerpo}");
+    assert_eq!(cuerpo["regime"], "48");
+    assert_eq!(instalacion.consultas_regimenes(), 3);
+
+    let empresa_ruta = format!("/companies/{}", cuerpo["id"].as_str().expect("id"));
+    let (estado, leida) = instalacion
+        .pedir(instalacion.inicial, Method::GET, &empresa_ruta, None)
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+    assert_eq!(leida["regime"], "48");
+
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn crear_empresa_sin_regimen_no_consulta_proveedor_aunque_este_caido() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    instalacion
+        .proveedor
+        .estado
+        .regimenes_contables_colas
+        .lock()
+        .unwrap()
+        .push(Err(ErrorProveedor::NoDisponible));
+
+    let mut sin_regimen = empresa();
+    sin_regimen["regime"] = Value::Null;
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::POST,
+            "/companies",
+            Some(sin_regimen),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::CREATED, "{cuerpo}");
+    assert_eq!(cuerpo["regime"], Value::Null);
+    assert_eq!(instalacion.consultas_regimenes(), 0);
+
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn actualizar_empresa_valida_regimen_y_conserva_valor_anterior_texto_libre() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let empresa_id: Uuid = empresa_ruta
+        .rsplit('/')
+        .next()
+        .expect("id")
+        .parse()
+        .expect("uuid");
+    let facturador = instalacion.agregar(&empresa_ruta, "facturador").await;
+
+    let mut valida = empresa();
+    valida["regime"] = json!("49");
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::PUT,
+            &empresa_ruta,
+            Some(valida),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["regime"], "49");
+    assert_eq!(instalacion.consultas_regimenes(), 1);
+
+    let mut invalida = empresa();
+    invalida["regime"] = json!("invalido");
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::PUT,
+            &empresa_ruta,
+            Some(invalida.clone()),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(cuerpo["code"], "validation_failed");
+    assert_eq!(cuerpo["detail"][0]["loc"], json!(["body", "regime"]));
+    assert_eq!(instalacion.consultas_regimenes(), 2);
+
+    for (usuario, esperado) in [
+        (facturador, StatusCode::FORBIDDEN),
+        (Uuid::new_v4(), StatusCode::NOT_FOUND),
+    ] {
+        let (estado, _) = instalacion
+            .pedir(usuario, Method::PUT, &empresa_ruta, Some(invalida.clone()))
+            .await;
+        assert_eq!(estado, esperado);
+    }
+    assert_eq!(instalacion.consultas_regimenes(), 2);
+
+    sqlx::query("UPDATE empresas SET regimen = 'Régimen común anterior' WHERE id = $1")
+        .bind(empresa_id)
+        .execute(&instalacion.bases.admin)
+        .await
+        .expect("regimen anterior");
+
+    instalacion
+        .proveedor
+        .estado
+        .regimenes_contables_colas
+        .lock()
+        .unwrap()
+        .extend([
+            Err(ErrorProveedor::NoDisponible),
+            Err(ErrorProveedor::NoDisponible),
+        ]);
+
+    let mut conservar = empresa();
+    conservar["legal_name"] = json!("Empresa Actualizada SAS");
+    conservar["regime"] = json!("Régimen común anterior");
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::PUT,
+            &empresa_ruta,
+            Some(conservar),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["legal_name"], "Empresa Actualizada SAS");
+    assert_eq!(cuerpo["regime"], "Régimen común anterior");
+    assert_eq!(instalacion.consultas_regimenes(), 2);
+
+    let mut borrar = empresa();
+    borrar["regime"] = Value::Null;
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::PUT,
+            &empresa_ruta,
+            Some(borrar),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["regime"], Value::Null);
+    assert_eq!(instalacion.consultas_regimenes(), 2);
+
+    instalacion
+        .proveedor
+        .estado
+        .regimenes_contables_colas
+        .lock()
+        .unwrap()
+        .clear();
+
+    sqlx::query("UPDATE empresas SET regimen = 'Régimen común anterior' WHERE id = $1")
+        .bind(empresa_id)
+        .execute(&instalacion.bases.admin)
+        .await
+        .expect("restaurar regimen anterior");
+
+    let mut cambiar_invalido = empresa();
+    cambiar_invalido["regime"] = json!("Otro texto libre");
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::PUT,
+            &empresa_ruta,
+            Some(cambiar_invalido),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(cuerpo["code"], "validation_failed");
+    assert_eq!(cuerpo["detail"][0]["loc"], json!(["body", "regime"]));
+    assert_eq!(instalacion.consultas_regimenes(), 3);
+
+    instalacion.bases.eliminar().await;
+}
+
+fn empresa_con_regimen(regimen: &str) -> Value {
+    let mut datos = empresa();
+    datos["regime"] = json!(regimen);
+    datos
+}
+
+impl Instalacion {
+    async fn fijar_regimen(&self, regimen: &str) {
+        sqlx::query("UPDATE empresas SET regimen = $1")
+            .bind(regimen)
+            .execute(&self.bases.admin)
+            .await
+            .expect("fijar regimen");
+    }
+
+    async fn regimen_guardado(&self) -> Option<String> {
+        sqlx::query_scalar("SELECT regimen FROM empresas")
+            .fetch_one(&self.bases.admin)
+            .await
+            .expect("regimen guardado")
+    }
+
+    async fn esperar_escritura_bloqueada(&self) {
+        for _ in 0..500 {
+            let bloqueadas: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&self.bases.admin)
+            .await
+            .expect("actividad");
+            if bloqueadas > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("la escritura no quedo bloqueada");
+    }
+
+    fn encolar_regimenes(&self, respuesta: Result<Vec<RegimenContable>, ErrorProveedor>) {
+        self.proveedor
+            .estado
+            .regimenes_contables_colas
+            .lock()
+            .unwrap()
+            .push(respuesta);
+    }
+}
+
+#[tokio::test]
+async fn crear_empresa_duplicada_con_regimen_no_consulta_al_proveedor() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    instalacion.crear_empresa().await;
+
+    for nit in ["900123456", "900654321"] {
+        let mut duplicada = empresa_con_regimen("48");
+        duplicada["nit"] = json!(nit);
+        let (estado, cuerpo) = instalacion
+            .pedir(
+                instalacion.inicial,
+                Method::POST,
+                "/companies",
+                Some(duplicada),
+            )
+            .await;
+        assert_eq!(estado, StatusCode::CONFLICT);
+        assert_eq!(cuerpo["code"], "company_already_exists");
+    }
+    assert_eq!(instalacion.consultas_regimenes(), 0);
+
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn put_concurrente_no_reintroduce_regimen_heredado_reemplazado() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    instalacion.fijar_regimen("Régimen heredado").await;
+
+    let mut cambio = instalacion.bases.admin.begin().await.expect("transaccion");
+    sqlx::query("UPDATE empresas SET regimen = '49'")
+        .execute(&mut *cambio)
+        .await
+        .expect("cambio concurrente");
+
+    let (respuesta, ()) = tokio::join!(
+        instalacion.pedir(
+            instalacion.inicial,
+            Method::PUT,
+            &empresa_ruta,
+            Some(empresa_con_regimen("Régimen heredado")),
+        ),
+        async {
+            instalacion.esperar_escritura_bloqueada().await;
+            cambio.commit().await.expect("confirmar cambio");
+        },
+    );
+
+    let (estado, cuerpo) = respuesta;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY, "{cuerpo}");
+    assert_eq!(cuerpo["code"], "validation_failed");
+    assert_eq!(cuerpo["detail"][0]["loc"], json!(["body", "regime"]));
+    assert_eq!(instalacion.consultas_regimenes(), 1);
+    assert_eq!(instalacion.regimen_guardado().await.as_deref(), Some("49"));
+
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn dos_put_simultaneos_terminan_con_el_regimen_del_catalogo() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+
+    for _ in 0..10 {
+        instalacion.fijar_regimen("Régimen heredado").await;
+        let (conservar, cambiar) = tokio::join!(
+            instalacion.pedir(
+                instalacion.inicial,
+                Method::PUT,
+                &empresa_ruta,
+                Some(empresa_con_regimen("Régimen heredado")),
+            ),
+            instalacion.pedir(
+                instalacion.inicial,
+                Method::PUT,
+                &empresa_ruta,
+                Some(empresa_con_regimen("49")),
+            ),
+        );
+        assert!(
+            [StatusCode::OK, StatusCode::UNPROCESSABLE_ENTITY].contains(&conservar.0),
+            "{}",
+            conservar.1
+        );
+        assert_eq!(cambiar.0, StatusCode::OK, "{}", cambiar.1);
+        assert_eq!(instalacion.regimen_guardado().await.as_deref(), Some("49"));
+    }
+
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn put_conserva_intacto_un_regimen_heredado_con_espacios_exteriores() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let heredado = "  Régimen heredado ";
+    instalacion.fijar_regimen(heredado).await;
+
+    let (_, mut datos) = instalacion
+        .pedir(instalacion.inicial, Method::GET, &empresa_ruta, None)
+        .await;
+    assert_eq!(datos["regime"], heredado);
+    datos.as_object_mut().expect("empresa").remove("id");
+    datos["legal_name"] = json!("Empresa Actualizada SAS");
+
+    let (estado, cuerpo) = instalacion
+        .pedir(instalacion.inicial, Method::PUT, &empresa_ruta, Some(datos))
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["legal_name"], "Empresa Actualizada SAS");
+    assert_eq!(cuerpo["regime"], heredado);
+    assert_eq!(
+        instalacion.regimen_guardado().await.as_deref(),
+        Some(heredado)
+    );
+    assert_eq!(instalacion.consultas_regimenes(), 0);
+
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn put_que_cambia_regimen_falla_si_el_proveedor_cae_o_la_opcion_se_desactiva() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    instalacion.fijar_regimen("48").await;
+
+    instalacion.encolar_regimenes(Err(ErrorProveedor::NoDisponible));
+    instalacion.encolar_regimenes(Ok(vec![RegimenContable {
+        code: "48".to_owned(),
+        description: "Impuesto sobre las ventas – IVA".to_owned(),
+    }]));
+
+    for (estado_esperado, codigo) in [
+        (StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable"),
+        (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
+    ] {
+        let mut datos = empresa_con_regimen("49");
+        datos["legal_name"] = json!("Nombre Que No Se Guarda SAS");
+        let (estado, cuerpo) = instalacion
+            .pedir(instalacion.inicial, Method::PUT, &empresa_ruta, Some(datos))
+            .await;
+        assert_eq!(estado, estado_esperado, "{cuerpo}");
+        assert_eq!(cuerpo["code"], codigo);
+        let (_, guardada) = instalacion
+            .pedir(instalacion.inicial, Method::GET, &empresa_ruta, None)
+            .await;
+        assert_eq!(guardada["regime"], "48");
+        assert_eq!(guardada["legal_name"], "Empresa Ficticia SAS");
+    }
+    assert_eq!(instalacion.consultas_regimenes(), 2);
+
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn admin_distinto_del_usuario_inicial_consulta_el_catalogo() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let empresa_ruta = instalacion.crear_empresa().await;
+    let admin = instalacion.agregar(&empresa_ruta, "admin").await;
+    assert_ne!(admin, instalacion.inicial);
+
+    let (estado, cuerpo) = instalacion
+        .pedir(admin, Method::GET, "/catalogs/accounting-regimes", None)
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(instalacion.consultas_regimenes(), 1);
+
     instalacion.bases.eliminar().await;
 }

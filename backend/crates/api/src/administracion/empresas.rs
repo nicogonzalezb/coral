@@ -1,14 +1,17 @@
 use std::sync::Arc;
 
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use coral_domain::administracion::{DatosEmpresa, EmpresaDetalle};
-use coral_domain::UsuarioAutenticado;
-use coral_infra::administracion::ErrorAdministracion;
+use coral_domain::{Ambiente, UsuarioAutenticado};
+use coral_infra::administracion::{ErrorAdministracion, ValidacionRegimen};
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::app::AppState;
+
+use super::catalogos::validar_regimen_en_catalogo;
 use super::errores::{CodigoError, ErrorAdmin};
 use super::extractores::{identificador, Actor, Cuerpo};
 use super::Administracion;
@@ -29,6 +32,7 @@ pub async fn estado_instalacion(
 }
 
 pub async fn crear_empresa(
+    State(estado): State<AppState>,
     Actor(actor): Actor,
     Extension(admin): Extension<Administracion>,
     Cuerpo(datos): Cuerpo<DatosEmpresa>,
@@ -37,6 +41,16 @@ pub async fn crear_empresa(
         return Err(CodigoError::BootstrapNotAllowed.into());
     }
     let datos = datos.validar()?;
+    if admin.repositorio.existe_empresa_instalada().await? {
+        return Err(CodigoError::CompanyAlreadyExists.into());
+    }
+    validar_regimen_en_catalogo(
+        &estado,
+        actor.usuario_id,
+        Ambiente::from(datos.environment),
+        datos.regime.as_deref(),
+    )
+    .await?;
     let empresa = admin
         .repositorio
         .crear_empresa(actor.usuario_id, actor.email.as_deref(), datos)
@@ -86,6 +100,7 @@ pub async fn obtener_empresa(
 }
 
 pub async fn actualizar_empresa(
+    State(estado): State<AppState>,
     Actor(actor): Actor,
     Extension(admin): Extension<Administracion>,
     Path(company_id): Path<String>,
@@ -93,9 +108,34 @@ pub async fn actualizar_empresa(
 ) -> Result<Json<EmpresaDetalle>, ErrorAdmin> {
     let empresa_id = identificador(&company_id)?;
     let datos = datos.validar()?;
+    let sin_consultar_catalogo = admin
+        .repositorio
+        .actualizar_empresa(
+            empresa_id,
+            actor.usuario_id,
+            datos.clone(),
+            ValidacionRegimen::Pendiente,
+        )
+        .await;
+    match sin_consultar_catalogo {
+        Err(ErrorAdministracion::RegimenSinValidar) => {}
+        resultado => return Ok(Json(resultado?)),
+    }
+    validar_regimen_en_catalogo(
+        &estado,
+        actor.usuario_id,
+        Ambiente::from(datos.environment),
+        datos.regime.as_deref(),
+    )
+    .await?;
     let empresa = admin
         .repositorio
-        .actualizar_empresa(empresa_id, actor.usuario_id, datos)
+        .actualizar_empresa(
+            empresa_id,
+            actor.usuario_id,
+            datos,
+            ValidacionRegimen::EnCatalogo,
+        )
         .await?;
     Ok(Json(empresa))
 }

@@ -26,7 +26,7 @@ pub use tipos::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, DatosAutorizacion, Documento, EmisionPreparada,
     EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, EstadoValidacionProveedor,
     FiltroHistorial, MotivoCorreccion, MotivoNoEnvio, NumeroConsultaEstado, OpcionesDescarga,
-    PaginaHistorial, QrDocumento, ReferenciaDocumento, RegistroHistorial, ResultadoEmision,
-    ResultadoReenvioCorreo, SolicitudEmision, SolicitudEmisionNotaCredito,
+    PaginaHistorial, QrDocumento, ReferenciaDocumento, RegimenContable, RegistroHistorial,
+    ResultadoEmision, ResultadoReenvioCorreo, SolicitudEmision, SolicitudEmisionNotaCredito,
     SolicitudEmisionNotaDebito, TipoDocumento, TokenCandidato, UltimoDocumentoValido,
 };

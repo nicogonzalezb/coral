@@ -1,4 +1,5 @@
 mod aprovisionamiento;
+mod catalogos;
 mod empresas;
 mod errores;
 mod extractores;
@@ -27,6 +28,10 @@ pub struct Administracion {
 pub fn rutas_administracion(administracion: Administracion) -> Router<AppState> {
     Router::new()
         .route("/setup", get(empresas::estado_instalacion))
+        .route(
+            "/catalogs/accounting-regimes",
+            get(catalogos::regimenes_contables),
+        )
         .route("/companies", post(empresas::crear_empresa))
         .route(
             "/companies/{company_id}",

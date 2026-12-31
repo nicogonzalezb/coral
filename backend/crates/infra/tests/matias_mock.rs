@@ -10,7 +10,7 @@ use coral_infra::facturacion::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, ConsultasProveedor, DescargaDocumentos,
     EmisorDocumentos, ErrorProveedor, EstadoRemoto, EstadoValidacionProveedor, FiltroHistorial,
     MotivoCorreccion, MotivoNoEnvio, NumeroConsultaEstado, OpcionesDescarga, ProveedorFacturacion,
-    ReferenciaDocumento, ResultadoEmision, ResultadoReenvioCorreo, TipoDocumento,
+    ReferenciaDocumento, RegimenContable, ResultadoEmision, ResultadoReenvioCorreo, TipoDocumento,
 };
 use matias::cuerpos::{
     emision_autorizada, identidades, monedas, solicitud_dos_por_ciento_cinco,
@@ -4454,4 +4454,183 @@ async fn nota_debito_rechaza_referencia_o_motivo_invalido_en_preparar() {
         Err(ErrorProveedor::ConfiguracionIncompleta(_))
     ));
     assert_eq!(mock.llamadas("POST", RUTA_EMISION_ND), 0);
+}
+
+#[tokio::test]
+async fn regimenes_contables_filtra_activos_usa_cache_y_no_envia_auth_ni_client_uuid() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente_catalogos_publicos(coral_domain::Ambiente::Habilitacion);
+    let cuerpo = r#"{
+        "success": true,
+        "dataRecords": {
+            "data": [
+                { "code": "48", "description": "Responsable de IVA", "active": 1 },
+                { "code": "99", "description": "Inactivo", "active": 0 },
+                { "code": 49, "description": "No responsable de IVA", "active": true }
+            ]
+        }
+    }"#;
+    mock.responder("GET", "/accounting-regime", Respuesta::ok(cuerpo));
+
+    let primera = cliente
+        .consultar_regimenes_contables()
+        .await
+        .expect("primera consulta de regímenes contables");
+    assert_eq!(
+        primera,
+        vec![
+            RegimenContable {
+                code: "48".to_owned(),
+                description: "Responsable de IVA".to_owned(),
+            },
+            RegimenContable {
+                code: "49".to_owned(),
+                description: "No responsable de IVA".to_owned(),
+            },
+        ]
+    );
+
+    let segunda = cliente
+        .consultar_regimenes_contables()
+        .await
+        .expect("segunda consulta desde caché");
+    assert_eq!(segunda, primera);
+    assert_eq!(mock.llamadas("GET", "/accounting-regime"), 1);
+
+    let peticiones = mock.peticiones_de("GET", "/accounting-regime");
+    assert_eq!(peticiones.len(), 1);
+    assert!(peticiones[0].autorizacion.is_none());
+    assert!(peticiones[0]
+        .consulta
+        .as_ref()
+        .is_none_or(|q| !q.contains("client_uuid")));
+}
+
+#[tokio::test]
+async fn regimenes_contables_catalogo_vacio_devuelve_vec_vacio_sin_auth() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente_catalogos_publicos(coral_domain::Ambiente::Produccion);
+    mock.responder(
+        "GET",
+        "/accounting-regime",
+        Respuesta::ok(r#"{"dataRecords":{"data":[]},"success":true}"#),
+    );
+
+    let regimenes = cliente
+        .consultar_regimenes_contables()
+        .await
+        .expect("catálogo vacío válido");
+    assert!(regimenes.is_empty());
+
+    let peticiones = mock.peticiones_de("GET", "/accounting-regime");
+    assert_eq!(peticiones.len(), 1);
+    assert!(peticiones[0].autorizacion.is_none());
+    assert!(peticiones[0]
+        .consulta
+        .as_ref()
+        .is_none_or(|q| !q.contains("client_uuid")));
+}
+
+#[tokio::test]
+async fn regimenes_contables_errores_proveedor_500_429_y_json_invalido_sin_auth() {
+    let mock = MockMatias::iniciar().await;
+    let cliente = mock.cliente_catalogos_publicos(coral_domain::Ambiente::Habilitacion);
+
+    mock.responder(
+        "GET",
+        "/accounting-regime",
+        Respuesta::estado(500, r#"{"message":"error interno"}"#),
+    );
+    assert!(matches!(
+        cliente.consultar_regimenes_contables().await,
+        Err(ErrorProveedor::NoDisponible)
+    ));
+
+    mock.responder(
+        "GET",
+        "/accounting-regime",
+        Respuesta::estado(429, r#"{"message":"limite"}"#).con_cabecera("retry-after", "45"),
+    );
+    assert!(matches!(
+        cliente.consultar_regimenes_contables().await,
+        Err(ErrorProveedor::Limite {
+            retry_after_secs: Some(45)
+        })
+    ));
+
+    mock.responder(
+        "GET",
+        "/accounting-regime",
+        Respuesta::ok("no-es-json-valido"),
+    );
+    assert!(matches!(
+        cliente.consultar_regimenes_contables().await,
+        Err(ErrorProveedor::RespuestaInvalida)
+    ));
+
+    let peticiones = mock.peticiones_de("GET", "/accounting-regime");
+    assert_eq!(peticiones.len(), 3);
+    for peticion in peticiones {
+        assert!(peticion.autorizacion.is_none());
+        assert!(peticion
+            .consulta
+            .as_ref()
+            .is_none_or(|q| !q.contains("client_uuid")));
+    }
+}
+
+#[tokio::test]
+async fn regimenes_contables_vencidos_se_consultan_de_nuevo_y_no_ocultan_caidas() {
+    let mock = MockMatias::iniciar().await;
+    let vigencia = std::time::Duration::from_millis(100);
+    let espera = vigencia * 2;
+    let catalogos = std::sync::Arc::new(tokio::sync::Mutex::new(
+        coral_infra::facturacion::matias::CacheCatalogosMatias::con_vigencia_regimenes_para_pruebas(
+            vigencia,
+        ),
+    ));
+    let cliente =
+        mock.cliente_catalogos_publicos_con_cache(coral_domain::Ambiente::Habilitacion, catalogos);
+    let catalogo = |activo_49: u8| {
+        Respuesta::ok(&format!(
+            r#"{{"success":true,"dataRecords":{{"data":[
+                {{"code":"48","description":"IVA","active":1}},
+                {{"code":"49","description":"No responsable de IVA","active":{activo_49}}}
+            ]}}}}"#
+        ))
+    };
+    let codigos = |regimenes: Vec<RegimenContable>| {
+        regimenes
+            .into_iter()
+            .map(|regimen| regimen.code)
+            .collect::<Vec<_>>()
+    };
+
+    mock.responder("GET", "/accounting-regime", catalogo(1));
+    let inicial = cliente
+        .consultar_regimenes_contables()
+        .await
+        .expect("catálogo inicial");
+    assert_eq!(codigos(inicial), ["48", "49"]);
+
+    tokio::time::sleep(espera).await;
+    mock.responder("GET", "/accounting-regime", catalogo(0));
+    let renovado = cliente
+        .consultar_regimenes_contables()
+        .await
+        .expect("catálogo renovado");
+    assert_eq!(codigos(renovado), ["48"]);
+    assert_eq!(mock.llamadas("GET", "/accounting-regime"), 2);
+
+    tokio::time::sleep(espera).await;
+    mock.responder(
+        "GET",
+        "/accounting-regime",
+        Respuesta::estado(500, r#"{"message":"error interno"}"#),
+    );
+    assert!(matches!(
+        cliente.consultar_regimenes_contables().await,
+        Err(ErrorProveedor::NoDisponible)
+    ));
+    assert_eq!(mock.llamadas("GET", "/accounting-regime"), 3);
 }

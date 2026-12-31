@@ -10,7 +10,8 @@ use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use axum::response::Response;
 use axum::Router;
 use coral_infra::facturacion::matias::{
-    CacheCatalogosMatias, ClienteMatias, LimitadorMatias, TokenMatias,
+    CacheCatalogosMatias, ClienteCatalogosPublicosMatias, ClienteMatias, LimitadorMatias,
+    TokenMatias,
 };
 use futures_util::stream;
 use tokio::net::TcpListener;
@@ -195,6 +196,30 @@ impl MockMatias {
         )
         .expect("cliente contra mock")
         .con_ambiente_para_pruebas(ambiente)
+    }
+
+    pub fn cliente_catalogos_publicos(
+        &self,
+        ambiente: coral_domain::Ambiente,
+    ) -> ClienteCatalogosPublicosMatias {
+        let catalogos = Arc::new(tokio::sync::Mutex::new(CacheCatalogosMatias::default()));
+        self.cliente_catalogos_publicos_con_cache(ambiente, catalogos)
+    }
+
+    pub fn cliente_catalogos_publicos_con_cache(
+        &self,
+        ambiente: coral_domain::Ambiente,
+        catalogos: Arc<tokio::sync::Mutex<CacheCatalogosMatias>>,
+    ) -> ClienteCatalogosPublicosMatias {
+        let limitador = LimitadorMatias::nuevo();
+        ClienteCatalogosPublicosMatias::con_url_para_pruebas(
+            &self.url_base,
+            ambiente,
+            limitador,
+            catalogos,
+            Duration::from_millis(300),
+        )
+        .expect("cliente de catálogos públicos contra mock")
     }
 
     #[allow(dead_code)]

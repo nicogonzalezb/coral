@@ -9,13 +9,16 @@ use zeroize::Zeroize;
 use crate::configuracion_emision::{cargar_configuracion_emision, ConfiguracionEmision};
 use crate::secretos::AlmacenSecretosPostgres;
 
-use super::super::{ErrorProveedor, FabricaProveedor, ProveedorFacturacion, TokenCandidato};
+use super::super::{
+    ErrorProveedor, FabricaProveedor, ProveedorFacturacion, RegimenContable, TokenCandidato,
+};
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::cliente::ClienteMatias;
 
 use super::casa_software::AdaptadorCasaSoftware;
 use super::credenciales_plataforma::CredencialesCasaSoftware;
 use super::limite::LimitadorMatias;
+use super::regimenes_contables::ClienteCatalogosPublicosMatias;
 use super::token::TokenMatias;
 
 const ENV_URL_PRODUCCION: &str = "CORAL_MATIAS_URL_PRODUCCION";
@@ -56,6 +59,28 @@ impl ConexionMatias {
             empresa_id,
             token,
             client_uuid,
+            self.limitador.clone(),
+            Arc::clone(&self.catalogos),
+            self.url_produccion.as_deref(),
+        )
+    }
+
+    pub(super) fn cliente_catalogos_publicos(
+        &self,
+        ambiente: Ambiente,
+    ) -> Result<ClienteCatalogosPublicosMatias, ErrorProveedor> {
+        #[cfg(any(test, feature = "pruebas"))]
+        if let Some((url, timeout)) = &self.pruebas {
+            return ClienteCatalogosPublicosMatias::con_url_para_pruebas(
+                url,
+                ambiente,
+                self.limitador.clone(),
+                Arc::clone(&self.catalogos),
+                *timeout,
+            );
+        }
+        ClienteCatalogosPublicosMatias::nuevo(
+            ambiente,
             self.limitador.clone(),
             Arc::clone(&self.catalogos),
             self.url_produccion.as_deref(),
@@ -154,6 +179,14 @@ impl FabricaProveedor for FabricaProveedorMatias {
             candidato.client_uuid,
         )?;
         Ok(Arc::new(cliente))
+    }
+
+    async fn consultar_regimenes_contables(
+        &self,
+        ambiente: Ambiente,
+    ) -> Result<Vec<RegimenContable>, ErrorProveedor> {
+        let cliente = self.conexion.cliente_catalogos_publicos(ambiente)?;
+        cliente.consultar_regimenes_contables().await
     }
 }
 

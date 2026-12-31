@@ -45,7 +45,7 @@ use super::transporte::Peticion;
 use super::ultimo_documento::consultar_ultimo_documento;
 
 const URL_SANDBOX: &str = "https://sandbox-api.matias-api.com/api/ubl2.1";
-const TIMEOUT_SEGUNDOS: u64 = 20;
+pub(super) const TIMEOUT_SEGUNDOS: u64 = 20;
 pub struct ClienteMatias {
     pub(super) ambiente: Ambiente,
     pub(super) base_url: String,
@@ -503,7 +503,7 @@ pub fn url_base(
     }
 }
 
-fn construir_http(timeout: Duration) -> Result<reqwest::Client, ErrorProveedor> {
+pub(super) fn construir_http(timeout: Duration) -> Result<reqwest::Client, ErrorProveedor> {
     let mut cabeceras = HeaderMap::new();
     cabeceras.insert(ACCEPT, HeaderValue::from_static("application/json"));
     reqwest::Client::builder()
@@ -558,7 +558,7 @@ fn texto_id(id: &serde_json::Value) -> String {
 
 #[cfg(any(test, feature = "pruebas"))]
 #[allow(dead_code)]
-fn validar_url_local(url: &str) -> Result<(), ErrorProveedor> {
+pub(super) fn validar_url_local(url: &str) -> Result<(), ErrorProveedor> {
     let analizada = Url::parse(url)
         .map_err(|_| ErrorProveedor::ConfiguracionIncompleta("url local inválida"))?;
     if analizada.scheme() == "http" && es_host_local(analizada.host()) {

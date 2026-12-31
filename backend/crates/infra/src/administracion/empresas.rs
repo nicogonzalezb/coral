@@ -16,6 +16,12 @@ use super::emisiones::invalidar_emisiones_en_preparacion;
 use super::token::tiene_token_propio;
 use super::{ErrorAdministracion, RepositorioAdministracion};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValidacionRegimen {
+    Pendiente,
+    EnCatalogo,
+}
+
 impl RepositorioAdministracion {
     pub async fn existe_empresa_instalada(&self) -> Result<bool, ErrorAdministracion> {
         let mut tx = iniciar_tx_tenant(&self.pool, ContextoTenant::vacio()).await?;
@@ -83,10 +89,18 @@ impl RepositorioAdministracion {
         &self,
         empresa_id: Uuid,
         actor_id: Uuid,
-        datos: DatosEmpresa,
+        mut datos: DatosEmpresa,
+        validacion_regimen: ValidacionRegimen,
     ) -> Result<EmpresaDetalle, ErrorAdministracion> {
         let mut tx = self.iniciar_cambio_como_admin(empresa_id, actor_id).await?;
         let anterior = leer_empresa(&mut tx, empresa_id).await?.datos;
+        if validacion_regimen == ValidacionRegimen::Pendiente && datos.regime.is_some() {
+            if !conserva_regimen(&anterior, &datos) {
+                tx.rollback().await?;
+                return Err(ErrorAdministracion::RegimenSinValidar);
+            }
+            datos.regime.clone_from(&anterior.regime);
+        }
         exigir_identidad_editable(&mut tx, empresa_id, &anterior, &datos).await?;
         reemplazar_empresa(&mut tx, empresa_id, &datos).await?;
         reiniciar_conexion_si_cambia_identidad(&mut tx, empresa_id, &anterior, &datos).await?;
@@ -105,6 +119,10 @@ impl RepositorioAdministracion {
             datos,
         })
     }
+}
+
+fn conserva_regimen(anterior: &DatosEmpresa, nuevo: &DatosEmpresa) -> bool {
+    anterior.regime.as_deref().map(str::trim) == nuevo.regime.as_deref().map(str::trim)
 }
 
 fn campos_cambiados(anterior: &DatosEmpresa, nuevo: &DatosEmpresa) -> Vec<String> {

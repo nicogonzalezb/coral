@@ -1,3 +1,4 @@
+use axum::http::header::{HeaderValue, RETRY_AFTER};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -30,12 +31,15 @@ pub enum CodigoError {
     TokenNitMismatch,
     CasaSoftwareUnavailable,
     ProviderUnavailable,
+    ProviderRateLimited,
     InternalError,
 }
 
 #[derive(Debug)]
 pub enum ErrorAdmin {
     Simple(CodigoError),
+    Detalle(CodigoError, StatusCode, &'static str),
+    LimiteProveedor { retry_after_secs: Option<u64> },
     Validacion(Vec<ErrorCampo>),
 }
 
@@ -77,6 +81,7 @@ impl From<ErrorAdministracion> for ErrorAdmin {
             ErrorAdministracion::AmbienteTokenDistinto => CodigoError::TokenEnvironmentMismatch,
             ErrorAdministracion::NitTokenDistinto => CodigoError::TokenNitMismatch,
             ErrorAdministracion::CasaSoftwareNoDisponible => CodigoError::CasaSoftwareUnavailable,
+            ErrorAdministracion::RegimenSinValidar => return Self::regimen_fuera_de_catalogo(),
             ErrorAdministracion::TareaInterrumpida => CodigoError::InternalError,
             ErrorAdministracion::Infra(error) => {
                 tracing::error!(error = %error, "fallo interno en administracion");
@@ -84,6 +89,15 @@ impl From<ErrorAdministracion> for ErrorAdmin {
             }
         };
         Self::Simple(codigo)
+    }
+}
+
+impl ErrorAdmin {
+    pub(super) fn regimen_fuera_de_catalogo() -> Self {
+        Self::Validacion(vec![ErrorCampo::nuevo(
+            vec![json!("body"), json!("regime")],
+            "El régimen no corresponde a una opción activa del catálogo.",
+        )])
     }
 }
 
@@ -151,6 +165,10 @@ impl CodigoError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "No fue posible verificar el token con Matías. No se guardó; intenta de nuevo.",
             ),
+            Self::ProviderRateLimited => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Matías limitó las solicitudes. Intenta de nuevo en unos momentos.",
+            ),
             Self::InternalError => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Error interno del servidor.",
@@ -161,15 +179,28 @@ impl CodigoError {
 
 impl IntoResponse for ErrorAdmin {
     fn into_response(self) -> Response {
-        let (codigo, status, detalle): (CodigoError, StatusCode, Value) = match self {
+        let (codigo, status, detalle, retry_after_secs): (
+            CodigoError,
+            StatusCode,
+            Value,
+            Option<u64>,
+        ) = match self {
             Self::Simple(codigo) => {
                 let (status, texto) = codigo.estado_y_detalle();
-                (codigo, status, json!(texto))
+                (codigo, status, json!(texto), None)
             }
+            Self::Detalle(codigo, status, texto) => (codigo, status, json!(texto), None),
+            Self::LimiteProveedor { retry_after_secs } => (
+                CodigoError::ProviderRateLimited,
+                StatusCode::TOO_MANY_REQUESTS,
+                json!("Matías limitó las solicitudes. Intenta de nuevo en unos momentos."),
+                retry_after_secs,
+            ),
             Self::Validacion(errores) => (
                 CodigoError::ValidationFailed,
                 StatusCode::UNPROCESSABLE_ENTITY,
                 json!(errores),
+                None,
             ),
         };
         tracing::warn!(
@@ -178,6 +209,13 @@ impl IntoResponse for ErrorAdmin {
             status = status.as_u16(),
             "solicitud de administracion rechazada"
         );
-        (status, Json(json!({ "code": codigo, "detail": detalle }))).into_response()
+        let mut respuesta =
+            (status, Json(json!({ "code": codigo, "detail": detalle }))).into_response();
+        if let Some(segundos) = retry_after_secs {
+            if let Ok(valor) = HeaderValue::from_str(&segundos.to_string()) {
+                respuesta.headers_mut().insert(RETRY_AFTER, valor);
+            }
+        }
+        respuesta
     }
 }

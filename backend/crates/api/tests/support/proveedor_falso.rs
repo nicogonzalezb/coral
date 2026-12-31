@@ -3,13 +3,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use coral_domain::Ambiente;
 use coral_infra::configuracion_emision::ResolucionEmpresa;
 use coral_infra::facturacion::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, ConsultasProveedor, DatosAutorizacion,
     DescargaDocumentos, Documento, EmisionPreparada, EmisorDocumentos, ErrorProveedor,
     EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FabricaProveedor, FiltroHistorial,
     MotivoCorreccion, OpcionesDescarga, PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento,
-    RegistroHistorial, ResultadoEmision, ResultadoReenvioCorreo, SolicitudEmision,
+    RegimenContable, RegistroHistorial, ResultadoEmision, ResultadoReenvioCorreo, SolicitudEmision,
     SolicitudEmisionNotaCredito, SolicitudEmisionNotaDebito, TipoDocumento, TokenCandidato,
     UltimoDocumentoValido,
 };
@@ -30,6 +31,7 @@ pub struct ContadoresProveedor {
     pub historial: AtomicUsize,
     pub reenviar_correo: AtomicUsize,
     pub consultar_motivos_correccion: AtomicUsize,
+    pub consultar_regimenes_contables: AtomicUsize,
     pub nit_titular: AtomicUsize,
 }
 
@@ -68,6 +70,8 @@ pub struct EstadoProveedorFalso {
     pub reenviar_correo_colas: Mutex<Vec<Result<Option<ResultadoReenvioCorreo>, ErrorProveedor>>>,
     pub motivos_correccion_colas: Mutex<Vec<Result<Vec<MotivoCorreccion>, ErrorProveedor>>>,
     pub consultas_motivos_correccion: Mutex<Vec<Option<i64>>>,
+    pub regimenes_contables_colas: Mutex<Vec<Result<Vec<RegimenContable>, ErrorProveedor>>>,
+    pub consultas_regimenes_contables: Mutex<Vec<Ambiente>>,
 }
 
 impl EstadoProveedorFalso {
@@ -101,6 +105,8 @@ impl EstadoProveedorFalso {
             reenviar_correo_colas: Mutex::new(Vec::new()),
             motivos_correccion_colas: Mutex::new(Vec::new()),
             consultas_motivos_correccion: Mutex::new(Vec::new()),
+            regimenes_contables_colas: Mutex::new(Vec::new()),
+            consultas_regimenes_contables: Mutex::new(Vec::new()),
         })
     }
 
@@ -157,6 +163,26 @@ impl FabricaProveedor for FabricaProveedorFalsa {
         Ok(Arc::new(ProveedorFacturacionFalso {
             estado: Arc::clone(&self.estado),
         }))
+    }
+
+    async fn consultar_regimenes_contables(
+        &self,
+        ambiente: Ambiente,
+    ) -> Result<Vec<RegimenContable>, ErrorProveedor> {
+        self.estado
+            .contadores
+            .consultar_regimenes_contables
+            .fetch_add(1, Ordering::SeqCst);
+        self.estado
+            .consultas_regimenes_contables
+            .lock()
+            .unwrap()
+            .push(ambiente);
+        let mut cola = self.estado.regimenes_contables_colas.lock().unwrap();
+        if !cola.is_empty() {
+            return cola.remove(0);
+        }
+        Ok(regimenes_contables_default())
     }
 }
 
@@ -571,6 +597,19 @@ fn motivos_correccion_default() -> Vec<MotivoCorreccion> {
             document_id: 15,
             code: "1".to_owned(),
             description: "Anulación de documento equivalente".to_owned(),
+        },
+    ]
+}
+
+fn regimenes_contables_default() -> Vec<RegimenContable> {
+    vec![
+        RegimenContable {
+            code: "48".to_owned(),
+            description: "Impuesto sobre las ventas – IVA".to_owned(),
+        },
+        RegimenContable {
+            code: "49".to_owned(),
+            description: "No responsable de IVA".to_owned(),
         },
     ]
 }

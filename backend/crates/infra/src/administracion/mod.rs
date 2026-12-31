@@ -19,6 +19,7 @@ use crate::secretos::AlmacenSecretosPostgres;
 
 pub use aprovisionamiento::{InicioAprovisionamiento, Intento, ResultadoAprovisionamiento};
 pub use auditoria::{AccionAuditada, TipoActor};
+pub use empresas::ValidacionRegimen;
 
 #[derive(Debug, Error)]
 pub enum ErrorAdministracion {
@@ -48,6 +49,8 @@ pub enum ErrorAdministracion {
     AmbienteTokenDistinto,
     #[error("Casa de Software no esta configurada para el ambiente de la empresa")]
     CasaSoftwareNoDisponible,
+    #[error("el regimen cambia y no se valido contra el catalogo")]
+    RegimenSinValidar,
     #[error("la operacion se interrumpio antes de terminar")]
     TareaInterrumpida,
     #[error(transparent)]

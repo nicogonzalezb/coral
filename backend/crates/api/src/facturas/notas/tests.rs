@@ -23,8 +23,9 @@ use coral_infra::facturacion::{
     DescargaDocumentos, Documento, EmisionPreparada, EmisorDocumentos, ErrorProveedor,
     EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FabricaProveedor, FiltroHistorial,
     MotivoCorreccion, OpcionesDescarga, PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento,
-    ResultadoEmision, ResultadoReenvioCorreo, SolicitudEmision, SolicitudEmisionNotaCredito,
-    SolicitudEmisionNotaDebito, TipoDocumento, TokenCandidato, UltimoDocumentoValido,
+    RegimenContable, ResultadoEmision, ResultadoReenvioCorreo, SolicitudEmision,
+    SolicitudEmisionNotaCredito, SolicitudEmisionNotaDebito, TipoDocumento, TokenCandidato,
+    UltimoDocumentoValido,
 };
 use coral_infra::facturas::notas::{
     NotaRegistro, ResultadoCrearNota, ResultadoEdicionNota, ResumenNotasFactura, TipoNota,
@@ -647,6 +648,13 @@ impl FabricaProveedor for FabricaProveedorFalsa {
         _: TokenCandidato<'_>,
     ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor> {
         Ok(self.proveedor.clone())
+    }
+
+    async fn consultar_regimenes_contables(
+        &self,
+        _: Ambiente,
+    ) -> Result<Vec<RegimenContable>, ErrorProveedor> {
+        Err(ErrorProveedor::NoDisponible)
     }
 }
 

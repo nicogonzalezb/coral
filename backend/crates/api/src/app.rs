@@ -361,7 +361,7 @@ mod tests {
     };
     use coral_infra::error::{InfraError, SecretoError};
     use coral_infra::facturacion::{
-        ErrorProveedor, FabricaProveedor, ProveedorFacturacion, TokenCandidato,
+        ErrorProveedor, FabricaProveedor, ProveedorFacturacion, RegimenContable, TokenCandidato,
     };
     use coral_infra::facturas::{
         ActualizacionEmision, FacturaRegistro, IntentoVigente, NotaCreditoRegistro,
@@ -732,6 +732,13 @@ mod tests {
             &self,
             _: TokenCandidato<'_>,
         ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor> {
+            Err(ErrorProveedor::NoDisponible)
+        }
+
+        async fn consultar_regimenes_contables(
+            &self,
+            _: Ambiente,
+        ) -> Result<Vec<RegimenContable>, ErrorProveedor> {
             Err(ErrorProveedor::NoDisponible)
         }
     }

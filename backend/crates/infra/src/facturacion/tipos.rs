@@ -513,6 +513,12 @@ pub struct MotivoCorreccion {
     pub description: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegimenContable {
+    pub code: String,
+    pub description: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResultadoReenvioCorreo {
     pub recipients_count: usize,

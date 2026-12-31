@@ -10,7 +10,7 @@ use super::super::ErrorProveedor;
 use super::cliente::ClienteMatias;
 
 const MAX_RETRY_AFTER_SECS: u64 = 3600;
-const MAX_BYTES_JSON: usize = 1024 * 1024;
+pub(super) const MAX_BYTES_JSON: usize = 1024 * 1024;
 pub(super) const MAX_BYTES_DOCUMENTO: usize = 20 * 1024 * 1024;
 
 pub(super) struct Peticion {
@@ -187,7 +187,7 @@ impl ClienteMatias {
     }
 }
 
-fn extraer_retry_after_secs(cabeceras: &HeaderMap) -> Option<u64> {
+pub(super) fn extraer_retry_after_secs(cabeceras: &HeaderMap) -> Option<u64> {
     let texto = cabeceras.get(RETRY_AFTER)?.to_str().ok()?.trim();
     parsear_retry_after_secs(texto, Utc::now())
 }

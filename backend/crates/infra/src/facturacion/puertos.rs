@@ -9,7 +9,7 @@ use super::errores::ErrorProveedor;
 use super::tipos::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, Documento, EmisionPreparada,
     EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FiltroHistorial, MotivoCorreccion,
-    OpcionesDescarga, PaginaHistorial, ReferenciaDocumento, ResultadoEmision,
+    OpcionesDescarga, PaginaHistorial, ReferenciaDocumento, RegimenContable, ResultadoEmision,
     ResultadoReenvioCorreo, SolicitudEmision, SolicitudEmisionNotaCredito,
     SolicitudEmisionNotaDebito, TipoDocumento, TokenCandidato, UltimoDocumentoValido,
 };
@@ -121,6 +121,11 @@ pub trait FabricaProveedor: Send + Sync {
         &self,
         candidato: TokenCandidato<'_>,
     ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor>;
+
+    async fn consultar_regimenes_contables(
+        &self,
+        ambiente: Ambiente,
+    ) -> Result<Vec<RegimenContable>, ErrorProveedor>;
 }
 
 #[cfg(test)]

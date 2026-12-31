@@ -1,17 +1,46 @@
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use coral_domain::Ambiente;
 
-use super::super::MotivoCorreccion;
+use super::super::{MotivoCorreccion, RegimenContable};
 
-#[derive(Default)]
+const VIGENCIA_REGIMENES_CONTABLES: Duration = Duration::from_secs(5 * 60);
+
+struct RegimenesGuardados {
+    regimenes: Vec<RegimenContable>,
+    guardados_en: Instant,
+}
+
 pub struct CacheCatalogosMatias {
     monedas_cop: HashMap<String, String>,
     identidades: HashMap<String, HashMap<String, String>>,
     motivos_correccion: HashMap<(&'static str, String), Vec<MotivoCorreccion>>,
+    regimenes_contables: HashMap<(&'static str, String), RegimenesGuardados>,
+    vigencia_regimenes_contables: Duration,
+}
+
+impl Default for CacheCatalogosMatias {
+    fn default() -> Self {
+        Self {
+            monedas_cop: HashMap::new(),
+            identidades: HashMap::new(),
+            motivos_correccion: HashMap::new(),
+            regimenes_contables: HashMap::new(),
+            vigencia_regimenes_contables: VIGENCIA_REGIMENES_CONTABLES,
+        }
+    }
 }
 
 impl CacheCatalogosMatias {
+    #[cfg(any(test, feature = "pruebas"))]
+    pub fn con_vigencia_regimenes_para_pruebas(vigencia: Duration) -> Self {
+        Self {
+            vigencia_regimenes_contables: vigencia,
+            ..Self::default()
+        }
+    }
+
     pub fn id_moneda_cop(&self, base_url: &str) -> Option<String> {
         self.monedas_cop.get(base_url).cloned()
     }
@@ -51,6 +80,34 @@ impl CacheCatalogosMatias {
     ) {
         self.motivos_correccion
             .insert((ambiente.como_api(), base_url), motivos);
+    }
+
+    pub fn regimenes_contables(
+        &self,
+        ambiente: Ambiente,
+        base_url: &str,
+    ) -> Option<Vec<RegimenContable>> {
+        self.regimenes_contables
+            .get(&(ambiente.como_api(), base_url.to_owned()))
+            .filter(|guardados| {
+                guardados.guardados_en.elapsed() < self.vigencia_regimenes_contables
+            })
+            .map(|guardados| guardados.regimenes.clone())
+    }
+
+    pub fn guardar_regimenes_contables(
+        &mut self,
+        ambiente: Ambiente,
+        base_url: String,
+        regimenes: Vec<RegimenContable>,
+    ) {
+        self.regimenes_contables.insert(
+            (ambiente.como_api(), base_url),
+            RegimenesGuardados {
+                regimenes,
+                guardados_en: Instant::now(),
+            },
+        );
     }
 }
 
@@ -143,6 +200,61 @@ mod tests {
         assert_eq!(
             cache.motivos_correccion(Ambiente::Produccion, url),
             Some(motivos)
+        );
+    }
+
+    #[test]
+    fn regimenes_contables_aislados_por_ambiente_y_base_url() {
+        let mut cache = CacheCatalogosMatias::default();
+        let regimenes_hab_a = vec![RegimenContable {
+            code: "48".to_owned(),
+            description: "Responsable de IVA".to_owned(),
+        }];
+        let regimenes_prod_a = vec![RegimenContable {
+            code: "49".to_owned(),
+            description: "No responsable de IVA".to_owned(),
+        }];
+        let regimenes_prod_b = vec![RegimenContable {
+            code: "O-47".to_owned(),
+            description: "Regimen Simple".to_owned(),
+        }];
+        let url_a = "https://a.ejemplo.com";
+        let url_b = "https://b.ejemplo.com";
+
+        cache.guardar_regimenes_contables(
+            Ambiente::Habilitacion,
+            url_a.to_owned(),
+            regimenes_hab_a.clone(),
+        );
+        assert!(cache
+            .regimenes_contables(Ambiente::Produccion, url_a)
+            .is_none());
+        assert!(cache
+            .regimenes_contables(Ambiente::Habilitacion, url_b)
+            .is_none());
+
+        cache.guardar_regimenes_contables(
+            Ambiente::Produccion,
+            url_a.to_owned(),
+            regimenes_prod_a.clone(),
+        );
+        cache.guardar_regimenes_contables(
+            Ambiente::Produccion,
+            url_b.to_owned(),
+            regimenes_prod_b.clone(),
+        );
+
+        assert_eq!(
+            cache.regimenes_contables(Ambiente::Habilitacion, url_a),
+            Some(regimenes_hab_a)
+        );
+        assert_eq!(
+            cache.regimenes_contables(Ambiente::Produccion, url_a),
+            Some(regimenes_prod_a)
+        );
+        assert_eq!(
+            cache.regimenes_contables(Ambiente::Produccion, url_b),
+            Some(regimenes_prod_b)
         );
     }
 }

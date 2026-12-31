@@ -12,6 +12,7 @@ mod historial;
 mod limite;
 mod motivos_correccion;
 mod payload;
+mod regimenes_contables;
 mod respuestas;
 mod titular;
 mod token;
@@ -28,6 +29,8 @@ pub use cache_catalogo::CacheCatalogosMatias;
 pub use cliente::ClienteMatias;
 #[cfg(any(test, feature = "pruebas"))]
 pub use limite::LimitadorMatias;
+#[cfg(any(test, feature = "pruebas"))]
+pub use regimenes_contables::ClienteCatalogosPublicosMatias;
 pub use respuestas::parece_secreto;
 #[cfg(any(test, feature = "pruebas"))]
 pub use token::TokenMatias;
