@@ -12,7 +12,7 @@ rustup component add clippy llvm-tools-preview
 cargo install --locked cargo-mutants@26.0.0 cargo-llvm-cov@0.6.21
 ```
 
-Las pruebas con PostgreSQL necesitan una base de pruebas, nunca la base de la aplicación. Las pruebas cambian la clave del rol `coral_app`, así que dos mediciones simultáneas contra la misma base se pisan. Usar una base propia:
+Las pruebas con PostgreSQL necesitan una base de pruebas, nunca la base de la aplicación. Si otra rama aplicó una migración que todavía no está en `main`, las pruebas fallan con `VersionMissing`; en ese caso usar una base de pruebas propia, por ejemplo `coral_calidad_test`. Las pruebas cambian la clave del rol `coral_app`, así que dos mediciones simultáneas contra la misma base se pisan. Usar una base propia:
 
 ```bash
 export CORAL_REQUIRE_DB_TESTS=1
@@ -43,7 +43,7 @@ cargo mutants -p coral-domain -f 'crates/domain/src/facturas/*.rs' --jobs 4 --ti
 cargo mutants -f crates/infra/src/secretos.rs -f crates/api/src/auth.rs -f crates/infra/src/db.rs --jobs 1 --timeout-multiplier 3 --output /tmp/mutantes-secretos
 cargo mutants -p coral-infra -f crates/infra/src/facturacion/matias/casa_software.rs -f crates/infra/src/facturacion/matias/credenciales_plataforma.rs --jobs 4 --timeout-multiplier 3 --output /tmp/mutantes-casa-infra
 cargo mutants -p coral-api -f crates/api/src/administracion/aprovisionamiento.rs --jobs 1 --timeout-multiplier 3 --output /tmp/mutantes-casa-api
-cargo mutants -p coral-api -f crates/api/src/facturas/emision.rs -f crates/api/src/facturas/resultado_emision.rs -f 'crates/api/src/facturas/notas/*.rs' -f crates/api/src/facturas/maquina_estados.rs --jobs 1 --timeout-multiplier 3 --output /tmp/mutantes-emision
+cargo mutants -f crates/app/src/facturas/emision.rs -f crates/app/src/resultado_emision.rs -f 'crates/app/src/notas/*.rs' -f crates/app/src/maquina_estados.rs -f crates/api/src/facturas/emision.rs --jobs 1 --timeout-multiplier 3 --output /tmp/mutantes-emision
 ```
 
 Todo el backend, que tarda varias horas:
