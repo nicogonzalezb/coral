@@ -1,29 +1,32 @@
 use super::*;
 
 pub(super) fn serializar_borrador(
+    tipo: TipoNota,
     operacion: &'static str,
     empresa_id: Uuid,
-    nota_credito_id: Option<Uuid>,
+    nota_id: Option<Uuid>,
     borrador: &Borrador,
 ) -> Result<Value, InfraError> {
     serde_json::to_value(borrador).map_err(|err| {
         tracing::error!(
             operacion = operacion,
+            tipo_nota = tipo.sufijo_operacion(),
             empresa_id = %empresa_id,
-            nota_credito_id = ?nota_credito_id,
+            nota_id = ?nota_id,
             error = %err,
-            "error al serializar borrador de nota credito"
+            "error al serializar borrador de nota"
         );
         InfraError::PayloadInvalido
     })
 }
 
-pub(super) fn mapear_nota_credito(
+pub(super) fn mapear_nota(
+    tipo: TipoNota,
     fila: &sqlx::postgres::PgRow,
-) -> Result<NotaCreditoRegistro, InfraError> {
+) -> Result<NotaRegistro, InfraError> {
     let estado_db: String = fila.try_get("estado")?;
-    let borrador = deserializar_borrador(fila.try_get("borrador")?)?;
-    Ok(NotaCreditoRegistro {
+    let borrador = deserializar_borrador(tipo, fila.try_get("borrador")?)?;
+    Ok(NotaRegistro {
         id: fila.try_get("id")?,
         empresa_id: fila.try_get("empresa_id")?,
         factura_id: fila.try_get("factura_id")?,
@@ -50,10 +53,11 @@ pub(super) fn mapear_nota_credito(
     })
 }
 
-pub(super) fn mapear_filas_notas_credito(
+pub(super) fn mapear_filas_notas(
+    tipo: TipoNota,
     filas: Vec<sqlx::postgres::PgRow>,
-) -> Result<Vec<NotaCreditoRegistro>, InfraError> {
-    filas.iter().map(mapear_nota_credito).collect()
+) -> Result<Vec<NotaRegistro>, InfraError> {
+    filas.iter().map(|fila| mapear_nota(tipo, fila)).collect()
 }
 
 fn mapear_errores_validacion(fila: &sqlx::postgres::PgRow) -> Result<Vec<String>, InfraError> {
@@ -63,11 +67,12 @@ fn mapear_errores_validacion(fila: &sqlx::postgres::PgRow) -> Result<Vec<String>
         .unwrap_or_default())
 }
 
-fn deserializar_borrador(borrador_val: Value) -> Result<Borrador, InfraError> {
+fn deserializar_borrador(tipo: TipoNota, borrador_val: Value) -> Result<Borrador, InfraError> {
     serde_json::from_value(borrador_val).map_err(|_| {
         tracing::error!(
-            operacion = "deserializar_borrador_nota_credito",
-            "borrador de nota credito no deserializa a borrador"
+            operacion = "deserializar_borrador_nota",
+            tipo_nota = tipo.sufijo_operacion(),
+            "borrador de nota no deserializa a borrador"
         );
         InfraError::PayloadInvalido
     })

@@ -2,6 +2,7 @@ mod borradores;
 mod liberacion;
 mod logs;
 mod mapeo;
+pub mod notas;
 pub mod notas_credito;
 pub mod notas_debito;
 mod repositorio;
