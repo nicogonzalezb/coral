@@ -15,6 +15,7 @@ mod evento_pendiente;
 mod historial;
 mod idempotencia;
 mod liberacion;
+mod maquina_estados;
 mod motivos_correccion;
 mod notas;
 mod proveedor_api;
