@@ -145,6 +145,8 @@ Valores `1` y `3` en `type_document_id` de resolución **no** sirven para emisi�
 4. Configurar cliente con `?client_uuid=` en resoluciones, software, certificado.
 5. Deshabilitar: `DELETE /company/customers/{uuid}`; revierte `POST …/enable` (**O** CM).
 
+Verificado en sandbox **2026-12-31** (**S**): correo de la sub-cuenta (**SG8**), alta y listado (**SG9**) y numeración independiente (**SG10**), en [contradicciones.md](contradicciones.md). En coral, reintentar la conexión de una empresa ya conectada no llama a Matías (**S**).
+
 ## Índice
 
 | Archivo | Contenido |
@@ -152,4 +154,4 @@ Valores `1` y `3` en `type_document_id` de resolución **no** sirven para emisi�
 | [endpoints.md](endpoints.md) | Rutas empresa, clientes, resoluciones, software, certificado, monedas, habilitación |
 | [payload.md](payload.md) | `records`, campos por recurso, enums, ejemplos |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | HTTP, certificado, resoluciones, habilitación, `CERTIFICATE_EXPIRED` |
-| [contradicciones.md](contradicciones.md) | CG1–CG30, SG1–SG7 |
+| [contradicciones.md](contradicciones.md) | CG1–CG30, SG1–SG10 |

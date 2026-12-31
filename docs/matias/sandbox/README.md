@@ -163,4 +163,4 @@ Flujo habilitación DIAN (producción): software con `testsetid` + certificado v
 | [endpoints.md](endpoints.md) | Rutas propias del sandbox, bloqueadas y de soporte |
 | [payload.md](payload.md) | Registro, magic values (tabla completa), run-test, ejemplos |
 | [errores-y-reintentos.md](errores-y-reintentos.md) | Rate limit, 403 sandbox, magic errors, regla 90 |
-| [contradicciones.md](contradicciones.md) | CB1–CB12, SB1–SB3 |
+| [contradicciones.md](contradicciones.md) | CB1–CB12, SB1–SB5 |
