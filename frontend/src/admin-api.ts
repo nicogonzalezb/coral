@@ -1,4 +1,4 @@
-import { api } from "./api";
+import { api, apiBlob } from "./api";
 import type { Company } from "./api";
 
 export type Environment = Company["environment"];
@@ -66,6 +66,15 @@ export const createCompany = (data: CompanyData) =>
 export const getCompany = (id: string) => api<CompanySettings>(companyPath(id));
 export const updateCompany = (id: string, data: CompanyData) =>
   send<CompanySettings>(companyPath(id), "PUT", data);
+export const getCompanyLogo = (id: string) => apiBlob(`${companyPath(id)}/logo`);
+export const uploadCompanyLogo = (id: string, file: File) =>
+  api<unknown>(`${companyPath(id)}/logo`, {
+    method: "PUT",
+    headers: { "Content-Type": file.type },
+    body: file,
+  });
+export const deleteCompanyLogo = (id: string) =>
+  send<void>(`${companyPath(id)}/logo`, "DELETE");
 export const listMembers = (id: string) =>
   api<{ items: Member[] }>(`${companyPath(id)}/users`);
 export const addMember = (

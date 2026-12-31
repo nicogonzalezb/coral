@@ -1,6 +1,7 @@
 import { Building2 } from "lucide-react";
 import { useState } from "react";
 import { CompanyScreen } from "../admin-company";
+import type { LogoFailure } from "../company-logo";
 import type { InvoiceList } from "../invoices/use-invoice-list";
 import { CompanyWorkspace } from "./company-workspace";
 import type { Account } from "./use-account";
@@ -19,12 +20,16 @@ export function WorkspaceContent({
 }) {
   const { me, company } = account;
   const [createdCompanyId, setCreatedCompanyId] = useState("");
+  const [logoFailure, setLogoFailure] = useState<LogoFailure | null>(null);
   if (!me) return <ConnectingWorkspace showRetry={Boolean(error)} />;
   if (!company && account.canCreateCompany)
     return (
       <CompanyScreen
         companyId={null}
-        onSaved={(created) => {
+        logoFailure={logoFailure}
+        onLogoFailureChange={setLogoFailure}
+        onSaved={(created, failure) => {
+          navigation.openNextCompanyIn(failure ? "company" : "list");
           setCreatedCompanyId(created.id);
           void account.refreshMe(created.id);
         }}
@@ -39,6 +44,8 @@ export function WorkspaceContent({
       list={list}
       navigation={navigation}
       justCreated={createdCompanyId === company.id}
+      logoFailure={logoFailure}
+      onLogoFailureChange={setLogoFailure}
       onConnectionOpened={() => setCreatedCompanyId("")}
     />
   );

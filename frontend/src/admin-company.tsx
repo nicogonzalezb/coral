@@ -8,6 +8,8 @@ import type {
   CompanySettings,
   Environment,
 } from "./admin-api";
+import { LogoFailureNotice, LogoField, useCompanyLogo } from "./company-logo";
+import type { LogoFailure } from "./company-logo";
 import { ErrorBox } from "./ui";
 
 const resolutionFields = [
@@ -23,7 +25,6 @@ const optionalFields = [
   ["contact_email", "Correo de contacto", "email"],
   ["contact_phone", "Teléfono de contacto", "tel"],
   ["contact_address", "Dirección de contacto", "text"],
-  ["logo_url", "Dirección del logo (https)", "url"],
 ] as const;
 
 const certificateAccountHelpText =
@@ -213,7 +214,7 @@ function valuesFrom(company: CompanySettings | null): Values {
 const hasResolution = (values: Values) =>
   resolutionFields.some(([key]) => values[`resolution.${key}`].trim() !== "");
 
-function dataFrom(values: Values): CompanyData {
+function dataFrom(values: Values, logoUrl: string | null): CompanyData {
   const optional = (key: string) => values[key].trim() || null;
   const text = (key: string) => values[`resolution.${key}`].trim();
   return {
@@ -222,7 +223,7 @@ function dataFrom(values: Values): CompanyData {
     legal_name: values.legal_name.trim(),
     environment: values.environment as Environment,
     regime: values.regime || null,
-    logo_url: optional("logo_url"),
+    logo_url: logoUrl,
     contact_email: optional("contact_email"),
     contact_phone: optional("contact_phone"),
     contact_address: optional("contact_address"),
@@ -244,10 +245,14 @@ function dataFrom(values: Values): CompanyData {
 
 export function CompanyScreen({
   companyId,
+  logoFailure,
+  onLogoFailureChange,
   onSaved,
 }: {
   companyId: string | null;
-  onSaved: (company: CompanySettings) => void;
+  logoFailure: LogoFailure | null;
+  onLogoFailureChange: (failure: LogoFailure | null) => void;
+  onSaved: (company: CompanySettings, logoFailure: LogoFailure | null) => void;
 }) {
   const [company, setCompany] = useState<CompanySettings | null>(null);
   const [loading, setLoading] = useState(companyId !== null);
@@ -281,21 +286,35 @@ export function CompanyScreen({
         </button>
       </>
     );
-  return <CompanyForm company={company} onSaved={onSaved} />;
+  return (
+    <CompanyForm
+      company={company}
+      logoFailure={logoFailure}
+      onLogoFailureChange={onLogoFailureChange}
+      onSaved={onSaved}
+    />
+  );
 }
 
 function CompanyForm({
   company,
+  logoFailure,
+  onLogoFailureChange,
   onSaved,
 }: {
   company: CompanySettings | null;
-  onSaved: (company: CompanySettings) => void;
+  logoFailure: LogoFailure | null;
+  onLogoFailureChange: (failure: LogoFailure | null) => void;
+  onSaved: (company: CompanySettings, logoFailure: LogoFailure | null) => void;
 }) {
   const [current, setCurrent] = useState(company);
+  const currentLogoFailure =
+    logoFailure && logoFailure.companyId === current?.id ? logoFailure : null;
+  const logo = useCompanyLogo(company?.id ?? null, currentLogoFailure);
   const [values, setValues] = useState(() => valuesFrom(company));
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
+  const [savedNotice, setSavedNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(company?.maticerts_account_id != null);
   const certificateAccountHelpId = useId();
@@ -312,7 +331,7 @@ function CompanyForm({
         type={type}
         value={values[name]}
         onChange={(e) => {
-          setSaved(false);
+          setSavedNotice("");
           setValues((v) => ({ ...v, [name]: e.target.value }));
         }}
         {...extra}
@@ -326,22 +345,25 @@ function CompanyForm({
   );
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    const data = dataFrom(values);
+    const logoUrl = logo.change?.kind === "remove" ? null : (current?.logo_url ?? null);
+    const data = dataFrom(values, logoUrl);
     const goesLive = data.environment === "production" && current?.environment !== "production";
     if (goesLive && !window.confirm("Vas a configurar producción: las emisiones tendrán efectos fiscales. ¿Continuar?"))
       return;
     setBusy(true);
     setError("");
     setFields({});
-    setSaved(false);
+    setSavedNotice("");
     try {
       const result = current
         ? await updateCompany(current.id, data)
         : await createCompany({ ...data, environment: "sandbox" });
+      const failure = await logo.save(result.id);
       setCurrent(result);
       setValues(valuesFrom(result));
-      setSaved(true);
-      onSaved(result);
+      setSavedNotice(failure ? "" : "Empresa guardada.");
+      onLogoFailureChange(failure);
+      onSaved(result, failure);
     } catch (e) {
       setError((e as Error).message);
       if (e instanceof ApiError) {
@@ -351,6 +373,14 @@ function CompanyForm({
     } finally {
       setBusy(false);
     }
+  }
+  async function retryLogo(companyId: string) {
+    setBusy(true);
+    setError("");
+    const failure = await logo.save(companyId);
+    onLogoFailureChange(failure);
+    if (!failure) setSavedNotice("Logo actualizado.");
+    setBusy(false);
   }
   return (
     <form onSubmit={submit}>
@@ -369,9 +399,16 @@ function CompanyForm({
         </div>
       </div>
       <ErrorBox message={error} />
-      {saved && (
+      {currentLogoFailure && (
+        <LogoFailureNotice
+          failure={currentLogoFailure}
+          busy={busy || logo.checking}
+          onRetry={() => void retryLogo(currentLogoFailure.companyId)}
+        />
+      )}
+      {savedNotice && (
         <div role="status" className="notice">
-          Empresa guardada.
+          {savedNotice}
         </div>
       )}
       <EnvironmentNotice saved={current?.environment ?? null} />
@@ -396,7 +433,7 @@ function CompanyForm({
                 name="environment"
                 value={values.environment}
                 onChange={(e) => {
-                  setSaved(false);
+                  setSavedNotice("");
                   setValues((v) => ({ ...v, environment: e.target.value }));
                 }}
               >
@@ -413,7 +450,7 @@ function CompanyForm({
                 savedValue={current?.regime ?? ""}
                 error={fields.regime}
                 onChange={(nextValue) => {
-                  setSaved(false);
+                  setSavedNotice("");
                   setValues((v) => ({ ...v, regime: nextValue }));
                 }}
               />
@@ -422,6 +459,16 @@ function CompanyForm({
             ),
           )}
         </div>
+        <LogoField
+          logo={logo}
+          previousUrl={current?.logo_url ?? null}
+          serverError={fields.logo_url}
+          busy={busy}
+          onChanged={() => {
+            setSavedNotice("");
+            onLogoFailureChange(null);
+          }}
+        />
         <details
           className="advanced-options"
           open={advancedOpen}
@@ -456,7 +503,7 @@ function CompanyForm({
         </div>
       </section>
       <p className="actions">
-        <button className="btn btn-primary" disabled={busy}>
+        <button className="btn btn-primary" disabled={busy || logo.checking}>
           {busy ? "Guardando…" : current ? "Guardar cambios" : "Crear empresa"}
           <ArrowRight size={16} />
         </button>

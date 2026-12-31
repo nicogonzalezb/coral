@@ -84,7 +84,10 @@ struct Escenario {
     bases: BaseAislada,
 }
 
-async fn levantar(bases: &BaseAislada) -> (String, JoinHandle<()>, EncodingKey) {
+async fn levantar(
+    bases: &BaseAislada,
+    bootstrap_admin_id: Option<Uuid>,
+) -> (String, JoinHandle<()>, EncodingKey) {
     let (verificador, clave) = crear_verificador_y_clave();
     let mut estado = estado_con_postgres(
         verificador,
@@ -95,7 +98,7 @@ async fn levantar(bases: &BaseAislada) -> (String, JoinHandle<()>, EncodingKey) 
         AlmacenSecretosPostgres::nuevo(bases.app.clone(), CifradorSecretos::desde_bytes([7; 32]));
     estado.administracion = Some(Administracion {
         repositorio: Arc::new(RepositorioAdministracion::nuevo(bases.app.clone(), almacen)),
-        bootstrap_admin_id: None,
+        bootstrap_admin_id,
         casa_software: None,
     });
     let origenes = vec![HeaderValue::from_static(ORIGEN_PERMITIDO)];
@@ -117,7 +120,7 @@ impl Escenario {
         .execute(&bases.admin)
         .await
         .expect("facturador");
-        let (base, servidor, clave) = levantar(&bases).await;
+        let (base, servidor, clave) = levantar(&bases, None).await;
         Some(Self {
             base,
             servidor,
@@ -132,7 +135,7 @@ impl Escenario {
 
     async fn reiniciar_backend(&mut self) {
         self.servidor.abort();
-        (self.base, self.servidor, self.clave) = levantar(&self.bases).await;
+        (self.base, self.servidor, self.clave) = levantar(&self.bases, None).await;
     }
 
     fn solicitud(&self, usuario: Uuid, metodo: Method, ruta: &str) -> RequestBuilder {
@@ -600,6 +603,84 @@ async fn el_preflight_del_logo_solo_autoriza_el_origen_configurado() {
         }
     }
     escenario.terminar().await;
+}
+
+async fn exigir_cors(respuesta: Response, esperado: StatusCode) -> Response {
+    assert_eq!(respuesta.status(), esperado);
+    assert_eq!(
+        respuesta.headers()[ACCESS_CONTROL_ALLOW_ORIGIN],
+        ORIGEN_PERMITIDO
+    );
+    respuesta
+}
+
+#[tokio::test]
+async fn crear_la_empresa_y_luego_subir_el_logo_funciona_desde_otro_origen() {
+    let Some(url_base) = url_base_de_pruebas() else {
+        return;
+    };
+    let bases = preparar_base_aislada(&url_base).await;
+    let admin = Uuid::new_v4();
+    let (base, servidor, clave) = levantar(&bases, Some(admin)).await;
+    let cliente = reqwest::Client::new();
+    let token = firmar_token(&clave, admin, None, ahora_unix() + 600);
+    let solicitud = |metodo: Method, ruta: &str| {
+        cliente
+            .request(metodo, format!("{base}{ruta}"))
+            .bearer_auth(&token)
+            .header(ORIGIN, ORIGEN_PERMITIDO)
+    };
+
+    let creada = solicitud(Method::POST, "/companies")
+        .json(&json!({
+            "nit": "900123456",
+            "dv": "8",
+            "legal_name": "Empresa Ficticia SAS"
+        }))
+        .send()
+        .await
+        .expect("crear empresa");
+    let creada = exigir_cors(creada, StatusCode::CREATED).await;
+    let empresa: Value = creada.json().await.expect("empresa");
+    let ruta_logo = format!("/companies/{}/logo", empresa["id"].as_str().expect("id"));
+
+    let subir = |contenido: Vec<u8>| {
+        solicitud(Method::PUT, &ruta_logo)
+            .header(CONTENT_TYPE, "image/png")
+            .body(contenido)
+            .send()
+    };
+    let leer = || solicitud(Method::GET, &ruta_logo).send();
+
+    let ausente = leer().await.expect("logo ausente");
+    exigir_cors(ausente, StatusCode::NOT_FOUND).await;
+    let rechazado = subir(b"no es una imagen".to_vec())
+        .await
+        .expect("logo rechazado");
+    exigir_cors(rechazado, StatusCode::UNSUPPORTED_MEDIA_TYPE).await;
+    let excedido = subir(png_de_tamano(TAMANO_MAXIMO_LOGO + 1))
+        .await
+        .expect("logo excedido");
+    exigir_cors(excedido, StatusCode::PAYLOAD_TOO_LARGE).await;
+
+    let subido = subir(PNG.to_vec()).await.expect("subir logo");
+    exigir_cors(subido, StatusCode::OK).await;
+    let leido = exigir_cors(leer().await.expect("leer logo"), StatusCode::OK).await;
+    assert_eq!(leido.headers()[CONTENT_TYPE], "image/png");
+    assert_eq!(leido.bytes().await.expect("contenido"), PNG);
+
+    let borrado = solicitud(Method::DELETE, &ruta_logo)
+        .send()
+        .await
+        .expect("borrar logo");
+    exigir_cors(borrado, StatusCode::NO_CONTENT).await;
+    let empresas: i64 = sqlx::query_scalar("SELECT count(*) FROM empresas")
+        .fetch_one(&bases.admin)
+        .await
+        .expect("conteo");
+    assert_eq!(empresas, 1);
+    servidor.abort();
+    bases.eliminar().await;
 }
 
 #[derive(Clone, Default)]

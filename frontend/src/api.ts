@@ -383,7 +383,7 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request(path: string, init: RequestInit): Promise<Response> {
   let response: Response;
   try {
     response = await fetchWithAuth(
@@ -418,9 +418,17 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       typeof error.code === "string" ? error.code : "",
     );
   }
+  return response;
+}
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await request(path, init);
   return response.status === 204
     ? (undefined as T)
     : ((await response.json()) as T);
+}
+export async function apiBlob(path: string): Promise<Blob> {
+  const response = await request(path, {});
+  return response.blob();
 }
 export async function downloadDocument(
   company: string,

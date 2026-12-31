@@ -68,6 +68,8 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 - Subir o borrar el logo no cambia `logo_url`.
 - El servidor no descarga la imagen de `logo_url` ni la copia a la base.
 - Si existen ambos, el cliente debe preferir el logo subido; `logo_url` queda como respaldo cuando `GET …/logo` responde `logo_not_found`. La API no combina los dos ni indica en la empresa si hay un logo subido.
+- La interfaz ya no pide `logo_url`: conserva el valor anterior al guardar otros datos o subir una imagen, y lo deja vacío cuando la persona quita el logo. Si había además un logo subido, borra ambos.
+- Al crear, la interfaz guarda primero la empresa y después sube la imagen. Si la subida falla, abre la empresa creada y permite reintentar solo el logo.
 
 ### Regímenes de la empresa
 

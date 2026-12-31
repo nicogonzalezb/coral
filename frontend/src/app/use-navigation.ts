@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Company, Invoice } from "../api";
 import { canWriteInvoices } from "../company";
 import { opensInForm } from "../invoice-state";
@@ -7,10 +7,12 @@ import type { AdminView, View } from "../layout/admin-views";
 export function useNavigation(companyId: string, reload: () => Promise<void>) {
   const [view, setView] = useState<View>("list");
   const [selected, setSelected] = useState<Invoice | null>(null);
+  const viewForNextCompany = useRef<View>("list");
 
   useEffect(() => {
     setSelected(null);
-    setView("list");
+    setView(viewForNextCompany.current);
+    viewForNextCompany.current = "list";
   }, [companyId]);
 
   return {
@@ -26,6 +28,9 @@ export function useNavigation(companyId: string, reload: () => Promise<void>) {
       setView("list");
       setSelected(null);
       void reload();
+    },
+    openNextCompanyIn(next: View) {
+      viewForNextCompany.current = next;
     },
     showList: () => setView("list"),
     showHistory: () => setView("history"),
