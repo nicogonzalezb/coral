@@ -20,6 +20,7 @@ pub enum DomainError {
 
 pub mod administracion;
 pub mod facturas;
+pub mod logo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

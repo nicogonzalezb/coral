@@ -3,10 +3,12 @@ mod auditoria;
 pub(crate) use auditoria::registrar_liberacion_en_auditoria;
 mod emisiones;
 mod empresas;
+mod logo;
 mod plataforma;
 mod token;
 mod usuarios;
 
+use coral_domain::logo::LogoInvalido;
 use coral_domain::{ContextoTenant, RolEmpresa};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use thiserror::Error;
@@ -20,6 +22,7 @@ use crate::secretos::AlmacenSecretosPostgres;
 pub use aprovisionamiento::{InicioAprovisionamiento, Intento, ResultadoAprovisionamiento};
 pub use auditoria::{AccionAuditada, TipoActor};
 pub use empresas::ValidacionRegimen;
+pub use logo::LogoGuardado;
 
 #[derive(Debug, Error)]
 pub enum ErrorAdministracion {
@@ -51,6 +54,10 @@ pub enum ErrorAdministracion {
     CasaSoftwareNoDisponible,
     #[error("el regimen cambia y no se valido contra el catalogo")]
     RegimenSinValidar,
+    #[error("la empresa no tiene logo")]
+    LogoNoEncontrado,
+    #[error("el logo almacenado no es valido: {0}")]
+    LogoAlmacenadoInvalido(LogoInvalido),
     #[error("la operacion se interrumpio antes de terminar")]
     TareaInterrumpida,
     #[error(transparent)]

@@ -3,14 +3,17 @@ mod catalogos;
 mod empresas;
 mod errores;
 mod extractores;
+mod logo;
 mod plataforma;
 mod token;
 mod usuarios;
 
 use std::sync::Arc;
 
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, patch, post};
 use axum::{Extension, Router};
+use coral_domain::logo::TAMANO_MAXIMO_LOGO;
 use coral_infra::administracion::RepositorioAdministracion;
 use uuid::Uuid;
 
@@ -36,6 +39,13 @@ pub fn rutas_administracion(administracion: Administracion) -> Router<AppState> 
         .route(
             "/companies/{company_id}",
             get(empresas::obtener_empresa).put(empresas::actualizar_empresa),
+        )
+        .route(
+            "/companies/{company_id}/logo",
+            get(logo::obtener_logo)
+                .put(logo::guardar_logo)
+                .delete(logo::eliminar_logo)
+                .layer(DefaultBodyLimit::max(TAMANO_MAXIMO_LOGO)),
         )
         .route(
             "/companies/{company_id}/users",

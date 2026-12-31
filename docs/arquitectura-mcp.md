@@ -8,7 +8,7 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 - `company_id` y `user_id` son UUID. El servidor valida membresía y rol en cada llamada.
 - Enums: `environment` = `sandbox` | `production`; `role` = `admin` | `facturador`; `tax_percent` = `"0"` | `"5"` | `"19"`; estado de factura = `draft` | `queued` | `submitting` | `authorized` | `rejected` | `unknown` | `validation_error` (ver «Estados de factura»).
 - Errores de administración: `{"code": "...", "detail": "..."}`. En `validation_failed`, `detail` es una lista `{loc, msg, allowed?}`.
-- Códigos: `unauthenticated`, `auth_unavailable`, `forbidden`, `not_found`, `validation_failed`, `bootstrap_not_allowed`, `company_already_exists`, `nit_in_use`, `nit_locked`, `environment_locked`, `token_must_be_removed`, `token_environment_mismatch`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `provider_rate_limited`, `casa_software_unavailable`, `invoices_in_flight`, `user_already_member`, `last_active_admin`, `internal_error`.
+- Códigos: `unauthenticated`, `auth_unavailable`, `forbidden`, `not_found`, `validation_failed`, `bootstrap_not_allowed`, `company_already_exists`, `nit_in_use`, `nit_locked`, `environment_locked`, `token_must_be_removed`, `token_environment_mismatch`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `provider_rate_limited`, `casa_software_unavailable`, `logo_not_found`, `logo_empty`, `logo_too_large`, `logo_format_not_allowed`, `invoices_in_flight`, `user_already_member`, `last_active_admin`, `internal_error`.
 - Las rutas de facturas responden igual: `{"code": "...", "detail": "..."}`; en `validation_failed`, `detail` es la lista de campos.
 - Códigos de facturas: `not_found`, `forbidden`, `validation_failed`, `invalid_state`, `invoice_not_editable`, `content_locked`, `invoice_not_issuable`, `invoice_outdated`, `invoice_state_changed`, `emission_in_progress`, `idempotency_key_required`, `idempotency_key_invalid`, `idempotency_key_reused`, `provider_token_missing`, `provider_config_incomplete`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `internal_error`.
 
@@ -22,6 +22,8 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 | `crear_empresa` | `POST /companies` | Empresa | Empresa con `id` | usuario inicial | sí |
 | `ver_empresa` | `GET /companies/{company_id}` | — | Empresa | admin | no |
 | `reemplazar_empresa` | `PUT /companies/{company_id}` | Empresa completa | Empresa | admin | sí |
+| `ver_logo` | `GET /companies/{company_id}/logo` | — | la imagen, con su `Content-Type` | admin | no, queda auditado |
+| `borrar_logo` | `DELETE /companies/{company_id}/logo` | — | 204 sin cuerpo | admin | sí |
 | `listar_usuarios` | `GET /companies/{company_id}/users` | — | `{items: [Usuario]}` | admin | no |
 | `agregar_usuario` | `POST /companies/{company_id}/users` | `{user_id, role, email?, name?}` | Usuario | admin | sí |
 | `cambiar_usuario` | `PATCH /companies/{company_id}/users/{user_id}` | `{role?, active?}` (al menos uno) | Usuario | admin | sí |
@@ -42,6 +44,30 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 - **Pendiente:** fuera de esos dos casos la API todavía permite cambiar de ambiente después de crear la empresa.
 
 `PUT /companies/{company_id}/matias-token` (`{token, environment}`) **no se expone como herramienta**: el token pasaría por el contexto del agente. Lo escribe una persona en la interfaz.
+
+### Logo de la empresa
+
+`PUT /companies/{company_id}/logo` sube o reemplaza el logo (solo admin). El cuerpo es el archivo tal cual, sin `multipart` ni base64, y responde `{mime_type, size_bytes, updated_at}`. **No se expone como herramienta** porque recibe un archivo binario: lo sube una persona. La decisión de guardarlo en PostgreSQL está en [almacenamiento del logo](almacenamiento-logo.md).
+
+| Caso | Respuesta |
+|---|---|
+| Archivo vacío | 422 `logo_empty` |
+| Más de 1 MiB (1.048.576 bytes) | 413 `logo_too_large` |
+| Contenido que no es PNG ni JPEG (incluido SVG), está truncado o no se puede decodificar, es un PNG animado, o mide más de 4096 píxeles por lado | 415 `logo_format_not_allowed` |
+| `GET` sin logo subido | 404 `logo_not_found` |
+
+- El tipo sale del contenido; el `Content-Type` y el nombre recibidos se ignoran. Se revisa la estructura y se decodifica la imagen completa antes de guardarla ([detalle](almacenamiento-logo.md#validación-del-archivo)). Una subida rechazada deja intacto el logo anterior.
+- `GET` devuelve ese tipo con `X-Content-Type-Options: nosniff` y `Cache-Control: private, no-store`. Como exige `Authorization`, no sirve directamente como `src` de una imagen.
+- `DELETE` responde 204 aunque no haya logo; solo se audita si había uno.
+- `GET` audita cada logo entregado; si responde `logo_not_found`, solo queda en el log.
+- La auditoría (`logo.consultado`, `logo.guardado`, `logo.reemplazado`, `logo.eliminado`) y los logs llevan tipo y tamaño, nunca la imagen.
+
+**Relación con `logo_url`:** son datos independientes.
+
+- `logo_url` se conserva y se edita con `PUT /companies/{company_id}`, que no toca el logo subido. Como ese `PUT` reemplaza todo, omitir `logo_url` lo deja vacío.
+- Subir o borrar el logo no cambia `logo_url`.
+- El servidor no descarga la imagen de `logo_url` ni la copia a la base.
+- Si existen ambos, el cliente debe preferir el logo subido; `logo_url` queda como respaldo cuando `GET …/logo` responde `logo_not_found`. La API no combina los dos ni indica en la empresa si hay un logo subido.
 
 ### Regímenes de la empresa
 

@@ -262,6 +262,16 @@ async fn otorgar_permisos(admin_pool: &PgPool) {
         .execute(&mut *tx)
         .await
         .expect("grant administradores_plataforma a coral_app");
+    sqlx::query("GRANT SELECT, INSERT, DELETE ON TABLE logos_empresa TO coral_app")
+        .execute(&mut *tx)
+        .await
+        .expect("grant logos_empresa a coral_app");
+    sqlx::query(
+        "GRANT UPDATE (tipo_mime, contenido, actualizado_en) ON TABLE logos_empresa TO coral_app",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("grant update de logos_empresa a coral_app");
     tx.commit().await.expect("commit permisos coral_app");
 }
 

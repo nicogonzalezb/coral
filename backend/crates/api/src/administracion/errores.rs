@@ -3,6 +3,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use coral_domain::facturas::ErrorCampo;
+use coral_domain::logo::LogoInvalido;
 use coral_infra::administracion::ErrorAdministracion;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -30,6 +31,10 @@ pub enum CodigoError {
     TokenInvalid,
     TokenNitMismatch,
     CasaSoftwareUnavailable,
+    LogoNotFound,
+    LogoEmpty,
+    LogoTooLarge,
+    LogoFormatNotAllowed,
     ProviderUnavailable,
     ProviderRateLimited,
     InternalError,
@@ -52,6 +57,16 @@ impl From<CodigoError> for ErrorAdmin {
 impl From<Vec<ErrorCampo>> for ErrorAdmin {
     fn from(errores: Vec<ErrorCampo>) -> Self {
         Self::Validacion(errores)
+    }
+}
+
+impl From<LogoInvalido> for ErrorAdmin {
+    fn from(error: LogoInvalido) -> Self {
+        Self::Simple(match error {
+            LogoInvalido::Vacio => CodigoError::LogoEmpty,
+            LogoInvalido::DemasiadoGrande => CodigoError::LogoTooLarge,
+            LogoInvalido::FormatoNoPermitido => CodigoError::LogoFormatNotAllowed,
+        })
     }
 }
 
@@ -82,6 +97,11 @@ impl From<ErrorAdministracion> for ErrorAdmin {
             ErrorAdministracion::NitTokenDistinto => CodigoError::TokenNitMismatch,
             ErrorAdministracion::CasaSoftwareNoDisponible => CodigoError::CasaSoftwareUnavailable,
             ErrorAdministracion::RegimenSinValidar => return Self::regimen_fuera_de_catalogo(),
+            ErrorAdministracion::LogoNoEncontrado => CodigoError::LogoNotFound,
+            ErrorAdministracion::LogoAlmacenadoInvalido(error) => {
+                tracing::error!(error = %error, "logo almacenado invalido");
+                CodigoError::InternalError
+            }
             ErrorAdministracion::TareaInterrumpida => CodigoError::InternalError,
             ErrorAdministracion::Infra(error) => {
                 tracing::error!(error = %error, "fallo interno en administracion");
@@ -160,6 +180,19 @@ impl CodigoError {
             Self::CasaSoftwareUnavailable => (
                 StatusCode::CONFLICT,
                 "La conexión automática con Matías no está disponible en este ambiente.",
+            ),
+            Self::LogoNotFound => (StatusCode::NOT_FOUND, "La empresa no tiene un logo subido."),
+            Self::LogoEmpty => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "El archivo del logo está vacío.",
+            ),
+            Self::LogoTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "El logo supera el tamaño máximo de 1 MiB.",
+            ),
+            Self::LogoFormatNotAllowed => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "El logo debe ser una imagen PNG o JPEG completa, de hasta 4096 píxeles por lado.",
             ),
             Self::ProviderUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
