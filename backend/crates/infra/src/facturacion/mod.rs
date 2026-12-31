@@ -7,8 +7,7 @@ mod tipos;
 pub mod matias;
 
 pub use aprovisionamiento::{
-    AprovisionadorMatias, DisponibilidadCasaSoftware, ErrorCasaSoftware, SolicitudSubcuenta,
-    Subcuenta,
+    DisponibilidadCasaSoftware, ErrorCasaSoftware, SolicitudSubcuenta, Subcuenta,
 };
 pub use correo::{
     normalizar_destinatarios_correo, normalizar_prefijo, normalizar_resolucion,
@@ -18,7 +17,10 @@ pub use errores::{ErrorDestinatariosCorreo, ErrorProveedor};
 pub use matias::{
     parece_secreto, AdaptadorCasaSoftware, CredencialesCasaSoftware, FabricaProveedorMatias,
 };
-pub use puertos::{FabricaProveedor, ProveedorFacturacion};
+pub use puertos::{
+    AprovisionadorProveedor, ConsultasProveedor, DescargaDocumentos, EmisorDocumentos,
+    FabricaProveedor, ProveedorFacturacion,
+};
 pub(crate) use tipos::TipoEmisionPreparada;
 pub use tipos::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, DatosAutorizacion, Documento, EmisionPreparada,

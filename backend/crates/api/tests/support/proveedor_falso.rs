@@ -5,12 +5,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use coral_infra::configuracion_emision::ResolucionEmpresa;
 use coral_infra::facturacion::{
-    ConsultaEstadoInterno, ConsultaUltimoDocumento, DatosAutorizacion, Documento, EmisionPreparada,
-    ErrorProveedor, EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FabricaProveedor,
-    FiltroHistorial, MotivoCorreccion, OpcionesDescarga, PaginaHistorial, ProveedorFacturacion,
-    ReferenciaDocumento, RegistroHistorial, ResultadoEmision, ResultadoReenvioCorreo,
-    SolicitudEmision, SolicitudEmisionNotaCredito, SolicitudEmisionNotaDebito, TipoDocumento,
-    TokenCandidato, UltimoDocumentoValido,
+    ConsultaEstadoInterno, ConsultaUltimoDocumento, ConsultasProveedor, DatosAutorizacion,
+    DescargaDocumentos, Documento, EmisionPreparada, EmisorDocumentos, ErrorProveedor,
+    EstadoDianDocumento, EstadoInternoDocumento, EstadoRemoto, FabricaProveedor, FiltroHistorial,
+    MotivoCorreccion, OpcionesDescarga, PaginaHistorial, ProveedorFacturacion, ReferenciaDocumento,
+    RegistroHistorial, ResultadoEmision, ResultadoReenvioCorreo, SolicitudEmision,
+    SolicitudEmisionNotaCredito, SolicitudEmisionNotaDebito, TipoDocumento, TokenCandidato,
+    UltimoDocumentoValido,
 };
 use uuid::Uuid;
 
@@ -154,18 +155,7 @@ struct ProveedorFacturacionFalso {
 }
 
 #[async_trait]
-impl ProveedorFacturacion for ProveedorFacturacionFalso {
-    async fn nit_titular(&self) -> Result<String, ErrorProveedor> {
-        self.estado
-            .contadores
-            .nit_titular
-            .fetch_add(1, Ordering::SeqCst);
-        if let Some(err) = self.estado.titular_error.lock().unwrap().take() {
-            return Err(err);
-        }
-        Ok(self.estado.titular.lock().unwrap().clone())
-    }
-
+impl EmisorDocumentos for ProveedorFacturacionFalso {
     async fn preparar_emision(
         &self,
         solicitud: &SolicitudEmision,
@@ -267,7 +257,10 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
         }
         cola.remove(0)
     }
+}
 
+#[async_trait]
+impl ConsultasProveedor for ProveedorFacturacionFalso {
     async fn consultar_estado(
         &self,
         _: &ReferenciaDocumento,
@@ -343,53 +336,12 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
         cola.remove(0)
     }
 
-    async fn descargar_documento(
-        &self,
-        _: &ReferenciaDocumento,
-        tipo: TipoDocumento,
-        opciones: OpcionesDescarga,
-    ) -> Result<Option<Documento>, ErrorProveedor> {
-        self.estado
-            .contadores
-            .descargar_documento
-            .fetch_add(1, Ordering::SeqCst);
-        self.estado
-            .descargas_documento
-            .lock()
-            .unwrap()
-            .push((tipo, opciones));
-        Ok(self.estado.descargar_respuesta.lock().unwrap().clone())
-    }
-
     async fn historial(&self, _: &FiltroHistorial) -> Result<PaginaHistorial, ErrorProveedor> {
         self.estado
             .contadores
             .historial
             .fetch_add(1, Ordering::SeqCst);
         clone_resultado_historial(&self.estado.historial_respuesta.lock().unwrap())
-    }
-
-    async fn reenviar_correo(
-        &self,
-        track_id: &str,
-        destinatarios: &[String],
-    ) -> Result<Option<ResultadoReenvioCorreo>, ErrorProveedor> {
-        self.estado
-            .contadores
-            .reenviar_correo
-            .fetch_add(1, Ordering::SeqCst);
-        self.estado
-            .reenvios_correo
-            .lock()
-            .unwrap()
-            .push((track_id.to_owned(), destinatarios.to_vec()));
-        let mut cola = self.estado.reenviar_correo_colas.lock().unwrap();
-        if cola.is_empty() {
-            return Ok(Some(ResultadoReenvioCorreo {
-                recipients_count: destinatarios.len(),
-            }));
-        }
-        cola.remove(0)
     }
 
     async fn consultar_motivos_correccion(
@@ -414,6 +366,61 @@ impl ProveedorFacturacion for ProveedorFacturacionFalso {
             Some(id) => todos.into_iter().filter(|m| m.document_id == id).collect(),
             None => todos,
         })
+    }
+
+    async fn nit_titular(&self) -> Result<String, ErrorProveedor> {
+        self.estado
+            .contadores
+            .nit_titular
+            .fetch_add(1, Ordering::SeqCst);
+        if let Some(err) = self.estado.titular_error.lock().unwrap().take() {
+            return Err(err);
+        }
+        Ok(self.estado.titular.lock().unwrap().clone())
+    }
+}
+
+#[async_trait]
+impl DescargaDocumentos for ProveedorFacturacionFalso {
+    async fn descargar_documento(
+        &self,
+        _: &ReferenciaDocumento,
+        tipo: TipoDocumento,
+        opciones: OpcionesDescarga,
+    ) -> Result<Option<Documento>, ErrorProveedor> {
+        self.estado
+            .contadores
+            .descargar_documento
+            .fetch_add(1, Ordering::SeqCst);
+        self.estado
+            .descargas_documento
+            .lock()
+            .unwrap()
+            .push((tipo, opciones));
+        Ok(self.estado.descargar_respuesta.lock().unwrap().clone())
+    }
+
+    async fn reenviar_correo(
+        &self,
+        track_id: &str,
+        destinatarios: &[String],
+    ) -> Result<Option<ResultadoReenvioCorreo>, ErrorProveedor> {
+        self.estado
+            .contadores
+            .reenviar_correo
+            .fetch_add(1, Ordering::SeqCst);
+        self.estado
+            .reenvios_correo
+            .lock()
+            .unwrap()
+            .push((track_id.to_owned(), destinatarios.to_vec()));
+        let mut cola = self.estado.reenviar_correo_colas.lock().unwrap();
+        if cola.is_empty() {
+            return Ok(Some(ResultadoReenvioCorreo {
+                recipients_count: destinatarios.len(),
+            }));
+        }
+        cola.remove(0)
     }
 }
 

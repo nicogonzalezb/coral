@@ -5,7 +5,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use coral_domain::facturas::EstadoFactura;
 use coral_domain::Ambiente;
-use coral_infra::facturacion::{ErrorProveedor, EstadoRemoto, ProveedorFacturacion};
+use coral_infra::facturacion::{
+    ConsultasProveedor, ErrorProveedor, EstadoRemoto, ProveedorFacturacion,
+};
 use coral_infra::facturas::{
     ActualizacionEmision, FacturaRegistro, IntentoVigente, ModoResultado, ResultadoActualizacion,
 };
@@ -288,9 +290,9 @@ async fn esperar_confirmacion(caso: &CasoPendiente) -> Result<(StatusCode, Respo
     .await
 }
 
-async fn sin_registro(
+async fn sin_registro<P: ConsultasProveedor + ?Sized>(
     caso: &CasoPendiente,
-    proveedor: Arc<dyn ProveedorFacturacion>,
+    proveedor: Arc<P>,
 ) -> Result<(StatusCode, Response), ErrorApi> {
     if caso.factura.esta_liberada() {
         return caso
@@ -309,7 +311,7 @@ async fn sin_registro(
             )
             .await;
     }
-    if !emisor_confiable(caso, &proveedor).await? {
+    if !emisor_confiable(caso, proveedor.as_ref()).await? {
         return Err(sin_determinar(caso, ErrorProveedor::NoDisponible).await?);
     }
     let mensaje = if caso.factura.contenido_bloqueado {
@@ -332,7 +334,7 @@ async fn sin_registro(
 
 async fn emisor_confiable(
     caso: &CasoPendiente,
-    proveedor: &Arc<dyn ProveedorFacturacion>,
+    proveedor: &(impl ConsultasProveedor + ?Sized),
 ) -> Result<bool, ErrorApi> {
     let config = caso
         .estado

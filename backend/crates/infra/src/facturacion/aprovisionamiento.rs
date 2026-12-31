@@ -1,4 +1,3 @@
-use async_trait::async_trait;
 use coral_domain::Ambiente;
 use uuid::Uuid;
 
@@ -74,21 +73,4 @@ impl ErrorCasaSoftware {
             Self::Limite | Self::NoDisponible | Self::RespuestaInvalida
         )
     }
-}
-
-#[async_trait]
-pub trait AprovisionadorMatias: Send + Sync {
-    async fn buscar_subcuentas(
-        &self,
-        ambiente: Ambiente,
-        empresa_id: Uuid,
-        nit: &str,
-    ) -> Result<Vec<Subcuenta>, ErrorCasaSoftware>;
-
-    async fn crear_subcuenta(
-        &self,
-        ambiente: Ambiente,
-        empresa_id: Uuid,
-        solicitud: &SolicitudSubcuenta,
-    ) -> Result<Uuid, ErrorCasaSoftware>;
 }

@@ -17,10 +17,10 @@ use url::Host;
 use uuid::Uuid;
 
 use super::super::{
-    EmisionPreparada, ErrorProveedor, EstadoRemoto, MotivoCorreccion, MotivoNoEnvio,
-    OpcionesDescarga, ProveedorFacturacion, ReferenciaDocumento, ResultadoEmision,
-    SolicitudEmision, SolicitudEmisionNotaCredito, SolicitudEmisionNotaDebito, TipoDocumento,
-    TipoEmisionPreparada,
+    ConsultasProveedor, DescargaDocumentos, EmisionPreparada, EmisorDocumentos, ErrorProveedor,
+    EstadoRemoto, MotivoCorreccion, MotivoNoEnvio, OpcionesDescarga, ReferenciaDocumento,
+    ResultadoEmision, SolicitudEmision, SolicitudEmisionNotaCredito, SolicitudEmisionNotaDebito,
+    TipoDocumento, TipoEmisionPreparada,
 };
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::catalogos::codigo_dian_documento_ui;
@@ -282,14 +282,7 @@ impl ClienteMatias {
 }
 
 #[async_trait]
-impl ProveedorFacturacion for ClienteMatias {
-    async fn nit_titular(&self) -> Result<String, ErrorProveedor> {
-        let ruta = self.ruta_privada("/company");
-        let mut peticion = Peticion::get("consultar_titular", "/company", ruta);
-        let resp = self.enviar(&mut peticion).await?;
-        interpretar_titular(resp.estado, &resp.cuerpo)
-    }
-
+impl EmisorDocumentos for ClienteMatias {
     async fn preparar_emision(
         &self,
         solicitud: &SolicitudEmision,
@@ -391,7 +384,10 @@ impl ProveedorFacturacion for ClienteMatias {
             preparada.impuesto_calculado,
         )
     }
+}
 
+#[async_trait]
+impl ConsultasProveedor for ClienteMatias {
     async fn consultar_estado(
         &self,
         referencia: &ReferenciaDocumento,
@@ -442,6 +438,30 @@ impl ProveedorFacturacion for ClienteMatias {
         consultar_ultimo_documento(self, consulta).await
     }
 
+    async fn historial(
+        &self,
+        filtro: &super::super::FiltroHistorial,
+    ) -> Result<super::super::PaginaHistorial, ErrorProveedor> {
+        consultar_historial(self, filtro).await
+    }
+
+    async fn consultar_motivos_correccion(
+        &self,
+        document_id: Option<i64>,
+    ) -> Result<Vec<MotivoCorreccion>, ErrorProveedor> {
+        Self::consultar_motivos_correccion(self, document_id).await
+    }
+
+    async fn nit_titular(&self) -> Result<String, ErrorProveedor> {
+        let ruta = self.ruta_privada("/company");
+        let mut peticion = Peticion::get("consultar_titular", "/company", ruta);
+        let resp = self.enviar(&mut peticion).await?;
+        interpretar_titular(resp.estado, &resp.cuerpo)
+    }
+}
+
+#[async_trait]
+impl DescargaDocumentos for ClienteMatias {
     async fn descargar_documento(
         &self,
         referencia: &ReferenciaDocumento,
@@ -451,26 +471,12 @@ impl ProveedorFacturacion for ClienteMatias {
         descargar(self, referencia, tipo, opciones).await
     }
 
-    async fn historial(
-        &self,
-        filtro: &super::super::FiltroHistorial,
-    ) -> Result<super::super::PaginaHistorial, ErrorProveedor> {
-        consultar_historial(self, filtro).await
-    }
-
     async fn reenviar_correo(
         &self,
         track_id: &str,
         destinatarios: &[String],
     ) -> Result<Option<super::super::ResultadoReenvioCorreo>, ErrorProveedor> {
         reenviar_correo(self, track_id, destinatarios).await
-    }
-
-    async fn consultar_motivos_correccion(
-        &self,
-        document_id: Option<i64>,
-    ) -> Result<Vec<MotivoCorreccion>, ErrorProveedor> {
-        Self::consultar_motivos_correccion(self, document_id).await
     }
 }
 

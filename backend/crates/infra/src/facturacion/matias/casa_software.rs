@@ -10,7 +10,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::super::{
-    AprovisionadorMatias, ErrorCasaSoftware, ErrorProveedor, SolicitudSubcuenta, Subcuenta,
+    AprovisionadorProveedor, ErrorCasaSoftware, ErrorProveedor, SolicitudSubcuenta, Subcuenta,
 };
 use super::cliente::ClienteMatias;
 use super::credenciales_plataforma::{CredencialPlataforma, CredencialesCasaSoftware};
@@ -78,7 +78,7 @@ impl AdaptadorCasaSoftware {
 }
 
 #[async_trait]
-impl AprovisionadorMatias for AdaptadorCasaSoftware {
+impl AprovisionadorProveedor for AdaptadorCasaSoftware {
     async fn buscar_subcuentas(
         &self,
         ambiente: Ambiente,

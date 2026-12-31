@@ -5,7 +5,9 @@ use chrono::{DateTime, Utc};
 use coral_domain::facturas::{motivo_no_emitible, EstadoFactura};
 use coral_domain::Ambiente;
 use coral_infra::configuracion_emision::{ConfiguracionEmision, ResolucionEmpresa};
-use coral_infra::facturacion::{EmisionPreparada, ProveedorFacturacion, SolicitudEmision};
+use coral_infra::facturacion::{
+    ConsultasProveedor, EmisionPreparada, EmisorDocumentos, ProveedorFacturacion, SolicitudEmision,
+};
 use coral_infra::facturas::{FacturaRegistro, ResultadoActualizacion, ResultadoReserva};
 use std::sync::Arc;
 use tracing::Instrument;
@@ -92,8 +94,9 @@ async fn continuar_emision(
     let resolucion = exigir_config_emision(&config)?;
     validar_datos_para_emitir(factura, &resolucion)?;
     let proveedor = proveedor_para(&estado, empresa_id, usuario_id).await?;
-    exigir_titular_en_produccion(&proveedor, &config).await?;
-    let preparada = preparar_emision_proveedor(&proveedor, factura, empresa_id, resolucion).await?;
+    exigir_titular_en_produccion(proveedor.as_ref(), &config).await?;
+    let preparada =
+        preparar_emision_proveedor(proveedor.as_ref(), factura, empresa_id, resolucion).await?;
     emitir_sin_cancelacion(SolicitudReserva {
         paso: paso_emision(estado, empresa_id, usuario_id, factura_id),
         proveedor,
@@ -106,7 +109,7 @@ async fn continuar_emision(
 }
 
 async fn exigir_titular_en_produccion(
-    proveedor: &Arc<dyn ProveedorFacturacion>,
+    proveedor: &(impl ConsultasProveedor + ?Sized),
     config: &ConfiguracionEmision,
 ) -> Result<(), ErrorApi> {
     if config.ambiente != Ambiente::Produccion {
@@ -304,7 +307,7 @@ async fn proveedor_para(
 }
 
 async fn preparar_emision_proveedor(
-    proveedor: &Arc<dyn ProveedorFacturacion>,
+    proveedor: &(impl EmisorDocumentos + ?Sized),
     factura: &FacturaRegistro,
     empresa_id: Uuid,
     resolucion: ResolucionEmpresa,
@@ -323,9 +326,9 @@ async fn preparar_emision_proveedor(
         .map_err(error_proveedor_emision)
 }
 
-async fn interpretar_reserva(
+async fn interpretar_reserva<P: EmisorDocumentos + ?Sized>(
     paso: PasoEmision,
-    proveedor: Arc<dyn ProveedorFacturacion>,
+    proveedor: Arc<P>,
     preparada: EmisionPreparada,
     totales: coral_domain::facturas::Totales,
     reserva: ResultadoReserva,
@@ -358,9 +361,9 @@ async fn interpretar_reserva(
     }
 }
 
-async fn emitir_y_registrar(
+async fn emitir_y_registrar<P: EmisorDocumentos + ?Sized>(
     paso: PasoEmision,
-    proveedor: Arc<dyn ProveedorFacturacion>,
+    proveedor: Arc<P>,
     preparada: EmisionPreparada,
     totales: coral_domain::facturas::Totales,
     clave: Option<String>,

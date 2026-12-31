@@ -2,11 +2,12 @@
 
 mod matias;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use coral_domain::Ambiente;
 use coral_infra::facturacion::{
-    AdaptadorCasaSoftware, AprovisionadorMatias, CredencialesCasaSoftware, ErrorCasaSoftware,
+    AdaptadorCasaSoftware, AprovisionadorProveedor, CredencialesCasaSoftware, ErrorCasaSoftware,
     FabricaProveedorMatias, SolicitudSubcuenta,
 };
 use coral_infra::secretos::{AlmacenSecretosPostgres, CifradorSecretos};
@@ -237,4 +238,36 @@ async fn el_token_de_un_ambiente_no_sirve_para_el_otro() {
 
     assert_eq!(resultado, Err(ErrorCasaSoftware::NoConfigurada));
     assert!(mock.peticiones().is_empty());
+}
+
+#[tokio::test]
+async fn adaptador_casa_software_funciona_polimorficamente_detras_de_arc_dyn_aprovisionador() {
+    let mock = MockMatias::iniciar().await;
+    let ruta_busqueda = "/company/customers";
+    let exacta = fila(NIT, SUBCUENTA, 1);
+    mock.responder(
+        "GET",
+        ruta_busqueda,
+        Respuesta::ok(&pagina(json!([exacta]), 1)),
+    );
+    mock.responder("GET", ruta_busqueda, Respuesta::ok(&pagina(json!([]), 1)));
+    let ruta_alta = format!("/company/{PRINCIPAL}/customer");
+    mock.responder("POST", &ruta_alta, Respuesta::ok(&creada()));
+
+    let aprovisionador: Arc<dyn AprovisionadorProveedor> =
+        Arc::new(adaptador(&mock, Some(PRINCIPAL)));
+
+    let encontradas = aprovisionador
+        .buscar_subcuentas(Ambiente::Habilitacion, Uuid::new_v4(), NIT)
+        .await
+        .expect("busqueda polimorfica");
+    assert_eq!(encontradas.len(), 1);
+    assert_eq!(encontradas[0].uuid.to_string(), SUBCUENTA);
+    assert!(encontradas[0].activa);
+
+    let uuid = aprovisionador
+        .crear_subcuenta(Ambiente::Habilitacion, Uuid::new_v4(), &solicitud())
+        .await
+        .expect("creacion polimorfica");
+    assert_eq!(uuid.to_string(), SUBCUENTA);
 }

@@ -6,7 +6,7 @@ use coral_infra::administracion::{
     ResultadoAprovisionamiento,
 };
 use coral_infra::facturacion::{
-    AprovisionadorMatias, ErrorCasaSoftware, SolicitudSubcuenta, Subcuenta,
+    AprovisionadorProveedor, ErrorCasaSoftware, SolicitudSubcuenta, Subcuenta,
 };
 use tracing::Instrument;
 use uuid::Uuid;
@@ -16,7 +16,7 @@ const CODIGO_SUBCUENTA_INACTIVA: &str = "matias_subcuenta_inactiva";
 
 #[derive(Clone)]
 pub struct ServicioCasaSoftware {
-    aprovisionador: Arc<dyn AprovisionadorMatias>,
+    aprovisionador: Arc<dyn AprovisionadorProveedor>,
     turno: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -26,7 +26,7 @@ struct Resolucion {
 }
 
 impl ServicioCasaSoftware {
-    pub fn nuevo(aprovisionador: Arc<dyn AprovisionadorMatias>) -> Self {
+    pub fn nuevo(aprovisionador: Arc<dyn AprovisionadorProveedor>) -> Self {
         Self {
             aprovisionador,
             turno: Arc::default(),

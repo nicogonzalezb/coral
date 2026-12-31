@@ -7,10 +7,10 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use coral_infra::facturacion::matias::CacheCatalogosMatias;
 use coral_infra::facturacion::{
-    ConsultaEstadoInterno, ConsultaUltimoDocumento, ErrorProveedor, EstadoRemoto,
-    EstadoValidacionProveedor, FiltroHistorial, MotivoCorreccion, MotivoNoEnvio,
-    NumeroConsultaEstado, OpcionesDescarga, ProveedorFacturacion, ReferenciaDocumento,
-    ResultadoEmision, ResultadoReenvioCorreo, TipoDocumento,
+    ConsultaEstadoInterno, ConsultaUltimoDocumento, ConsultasProveedor, DescargaDocumentos,
+    EmisorDocumentos, ErrorProveedor, EstadoRemoto, EstadoValidacionProveedor, FiltroHistorial,
+    MotivoCorreccion, MotivoNoEnvio, NumeroConsultaEstado, OpcionesDescarga, ProveedorFacturacion,
+    ReferenciaDocumento, ResultadoEmision, ResultadoReenvioCorreo, TipoDocumento,
 };
 use matias::cuerpos::{
     emision_autorizada, identidades, monedas, solicitud_dos_por_ciento_cinco,
@@ -3598,7 +3598,7 @@ async fn motivos_correccion_es_publico_sin_autorizacion_ni_client_uuid() {
         Respuesta::ok(&catalogo_motivos_correccion_completo()),
     );
 
-    let motivos = ProveedorFacturacion::consultar_motivos_correccion(&cliente, Some(5))
+    let motivos = ConsultasProveedor::consultar_motivos_correccion(&cliente, Some(5))
         .await
         .expect("consulta publica");
     assert_eq!(motivos.len(), 1);

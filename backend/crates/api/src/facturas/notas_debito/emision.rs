@@ -11,7 +11,8 @@ use coral_domain::facturas::{
 use coral_domain::Ambiente;
 use coral_infra::configuracion_emision::{ConfiguracionEmision, ResolucionEmpresa};
 use coral_infra::facturacion::{
-    EmisionPreparada, ProveedorFacturacion, SolicitudEmisionNotaDebito,
+    ConsultasProveedor, EmisionPreparada, EmisorDocumentos, ProveedorFacturacion,
+    SolicitudEmisionNotaDebito,
 };
 use coral_infra::facturas::{
     ActualizacionEmision, NotaDebitoRegistro, ResultadoActualizacionNotaDebito,
@@ -117,10 +118,15 @@ async fn continuar_emision(
     let resolucion = exigir_config_emision_nota_debito(&config)?;
     validar_datos_para_emitir(nota, &resolucion)?;
     let proveedor = proveedor_para(&estado, empresa_id, usuario_id).await?;
-    exigir_titular_en_produccion(&proveedor, &config).await?;
-    let preparada =
-        preparar_emision_proveedor(&proveedor, nota, empresa_id, referencia_factura, resolucion)
-            .await?;
+    exigir_titular_en_produccion(proveedor.as_ref(), &config).await?;
+    let preparada = preparar_emision_proveedor(
+        proveedor.as_ref(),
+        nota,
+        empresa_id,
+        referencia_factura,
+        resolucion,
+    )
+    .await?;
     emitir_sin_cancelacion(SolicitudReservaNotaDebito {
         paso: PasoEmisionNotaDebito {
             estado,
@@ -345,7 +351,7 @@ async fn proveedor_para(
 }
 
 async fn exigir_titular_en_produccion(
-    proveedor: &Arc<dyn ProveedorFacturacion>,
+    proveedor: &(impl ConsultasProveedor + ?Sized),
     config: &ConfiguracionEmision,
 ) -> Result<(), ErrorApi> {
     if config.ambiente != Ambiente::Produccion {
@@ -358,7 +364,7 @@ async fn exigir_titular_en_produccion(
 }
 
 async fn preparar_emision_proveedor(
-    proveedor: &Arc<dyn ProveedorFacturacion>,
+    proveedor: &(impl EmisorDocumentos + ?Sized),
     nota: &NotaDebitoRegistro,
     empresa_id: Uuid,
     referencia_factura: ReferenciaFacturaAutorizada,
@@ -381,9 +387,9 @@ async fn preparar_emision_proveedor(
         .map_err(error_proveedor_emision)
 }
 
-async fn interpretar_reserva(
+async fn interpretar_reserva<P: EmisorDocumentos + ?Sized>(
     paso: PasoEmisionNotaDebito,
-    proveedor: Arc<dyn ProveedorFacturacion>,
+    proveedor: Arc<P>,
     preparada: EmisionPreparada,
     totales: Totales,
     reserva: ResultadoReservaNotaDebito,
@@ -424,9 +430,9 @@ async fn interpretar_reserva(
     }
 }
 
-async fn emitir_y_registrar(
+async fn emitir_y_registrar<P: EmisorDocumentos + ?Sized>(
     paso: PasoEmisionNotaDebito,
-    proveedor: Arc<dyn ProveedorFacturacion>,
+    proveedor: Arc<P>,
     preparada: EmisionPreparada,
     totales: Totales,
     clave: Option<String>,

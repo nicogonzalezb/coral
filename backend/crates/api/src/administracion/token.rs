@@ -83,7 +83,7 @@ async fn titular_en_produccion(
         })
         .await
         .map_err(|error| FalloTitular::desde_proveedor(empresa_id, error))?;
-    let nit = verificar_titular(&proveedor, empresa_id, &config.nit).await?;
+    let nit = verificar_titular(proveedor.as_ref(), empresa_id, &config.nit).await?;
     Ok(Some(nit))
 }
 

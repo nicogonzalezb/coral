@@ -11,10 +11,10 @@ use coral_infra::facturacion::matias::{
     CacheCatalogosMatias, ClienteMatias, LimitadorMatias, TokenMatias,
 };
 use coral_infra::facturacion::{
-    ConsultaEstadoInterno, ConsultaUltimoDocumento, EstadoRemoto, MotivoCorreccion,
-    NumeroConsultaEstado, OpcionesDescarga, ProveedorFacturacion, ReferenciaDocumento,
-    ResultadoEmision, SolicitudEmision, SolicitudEmisionNotaCredito, SolicitudEmisionNotaDebito,
-    TipoDocumento,
+    ConsultaEstadoInterno, ConsultaUltimoDocumento, ConsultasProveedor, DescargaDocumentos,
+    EmisorDocumentos, EstadoRemoto, MotivoCorreccion, NumeroConsultaEstado, OpcionesDescarga,
+    ReferenciaDocumento, ResultadoEmision, SolicitudEmision, SolicitudEmisionNotaCredito,
+    SolicitudEmisionNotaDebito, TipoDocumento,
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
