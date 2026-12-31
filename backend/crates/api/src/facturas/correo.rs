@@ -4,6 +4,7 @@ use axum::body::{to_bytes, Body};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use coral_app::config_emision::exigir_token_historial;
 use coral_domain::facturas::{ErrorCampo, EstadoFactura};
 use coral_infra::configuracion_emision::ConfiguracionEmision;
 use coral_infra::facturacion::{
@@ -19,7 +20,6 @@ use crate::auth::ExtractorUsuario;
 use crate::extractores::DocumentoEnEmpresa;
 
 use super::acceso::membresia_escritura;
-use super::config_emision::exigir_token_historial;
 use super::cuerpo::deserializar_cuerpo;
 use super::errores::{CodigoError, ErrorApi};
 use super::proveedor_api::error_proveedor_consulta;

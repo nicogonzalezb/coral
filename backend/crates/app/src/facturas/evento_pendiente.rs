@@ -1,20 +1,18 @@
 use coral_domain::facturas::EstadoFactura;
 use uuid::Uuid;
 
-use crate::app::AppState;
-
-use super::errores::ErrorApi;
+use crate::dependencias::Dependencias;
+use crate::errores::ErrorApp;
 
 pub async fn registrar_evento_pendiente(
-    estado: &AppState,
+    deps: &Dependencias,
     empresa_id: Uuid,
     usuario_id: Uuid,
     factura_id: Uuid,
     actualizacion: &coral_infra::facturas::ActualizacionEmision,
-) -> Result<(), ErrorApi> {
+) -> Result<(), ErrorApp> {
     let detalle = detalle_evento_pendiente(actualizacion);
-    estado
-        .facturas
+    deps.facturas
         .registrar_evento(
             empresa_id,
             usuario_id,
@@ -23,7 +21,7 @@ pub async fn registrar_evento_pendiente(
             &detalle,
         )
         .await
-        .map_err(|_| ErrorApi::Interno)?;
+        .map_err(|_| ErrorApp::Interno)?;
     if actualizacion.estado == EstadoFactura::Authorized {
         tracing::error!(
             operacion = "autorizacion_no_aplicada",

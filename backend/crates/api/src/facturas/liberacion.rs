@@ -1,20 +1,16 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use coral_domain::RolEmpresa;
+use axum::response::IntoResponse;
+use coral_app::facturas;
 use serde::Deserialize;
-use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
 use crate::extractores::{DocumentoEnEmpresa, RutaDiferida};
 
-use super::acceso::membresia_lectura;
-use super::conciliacion::CasoPendiente;
 use super::cuerpo::JsonCuerpo;
-use super::errores::ErrorApi;
-use super::maquina_estados::{liberar, validar_motivo_liberacion};
-use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
+use super::respuesta_factura::responder_factura;
+use super::solicitud::ContextoSolicitud;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,23 +29,13 @@ pub async fn liberar_factura(
         Err(rechazo) => return rechazo.into_response(),
     };
     let ctx = ContextoSolicitud::para_documento("liberar_factura", ruta, usuario.usuario_id);
-    responder_resultado_ctx(
-        &ctx,
-        liberar_interno(estado, usuario.usuario_id, ruta, solicitud).await,
+    let resultado = facturas::liberar(
+        &estado.dependencias(),
+        ruta.empresa_id,
+        usuario.usuario_id,
+        ruta.documento_id,
+        &solicitud.reason,
     )
-}
-
-async fn liberar_interno(
-    estado: AppState,
-    usuario_id: Uuid,
-    ruta: DocumentoEnEmpresa,
-    solicitud: SolicitudLiberacion,
-) -> Result<(StatusCode, Response), ErrorApi> {
-    if membresia_lectura(&estado, usuario_id, ruta.empresa_id).await? != RolEmpresa::Admin {
-        return Err(ErrorApi::Prohibido);
-    }
-    let motivo = validar_motivo_liberacion(&solicitud.reason)?;
-    let caso =
-        CasoPendiente::cargar(estado, ruta.empresa_id, usuario_id, ruta.documento_id).await?;
-    liberar(&caso, &motivo).await
+    .await;
+    responder_factura(&ctx, StatusCode::OK, resultado)
 }

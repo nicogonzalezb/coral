@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+coral-app = { path = "../app" }
 coral-domain = { path = "../domain" }
 coral-infra = { path = "../infra" }
 async-trait = "0.1"

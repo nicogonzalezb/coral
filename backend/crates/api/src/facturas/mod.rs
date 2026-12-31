@@ -2,7 +2,6 @@ mod acceso;
 mod borradores;
 mod calculo;
 mod conciliacion;
-mod config_emision;
 mod consulta;
 mod correo;
 pub(crate) mod cuerpo;
@@ -11,19 +10,17 @@ mod emision;
 mod errores;
 mod estado_dian;
 mod estado_proveedor;
-mod evento_pendiente;
 mod historial;
 mod idempotencia;
 mod liberacion;
-mod maquina_estados;
 mod motivos_correccion;
 mod notas;
 mod proveedor_api;
 mod respuesta_factura;
 mod respuestas;
-mod resultado_emision;
 mod solicitud;
 mod ultimo_documento;
+mod verificador_titular;
 
 use axum::routing::{get, post};
 use axum::Router;
@@ -47,6 +44,7 @@ use notas::{
     obtener_nota_credito, obtener_nota_debito,
 };
 use ultimo_documento::ultimo_documento_proveedor;
+pub(crate) use verificador_titular::VerificadorTitularMatias;
 
 pub fn rutas_facturas() -> Router<AppState> {
     Router::new()

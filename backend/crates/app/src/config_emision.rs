@@ -1,16 +1,16 @@
 use coral_domain::Ambiente;
 use coral_infra::configuracion_emision::{ConfiguracionEmision, ResolucionEmpresa};
 
-use super::errores::{CodigoError, ErrorApi};
+use crate::errores::{CodigoError, ErrorApp};
 
-pub fn exigir_config_emision(config: &ConfiguracionEmision) -> Result<ResolucionEmpresa, ErrorApi> {
+pub fn exigir_config_emision(config: &ConfiguracionEmision) -> Result<ResolucionEmpresa, ErrorApp> {
     if !config.tiene_conexion_matias() {
-        return Err(ErrorApi::ConCodigo(
+        return Err(ErrorApp::ConCodigo(
             CodigoError::ProviderTokenMissing,
             "Falta configurar el token del proveedor de facturación.",
         ));
     }
-    config.resolucion.clone().ok_or(ErrorApi::ConCodigo(
+    config.resolucion.clone().ok_or(ErrorApp::ConCodigo(
         CodigoError::ProviderConfigIncomplete,
         "Falta configurar la resolución de numeración.",
     ))
@@ -18,9 +18,9 @@ pub fn exigir_config_emision(config: &ConfiguracionEmision) -> Result<Resolucion
 
 pub fn exigir_config_emision_nota_credito(
     config: &ConfiguracionEmision,
-) -> Result<ResolucionEmpresa, ErrorApi> {
+) -> Result<ResolucionEmpresa, ErrorApp> {
     if !config.tiene_conexion_matias() {
-        return Err(ErrorApi::ConCodigo(
+        return Err(ErrorApp::ConCodigo(
             CodigoError::ProviderTokenMissing,
             "Falta configurar el token del proveedor de facturación.",
         ));
@@ -35,12 +35,12 @@ pub fn exigir_config_emision_nota_credito(
             ambiente = config.ambiente.como_db(),
             "emision de nota credito rechazada en produccion por ausencia de resolucion dedicada tipo 5"
         );
-        return Err(ErrorApi::ConCodigo(
+        return Err(ErrorApp::ConCodigo(
             CodigoError::CreditNoteResolutionMissing,
             "Falta configurar una resolución habilitada para notas crédito (tipo 5 / CN15) en producción.",
         ));
     }
-    let resolucion = config.resolucion.clone().ok_or(ErrorApi::ConCodigo(
+    let resolucion = config.resolucion.clone().ok_or(ErrorApp::ConCodigo(
         CodigoError::ProviderConfigIncomplete,
         "Falta configurar la resolución de numeración.",
     ))?;
@@ -57,9 +57,9 @@ pub fn exigir_config_emision_nota_credito(
 
 pub fn exigir_config_emision_nota_debito(
     config: &ConfiguracionEmision,
-) -> Result<ResolucionEmpresa, ErrorApi> {
+) -> Result<ResolucionEmpresa, ErrorApp> {
     if !config.tiene_conexion_matias() {
-        return Err(ErrorApi::ConCodigo(
+        return Err(ErrorApp::ConCodigo(
             CodigoError::ProviderTokenMissing,
             "Falta configurar el token del proveedor de facturación.",
         ));
@@ -74,12 +74,12 @@ pub fn exigir_config_emision_nota_debito(
             ambiente = config.ambiente.como_db(),
             "emision de nota debito rechazada en produccion por ausencia de resolucion dedicada tipo 4"
         );
-        return Err(ErrorApi::ConCodigo(
+        return Err(ErrorApp::ConCodigo(
             CodigoError::DebitNoteResolutionMissing,
             "Falta configurar una resolución habilitada para notas débito (tipo 4 / CN15) en producción.",
         ));
     }
-    let resolucion = config.resolucion.clone().ok_or(ErrorApi::ConCodigo(
+    let resolucion = config.resolucion.clone().ok_or(ErrorApp::ConCodigo(
         CodigoError::ProviderConfigIncomplete,
         "Falta configurar la resolución de numeración.",
     ))?;
@@ -94,9 +94,9 @@ pub fn exigir_config_emision_nota_debito(
     Ok(resolucion)
 }
 
-pub fn exigir_token_historial(config: &ConfiguracionEmision) -> Result<(), ErrorApi> {
+pub fn exigir_token_historial(config: &ConfiguracionEmision) -> Result<(), ErrorApp> {
     if !config.tiene_conexion_matias() {
-        return Err(ErrorApi::ConCodigo(
+        return Err(ErrorApp::ConCodigo(
             CodigoError::ProviderTokenMissing,
             "Falta configurar el token del proveedor de facturación.",
         ));
@@ -106,7 +106,6 @@ pub fn exigir_token_historial(config: &ConfiguracionEmision) -> Result<(), Error
 
 #[cfg(test)]
 mod tests {
-    use axum::http::StatusCode;
     use chrono::NaiveDate;
     use uuid::Uuid;
 
@@ -152,13 +151,12 @@ mod tests {
     }
 
     #[test]
-    fn en_produccion_sin_resolucion_nc_rechaza_con_422() {
+    fn en_produccion_sin_resolucion_nc_se_rechaza() {
         let config = config_base(Ambiente::Produccion);
         let err = exigir_config_emision_nota_credito(&config).expect_err("debe fallar");
         match err {
-            ErrorApi::ConCodigo(codigo, _) => {
+            ErrorApp::ConCodigo(codigo, _) => {
                 assert_eq!(codigo, CodigoError::CreditNoteResolutionMissing);
-                assert_eq!(codigo.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
             }
             _ => panic!("error inesperado"),
         }
@@ -184,13 +182,12 @@ mod tests {
     }
 
     #[test]
-    fn en_produccion_sin_resolucion_nd_rechaza_con_422() {
+    fn en_produccion_sin_resolucion_nd_se_rechaza() {
         let config = config_base(Ambiente::Produccion);
         let err = exigir_config_emision_nota_debito(&config).expect_err("debe fallar");
         match err {
-            ErrorApi::ConCodigo(codigo, _) => {
+            ErrorApp::ConCodigo(codigo, _) => {
                 assert_eq!(codigo, CodigoError::DebitNoteResolutionMissing);
-                assert_eq!(codigo.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
             }
             _ => panic!("error inesperado"),
         }

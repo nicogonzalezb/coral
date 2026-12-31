@@ -315,6 +315,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "coral-app",
  "coral-domain",
  "coral-infra",
  "http",
@@ -334,6 +335,23 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "coral-app"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "coral-domain",
+ "coral-infra",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 

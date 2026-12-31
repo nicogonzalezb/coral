@@ -3,6 +3,7 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use coral_app::proveedor::referencia_desde_factura;
 use coral_domain::facturas::{ErrorCampo, EstadoFactura};
 use coral_infra::facturacion::{OpcionesDescarga, ProveedorFacturacion, TipoDocumento};
 use coral_infra::facturas::FacturaRegistro;
@@ -18,8 +19,7 @@ use crate::extractores::DocumentoEnEmpresa;
 use super::acceso::membresia_lectura;
 use super::errores::ErrorApi;
 use super::proveedor_api::{
-    error_proveedor_consulta, referencia_desde_factura, sanitizar_nombre_archivo,
-    tipo_documento_desde_kind,
+    error_proveedor_consulta, sanitizar_nombre_archivo, tipo_documento_desde_kind,
 };
 use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 

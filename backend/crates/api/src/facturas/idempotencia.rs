@@ -39,6 +39,7 @@ fn es_ascii_visible(ch: char) -> bool {
 mod tests {
     use axum::http::StatusCode;
 
+    use super::super::errores::EstadoHttp;
     use super::*;
 
     #[test]

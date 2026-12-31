@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use coral_app::config_emision::exigir_token_historial;
 use coral_domain::facturas::ErrorCampo;
 use coral_domain::Ambiente;
 use coral_infra::configuracion_emision::ConfiguracionEmision;
@@ -18,7 +19,6 @@ use crate::auth::ExtractorUsuario;
 use crate::extractores::EmpresaId;
 
 use super::acceso::membresia_lectura;
-use super::config_emision::exigir_token_historial;
 use super::errores::{CodigoError, ErrorApi};
 use super::proveedor_api::error_proveedor_consulta;
 use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};

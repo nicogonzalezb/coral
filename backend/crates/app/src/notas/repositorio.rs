@@ -13,16 +13,16 @@ use coral_infra::facturas::{
 };
 use uuid::Uuid;
 
-use crate::app::AppState;
+use crate::dependencias::Dependencias;
 
 pub(super) struct RepositorioNota<'a> {
-    estado: &'a AppState,
+    deps: &'a Dependencias,
     tipo: TipoNota,
 }
 
 impl<'a> RepositorioNota<'a> {
-    pub(super) fn nuevo(estado: &'a AppState, tipo: TipoNota) -> Self {
-        Self { estado, tipo }
+    pub(super) fn nuevo(deps: &'a Dependencias, tipo: TipoNota) -> Self {
+        Self { deps, tipo }
     }
 
     pub(super) async fn listar_por_factura(
@@ -33,13 +33,13 @@ impl<'a> RepositorioNota<'a> {
     ) -> Result<Option<ResumenNotasFactura>, InfraError> {
         match self.tipo {
             TipoNota::Credito => Ok(self
-                .estado
+                .deps
                 .notas_credito
                 .listar_por_factura(empresa_id, usuario_id, factura_id)
                 .await?
                 .map(resumen_desde_credito)),
             TipoNota::Debito => Ok(self
-                .estado
+                .deps
                 .notas_debito
                 .listar_por_factura(empresa_id, usuario_id, factura_id)
                 .await?
@@ -58,7 +58,7 @@ impl<'a> RepositorioNota<'a> {
             TipoNota::Credito => {
                 let solicitud = nueva_a_credito(nueva);
                 Ok(resultado_crear_desde_credito(
-                    self.estado
+                    self.deps
                         .notas_credito
                         .crear_borrador(empresa_id, usuario_id, factura_id, &solicitud)
                         .await?,
@@ -67,7 +67,7 @@ impl<'a> RepositorioNota<'a> {
             TipoNota::Debito => {
                 let solicitud = nueva_a_debito(nueva);
                 Ok(resultado_crear_desde_debito(
-                    self.estado
+                    self.deps
                         .notas_debito
                         .crear_borrador(empresa_id, usuario_id, factura_id, &solicitud)
                         .await?,
@@ -84,13 +84,13 @@ impl<'a> RepositorioNota<'a> {
     ) -> Result<Option<NotaRegistro>, InfraError> {
         match self.tipo {
             TipoNota::Credito => Ok(self
-                .estado
+                .deps
                 .notas_credito
                 .obtener(empresa_id, usuario_id, nota_id)
                 .await?
                 .map(registro_desde_credito)),
             TipoNota::Debito => Ok(self
-                .estado
+                .deps
                 .notas_debito
                 .obtener(empresa_id, usuario_id, nota_id)
                 .await?
@@ -109,7 +109,7 @@ impl<'a> RepositorioNota<'a> {
             TipoNota::Credito => {
                 let solicitud = nueva_a_credito(nueva);
                 Ok(resultado_edicion_desde_credito(
-                    self.estado
+                    self.deps
                         .notas_credito
                         .reemplazar_borrador(empresa_id, usuario_id, nota_id, &solicitud)
                         .await?,
@@ -118,7 +118,7 @@ impl<'a> RepositorioNota<'a> {
             TipoNota::Debito => {
                 let solicitud = nueva_a_debito(nueva);
                 Ok(resultado_edicion_desde_debito(
-                    self.estado
+                    self.deps
                         .notas_debito
                         .reemplazar_borrador(empresa_id, usuario_id, nota_id, &solicitud)
                         .await?,
@@ -137,13 +137,13 @@ impl<'a> RepositorioNota<'a> {
     ) -> Result<ResultadoReservaNota, InfraError> {
         match self.tipo {
             TipoNota::Credito => Ok(resultado_reserva_desde_credito(
-                self.estado
+                self.deps
                     .notas_credito
                     .reservar_emision(empresa_id, usuario_id, nota_id, clave, updated_at)
                     .await?,
             )),
             TipoNota::Debito => Ok(resultado_reserva_desde_debito(
-                self.estado
+                self.deps
                     .notas_debito
                     .reservar_emision(empresa_id, usuario_id, nota_id, clave, updated_at)
                     .await?,
@@ -160,13 +160,13 @@ impl<'a> RepositorioNota<'a> {
     ) -> Result<ResultadoActualizacionNota, InfraError> {
         match self.tipo {
             TipoNota::Credito => Ok(resultado_actualizacion_desde_credito(
-                self.estado
+                self.deps
                     .notas_credito
                     .registrar_resultado_emision(empresa_id, usuario_id, nota_id, actualizacion)
                     .await?,
             )),
             TipoNota::Debito => Ok(resultado_actualizacion_desde_debito(
-                self.estado
+                self.deps
                     .notas_debito
                     .registrar_resultado_emision(empresa_id, usuario_id, nota_id, actualizacion)
                     .await?,
@@ -184,13 +184,13 @@ impl<'a> RepositorioNota<'a> {
     ) -> Result<(), InfraError> {
         match self.tipo {
             TipoNota::Credito => {
-                self.estado
+                self.deps
                     .notas_credito
                     .registrar_evento(empresa_id, usuario_id, nota_id, evento, detalle)
                     .await
             }
             TipoNota::Debito => {
-                self.estado
+                self.deps
                     .notas_debito
                     .registrar_evento(empresa_id, usuario_id, nota_id, evento, detalle)
                     .await
@@ -207,13 +207,13 @@ impl<'a> RepositorioNota<'a> {
     ) -> Result<bool, InfraError> {
         match self.tipo {
             TipoNota::Credito => {
-                self.estado
+                self.deps
                     .notas_credito
                     .clave_ya_usada(empresa_id, usuario_id, nota_id, clave)
                     .await
             }
             TipoNota::Debito => {
-                self.estado
+                self.deps
                     .notas_debito
                     .clave_ya_usada(empresa_id, usuario_id, nota_id, clave)
                     .await
@@ -229,13 +229,13 @@ impl<'a> RepositorioNota<'a> {
     ) -> Result<Option<IntentoVigente>, InfraError> {
         match self.tipo {
             TipoNota::Credito => {
-                self.estado
+                self.deps
                     .notas_credito
                     .intento_vigente(empresa_id, usuario_id, nota_id)
                     .await
             }
             TipoNota::Debito => {
-                self.estado
+                self.deps
                     .notas_debito
                     .intento_vigente(empresa_id, usuario_id, nota_id)
                     .await
@@ -253,7 +253,7 @@ impl<'a> RepositorioNota<'a> {
     ) -> Result<ResultadoActualizacionNota, InfraError> {
         match self.tipo {
             TipoNota::Credito => Ok(resultado_actualizacion_desde_credito(
-                self.estado
+                self.deps
                     .notas_credito
                     .liberar_por_administrador(
                         empresa_id,
@@ -265,7 +265,7 @@ impl<'a> RepositorioNota<'a> {
                     .await?,
             )),
             TipoNota::Debito => Ok(resultado_actualizacion_desde_debito(
-                self.estado
+                self.deps
                     .notas_debito
                     .liberar_por_administrador(
                         empresa_id,

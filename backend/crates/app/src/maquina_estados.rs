@@ -1,21 +1,19 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::http::StatusCode;
-use axum::response::Response;
 use coral_domain::facturas::{ErrorCampo, EstadoFactura, Totales};
 use coral_domain::Ambiente;
-use coral_infra::facturacion::{parece_secreto, ConsultasProveedor, ErrorProveedor, EstadoRemoto};
+use coral_infra::facturacion::{
+    parece_secreto, ErrorProveedor, EstadoRemoto, ProveedorFacturacion,
+};
 use coral_infra::facturas::{ActualizacionEmision, IntentoVigente, ModoResultado};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::app::AppState;
-use crate::titular::verificar_titular;
-
-use super::errores::{CodigoError, ErrorApi};
-use super::proveedor_api::error_proveedor_consulta;
-use super::resultado_emision::{mapear_autorizacion_conciliacion, mapear_rechazo_conciliacion};
+use crate::dependencias::Dependencias;
+use crate::errores::{CodigoError, ErrorApp};
+use crate::proveedor::error_proveedor_consulta;
+use crate::resultado_emision::{mapear_autorizacion_conciliacion, mapear_rechazo_conciliacion};
 
 const MENSAJE_SIN_CONFIRMAR: &str =
     "Matías todavía no confirma el envío. Vuelve a conciliar en unos minutos.";
@@ -44,6 +42,7 @@ pub struct TextosCicloEmision {
 #[async_trait]
 pub trait DocumentoEmitible: Send + Sync {
     type Proveedor: Send + Sync;
+    type Registro: Send;
 
     fn empresa_id(&self) -> Uuid;
     fn documento_id(&self) -> Uuid;
@@ -58,54 +57,52 @@ pub trait DocumentoEmitible: Send + Sync {
 
     async fn consultar_proveedor(&self) -> Result<(Self::Proveedor, EstadoRemoto), ErrorProveedor>;
 
-    async fn emisor_confiable(&self, proveedor: &Self::Proveedor) -> Result<bool, ErrorApi>;
+    async fn emisor_confiable(&self, proveedor: &Self::Proveedor) -> Result<bool, ErrorApp>;
 
     async fn aplicar(
         &self,
         actualizacion: ActualizacionEmision,
-    ) -> Result<(StatusCode, Response), ErrorApi>;
+    ) -> Result<Self::Registro, ErrorApp>;
 
-    async fn sin_cambios(
-        &self,
-        evento: &str,
-        detalle: &str,
-    ) -> Result<(StatusCode, Response), ErrorApi>;
+    async fn sin_cambios(&self, evento: &str, detalle: &str) -> Result<Self::Registro, ErrorApp>;
 
     async fn liberar_por_administrador(
         &self,
         motivo: &str,
         intentada: &ActualizacionEmision,
-    ) -> Result<(StatusCode, Response), ErrorApi>;
+    ) -> Result<Self::Registro, ErrorApp>;
 }
 
 pub async fn verificar_emisor_confiable(
-    estado: &AppState,
+    deps: &Dependencias,
     empresa_id: Uuid,
     usuario_id: Uuid,
-    proveedor: &(impl ConsultasProveedor + ?Sized),
-) -> Result<bool, ErrorApi> {
-    let config = estado
+    proveedor: &dyn ProveedorFacturacion,
+) -> Result<bool, ErrorApp> {
+    let config = deps
         .configuracion_emision
         .cargar(empresa_id, usuario_id)
         .await
-        .map_err(|_| ErrorApi::Interno)?
-        .ok_or_else(ErrorApi::no_encontrado)?;
+        .map_err(|_| ErrorApp::Interno)?
+        .ok_or_else(ErrorApp::no_encontrado)?;
     if config.ambiente != Ambiente::Produccion {
         return Ok(true);
     }
-    Ok(verificar_titular(proveedor, config.empresa_id, &config.nit)
+    Ok(deps
+        .verificador_titular
+        .verificar(proveedor, config.empresa_id, &config.nit)
         .await
         .is_ok())
 }
 
-pub fn validar_motivo_liberacion(motivo: &str) -> Result<String, ErrorApi> {
+pub fn validar_motivo_liberacion(motivo: &str) -> Result<String, ErrorApp> {
     let motivo = motivo.trim();
     let largo = motivo.chars().count();
     if !(MOTIVO_MINIMO..=MOTIVO_MAXIMO).contains(&largo)
         || motivo.chars().any(char::is_control)
         || parece_secreto(motivo)
     {
-        return Err(ErrorApi::Validacion(vec![ErrorCampo::nuevo(
+        return Err(ErrorApp::Validacion(vec![ErrorCampo::nuevo(
             vec![json!("body"), json!("reason")],
             DETALLE_MOTIVO,
         )]));
@@ -113,7 +110,7 @@ pub fn validar_motivo_liberacion(motivo: &str) -> Result<String, ErrorApi> {
     Ok(motivo.to_owned())
 }
 
-pub async fn conciliar<D: DocumentoEmitible>(doc: &D) -> Result<(StatusCode, Response), ErrorApi> {
+pub async fn conciliar<D: DocumentoEmitible>(doc: &D) -> Result<D::Registro, ErrorApp> {
     let textos = doc.textos();
     registrar_inicio_conciliacion(doc, textos);
     let (proveedor, remoto) = match doc.consultar_proveedor().await {
@@ -153,10 +150,7 @@ pub async fn conciliar<D: DocumentoEmitible>(doc: &D) -> Result<(StatusCode, Res
     }
 }
 
-pub async fn liberar<D: DocumentoEmitible>(
-    doc: &D,
-    motivo: &str,
-) -> Result<(StatusCode, Response), ErrorApi> {
+pub async fn liberar<D: DocumentoEmitible>(doc: &D, motivo: &str) -> Result<D::Registro, ErrorApp> {
     exigir_envio_liberable(doc)?;
     liberar_o_aplicar_respuesta(doc, motivo).await
 }
@@ -230,7 +224,7 @@ async fn dejar_por_confirmar<D: DocumentoEmitible>(
     evento: &str,
     codigo: &'static str,
     mensaje: &str,
-) -> Result<(StatusCode, Response), ErrorApi> {
+) -> Result<D::Registro, ErrorApp> {
     if !debe_quedar_por_confirmar(doc) {
         return doc.sin_cambios(evento, codigo).await;
     }
@@ -242,9 +236,7 @@ async fn dejar_por_confirmar<D: DocumentoEmitible>(
     .await
 }
 
-async fn esperar_confirmacion<D: DocumentoEmitible>(
-    doc: &D,
-) -> Result<(StatusCode, Response), ErrorApi> {
+async fn esperar_confirmacion<D: DocumentoEmitible>(doc: &D) -> Result<D::Registro, ErrorApp> {
     if doc.estado() != EstadoFactura::Unknown {
         return doc
             .sin_cambios("conciliacion_sin_registro", "awaiting_confirmation")
@@ -265,7 +257,7 @@ async fn esperar_confirmacion<D: DocumentoEmitible>(
 async fn sin_registro<D: DocumentoEmitible>(
     doc: &D,
     proveedor: &D::Proveedor,
-) -> Result<(StatusCode, Response), ErrorApi> {
+) -> Result<D::Registro, ErrorApp> {
     let textos = doc.textos();
     if doc.esta_liberada() {
         return doc
@@ -308,7 +300,7 @@ async fn sin_registro<D: DocumentoEmitible>(
 async fn sin_determinar<D: DocumentoEmitible>(
     doc: &D,
     error: ErrorProveedor,
-) -> Result<ErrorApi, ErrorApi> {
+) -> Result<ErrorApp, ErrorApp> {
     let textos = doc.textos();
     registrar_error_consulta(doc, textos, &error);
     dejar_por_confirmar(
@@ -321,15 +313,15 @@ async fn sin_determinar<D: DocumentoEmitible>(
     Ok(error_proveedor_consulta(error))
 }
 
-fn exigir_envio_liberable<D: DocumentoEmitible>(doc: &D) -> Result<(), ErrorApi> {
+fn exigir_envio_liberable<D: DocumentoEmitible>(doc: &D) -> Result<(), ErrorApp> {
     if !doc.estado().admite_conciliacion() {
-        return Err(ErrorApi::ConCodigo(
+        return Err(ErrorApp::ConCodigo(
             CodigoError::InvalidState,
             doc.textos().detalle_estado_liberacion,
         ));
     }
     if !espera_cumplida(doc) {
-        return Err(ErrorApi::ConCodigo(
+        return Err(ErrorApp::ConCodigo(
             CodigoError::EmissionInProgress,
             DETALLE_ENVIO_RECIENTE,
         ));
@@ -340,7 +332,7 @@ fn exigir_envio_liberable<D: DocumentoEmitible>(doc: &D) -> Result<(), ErrorApi>
 async fn liberar_o_aplicar_respuesta<D: DocumentoEmitible>(
     doc: &D,
     motivo: &str,
-) -> Result<(StatusCode, Response), ErrorApi> {
+) -> Result<D::Registro, ErrorApp> {
     match doc.consultar_proveedor().await {
         Ok((_, EstadoRemoto::Autorizada(datos))) => {
             let actualizacion = mapear_autorizacion_conciliacion(
@@ -371,7 +363,7 @@ async fn liberar_o_aplicar_respuesta<D: DocumentoEmitible>(
 async fn liberar_sin_confirmacion<D: DocumentoEmitible>(
     doc: &D,
     motivo: &str,
-) -> Result<(StatusCode, Response), ErrorApi> {
+) -> Result<D::Registro, ErrorApp> {
     let intentada = ActualizacionEmision::nueva(
         EstadoFactura::Draft,
         "liberacion_no_aplicada",
@@ -386,21 +378,19 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use axum::http::StatusCode;
-    use axum::response::{IntoResponse, Response};
     use coral_domain::facturas::{EstadoFactura, Totales};
     use coral_infra::facturacion::{DatosAutorizacion, ErrorProveedor, EstadoRemoto};
     use coral_infra::facturas::{ActualizacionEmision, IntentoVigente, ModoResultado};
     use rust_decimal::Decimal;
     use uuid::Uuid;
 
-    use crate::app::ESPERA_LIBERACION;
+    use crate::dependencias::ESPERA_LIBERACION;
 
-    use super::super::errores::{CodigoError, ErrorApi};
     use super::{
         conciliar, liberar, validar_motivo_liberacion, DocumentoEmitible, TextosCicloEmision,
         MENSAJE_EN_PROCESO, MENSAJE_SIN_CONFIRMAR,
     };
+    use crate::errores::{CodigoError, ErrorApp};
 
     const TEXTOS_PRUEBA: TextosCicloEmision = TextosCicloEmision {
         operacion_conciliar: "conciliar_documento_prueba",
@@ -448,7 +438,7 @@ mod tests {
         contenido_bloqueado: bool,
         tiene_referencia_envio: bool,
         respuesta_proveedor: Result<EstadoRemoto, ErrorProveedor>,
-        emisor_es_confiable: Result<bool, ErrorApi>,
+        emisor_es_confiable: Result<bool, ErrorApp>,
         fallo_al_aplicar: Option<(CodigoError, &'static str)>,
         acciones: Mutex<Vec<AccionRegistrada>>,
     }
@@ -487,6 +477,7 @@ mod tests {
     #[async_trait]
     impl DocumentoEmitible for DocumentoPrueba {
         type Proveedor = ();
+        type Registro = ();
 
         fn empresa_id(&self) -> Uuid {
             self.empresa_id
@@ -547,17 +538,14 @@ mod tests {
             }
         }
 
-        async fn emisor_confiable(&self, _: &()) -> Result<bool, ErrorApi> {
+        async fn emisor_confiable(&self, _: &()) -> Result<bool, ErrorApp> {
             match &self.emisor_es_confiable {
                 Ok(valor) => Ok(*valor),
-                Err(_) => Err(ErrorApi::Interno),
+                Err(_) => Err(ErrorApp::Interno),
             }
         }
 
-        async fn aplicar(
-            &self,
-            actualizacion: ActualizacionEmision,
-        ) -> Result<(StatusCode, Response), ErrorApi> {
+        async fn aplicar(&self, actualizacion: ActualizacionEmision) -> Result<(), ErrorApp> {
             self.acciones
                 .lock()
                 .expect("lock")
@@ -573,16 +561,12 @@ mod tests {
                     envio_uuid: actualizacion.envio_proveedor_uuid,
                 });
             if let Some((codigo, detalle)) = self.fallo_al_aplicar {
-                return Err(ErrorApi::ConCodigo(codigo, detalle));
+                return Err(ErrorApp::ConCodigo(codigo, detalle));
             }
-            Ok((StatusCode::OK, StatusCode::OK.into_response()))
+            Ok(())
         }
 
-        async fn sin_cambios(
-            &self,
-            evento: &str,
-            detalle: &str,
-        ) -> Result<(StatusCode, Response), ErrorApi> {
+        async fn sin_cambios(&self, evento: &str, detalle: &str) -> Result<(), ErrorApp> {
             self.acciones
                 .lock()
                 .expect("lock")
@@ -590,14 +574,14 @@ mod tests {
                     evento: evento.to_owned(),
                     detalle: detalle.to_owned(),
                 });
-            Ok((StatusCode::OK, StatusCode::OK.into_response()))
+            Ok(())
         }
 
         async fn liberar_por_administrador(
             &self,
             motivo: &str,
             intentada: &ActualizacionEmision,
-        ) -> Result<(StatusCode, Response), ErrorApi> {
+        ) -> Result<(), ErrorApp> {
             self.acciones
                 .lock()
                 .expect("lock")
@@ -606,7 +590,7 @@ mod tests {
                     evento_intentada: intentada.evento.clone(),
                     detalle_intentada: intentada.detalle.clone(),
                 });
-            Ok((StatusCode::OK, StatusCode::OK.into_response()))
+            Ok(())
         }
     }
 
@@ -626,8 +610,7 @@ mod tests {
         let mut doc = DocumentoPrueba::nuevo(EstadoFactura::Submitting);
         doc.respuesta_proveedor = Ok(EstadoRemoto::Autorizada(autorizacion_completa()));
 
-        let (status, _) = conciliar(&doc).await.expect("ok");
-        assert_eq!(status, StatusCode::OK);
+        conciliar(&doc).await.expect("ok");
         assert_eq!(
             doc.acciones(),
             vec![AccionRegistrada::Aplicada {
@@ -656,8 +639,7 @@ mod tests {
             impuestos_reportados_vacios: false,
         }));
 
-        let (status, _) = conciliar(&doc).await.expect("ok");
-        assert_eq!(status, StatusCode::OK);
+        conciliar(&doc).await.expect("ok");
         let acciones = doc.acciones();
         assert_eq!(acciones.len(), 1);
         match &acciones[0] {
@@ -691,8 +673,7 @@ mod tests {
             referencia_proveedor: Some("ENVIO-OLD".to_owned()),
         });
 
-        let (status, _) = conciliar(&doc).await.expect("ok");
-        assert_eq!(status, StatusCode::OK);
+        conciliar(&doc).await.expect("ok");
         assert_eq!(
             doc.acciones(),
             vec![AccionRegistrada::SinCambios {
@@ -714,8 +695,7 @@ mod tests {
             referencia_proveedor: Some("ENVIO-RECH-1".to_owned()),
         });
 
-        let (status, _) = conciliar(&doc).await.expect("ok");
-        assert_eq!(status, StatusCode::OK);
+        conciliar(&doc).await.expect("ok");
         assert_eq!(
             doc.acciones(),
             vec![AccionRegistrada::Aplicada {
@@ -821,7 +801,7 @@ mod tests {
         emisor_inseguro.intento.antiguedad = ESPERA_LIBERACION;
         emisor_inseguro.emisor_es_confiable = Ok(false);
         let error = conciliar(&emisor_inseguro).await.expect_err("error");
-        assert_eq!(error.status_code(), StatusCode::BAD_GATEWAY);
+        assert_eq!(error, ErrorApp::Proveedor);
         assert_eq!(
             emisor_inseguro.acciones(),
             vec![AccionRegistrada::Aplicada {
@@ -880,14 +860,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn conciliar_error_proveedor_deja_por_confirmar_y_mapea_error_http() {
+    async fn conciliar_error_proveedor_deja_por_confirmar_y_mapea_error_tipado() {
         let mut doc = DocumentoPrueba::nuevo(EstadoFactura::Unknown);
         doc.respuesta_proveedor = Err(ErrorProveedor::Limite {
             retry_after_secs: Some(45),
         });
 
         let error = conciliar(&doc).await.expect_err("error");
-        assert_eq!(error.status_code(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            error,
+            ErrorApp::LimiteProveedor {
+                retry_after_secs: Some(45)
+            }
+        );
         assert_eq!(
             doc.acciones(),
             vec![AccionRegistrada::Aplicada {
@@ -911,7 +896,10 @@ mod tests {
         doc.fallo_al_aplicar = Some((CodigoError::InvoiceStateChanged, "cambio de estado"));
 
         let error = conciliar(&doc).await.expect_err("conflicto");
-        assert_eq!(error.status_code(), StatusCode::CONFLICT);
+        assert!(matches!(
+            error,
+            ErrorApp::ConCodigo(CodigoError::InvoiceStateChanged, _)
+        ));
     }
 
     #[tokio::test]
@@ -920,7 +908,10 @@ mod tests {
         doc.respuesta_proveedor = Err(ErrorProveedor::TokenInvalido);
 
         let error = conciliar(&doc).await.expect_err("token invalido");
-        assert_eq!(error.status_code(), StatusCode::CONFLICT);
+        assert!(matches!(
+            error,
+            ErrorApp::ConCodigo(CodigoError::TokenInvalid, _)
+        ));
         assert_eq!(
             doc.acciones(),
             vec![AccionRegistrada::SinCambios {
@@ -943,7 +934,10 @@ mod tests {
             let error = liberar(&doc, "Verificado en portal sin registro")
                 .await
                 .expect_err("estado invalido");
-            assert_eq!(error.status_code(), StatusCode::CONFLICT);
+            assert!(matches!(
+                error,
+                ErrorApp::ConCodigo(CodigoError::InvalidState, _)
+            ));
             assert!(doc.acciones().is_empty());
         }
 
@@ -952,7 +946,10 @@ mod tests {
         let error = liberar(&reciente, "Verificado en portal sin registro")
             .await
             .expect_err("muy reciente");
-        assert_eq!(error.status_code(), StatusCode::CONFLICT);
+        assert!(matches!(
+            error,
+            ErrorApp::ConCodigo(CodigoError::EmissionInProgress, _)
+        ));
         assert!(reciente.acciones().is_empty());
     }
 
@@ -1052,7 +1049,7 @@ mod tests {
             "Se intento con Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.aaa.bbb",
         ] {
             let error = validar_motivo_liberacion(invalido).expect_err("invalido");
-            assert_eq!(error.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(matches!(error, ErrorApp::Validacion(_)));
         }
     }
 }

@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -27,9 +27,7 @@ use coral_infra::facturacion::{
     SolicitudEmisionNotaCredito, SolicitudEmisionNotaDebito, TipoDocumento, TokenCandidato,
     UltimoDocumentoValido,
 };
-use coral_infra::facturas::notas::{
-    NotaRegistro, ResultadoCrearNota, ResultadoEdicionNota, ResumenNotasFactura, TipoNota,
-};
+use coral_infra::facturas::notas::{NotaRegistro, ResumenNotasFactura, TipoNota};
 use coral_infra::facturas::{
     ActualizacionEmision, FacturaRegistro, IntentoVigente, NotaCreditoRegistro, NotaDebitoRegistro,
     NuevaNotaCredito, NuevaNotaDebito, RepositorioFacturas, RepositorioNotasCredito,
@@ -53,12 +51,8 @@ use uuid::Uuid;
 use crate::app::{construir_router, AppState};
 use crate::auth::{AuthError, ProveedorJwks, VerificadorJwt};
 
-use super::super::errores::{CodigoError, ErrorApi};
-use super::borradores::{mapear_creacion, mapear_edicion};
-use super::conciliacion::detalle_evento_pendiente_nota;
-use super::liberacion::validar_motivo;
+use super::operaciones::OperacionesNota;
 use super::respuestas::{respuesta_lista_notas, respuesta_nota};
-use super::ConfigNota;
 
 const ISSUER_PRUEBA: &str = "https://auth.coral.test/auth/v1";
 const AUDIENCE_PRUEBA: &str = "authenticated";
@@ -932,73 +926,24 @@ fn construir_app(
 }
 
 #[test]
-fn config_nota_distingue_operaciones_codigos_y_mensajes_entre_credito_y_debito() {
-    let nc = ConfigNota::para(TipoNota::Credito);
-    let nd = ConfigNota::para(TipoNota::Debito);
+fn operaciones_de_log_distinguen_credito_y_debito() {
+    let nc = OperacionesNota::para(TipoNota::Credito);
+    let nd = OperacionesNota::para(TipoNota::Debito);
 
-    assert_eq!(nc.operacion_listar, "listar_notas_credito");
-    assert_eq!(nd.operacion_listar, "listar_notas_debito");
-    assert_eq!(nc.operacion_crear, "crear_nota_credito");
-    assert_eq!(nd.operacion_crear, "crear_nota_debito");
-    assert_eq!(nc.operacion_emitir, "emitir_nota_credito");
-    assert_eq!(nd.operacion_emitir, "emitir_nota_debito");
-    assert_eq!(nc.operacion_conciliar, "conciliar_nota_credito");
-    assert_eq!(nd.operacion_conciliar, "conciliar_nota_debito");
-    assert_eq!(nc.operacion_liberar, "liberar_nota_credito");
-    assert_eq!(nd.operacion_liberar, "liberar_nota_debito");
-
-    assert_eq!(nc.codigo_no_emitible, CodigoError::CreditNoteNotIssuable);
-    assert_eq!(nd.codigo_no_emitible, CodigoError::DebitNoteNotIssuable);
-    assert_eq!(nc.codigo_desactualizada, CodigoError::CreditNoteOutdated);
-    assert_eq!(nd.codigo_desactualizada, CodigoError::DebitNoteOutdated);
-    assert_eq!(
-        nc.codigo_estado_cambiado,
-        CodigoError::CreditNoteStateChanged
-    );
-    assert_eq!(
-        nd.codigo_estado_cambiado,
-        CodigoError::DebitNoteStateChanged
-    );
-
-    assert!(nc.detalle_total_no_positivo.contains("nota crédito"));
-    assert!(nd.detalle_total_no_positivo.contains("nota débito"));
-    assert!(nc.detalle_contenido_bloqueado.contains("nota crédito"));
-    assert!(nd.detalle_contenido_bloqueado.contains("nota débito"));
-    assert!(nc.detalle_nota_desactualizada.contains("nota crédito"));
-    assert!(nd.detalle_nota_desactualizada.contains("nota débito"));
-    assert!(nc.detalle_estado_cambiado.contains("nota crédito"));
-    assert!(nd.detalle_estado_cambiado.contains("nota débito"));
-    assert!(nc.mensaje_no_registrada.contains("nota crédito"));
-    assert!(nd.mensaje_no_registrada.contains("nota débito"));
-}
-
-#[test]
-fn detalle_evento_pendiente_nota_usa_clave_dian_como_cude_y_no_filtra_envio_uuid() {
-    let mut actualizacion = ActualizacionEmision::nueva(
-        EstadoFactura::Authorized,
-        "emision_autorizada",
-        "autorizada fuera de ventana",
-    );
-    actualizacion.clave_documento_dian = Some("cude-real-987654".to_owned());
-    actualizacion.envio_proveedor_uuid = Some("uuid-envio-interno-secreto".to_owned());
-    actualizacion.numero = Some("NC-42".to_owned());
-
-    let detalle = detalle_evento_pendiente_nota(&actualizacion);
-    assert_eq!(
-        detalle,
-        "autorizada fuera de ventana; cude=cude-real-987654; numero=NC-42"
-    );
-    assert!(!detalle.contains("uuid-envio-interno-secreto"));
-
-    let mut solo_envio = ActualizacionEmision::nueva(
-        EstadoFactura::Unknown,
-        "emision_desconocida",
-        "sin clave dian",
-    );
-    solo_envio.envio_proveedor_uuid = Some("uuid-envio-solo".to_owned());
-    let detalle_sin_cude = detalle_evento_pendiente_nota(&solo_envio);
-    assert_eq!(detalle_sin_cude, "sin clave dian");
-    assert!(!detalle_sin_cude.contains("uuid-envio-solo"));
+    assert_eq!(nc.listar, "listar_notas_credito");
+    assert_eq!(nd.listar, "listar_notas_debito");
+    assert_eq!(nc.crear, "crear_nota_credito");
+    assert_eq!(nd.crear, "crear_nota_debito");
+    assert_eq!(nc.obtener, "obtener_nota_credito");
+    assert_eq!(nd.obtener, "obtener_nota_debito");
+    assert_eq!(nc.actualizar, "actualizar_nota_credito");
+    assert_eq!(nd.actualizar, "actualizar_nota_debito");
+    assert_eq!(nc.emitir, "emitir_nota_credito");
+    assert_eq!(nd.emitir, "emitir_nota_debito");
+    assert_eq!(nc.conciliar, "conciliar_nota_credito");
+    assert_eq!(nd.conciliar, "conciliar_nota_debito");
+    assert_eq!(nc.liberar, "liberar_nota_credito");
+    assert_eq!(nd.liberar, "liberar_nota_debito");
 }
 
 #[tokio::test]
@@ -1059,117 +1004,6 @@ async fn respuesta_nota_oculta_validation_errors_salvo_en_estado_validation_erro
         json_rechazada["validation_errors"],
         json!(["Error de validacion DIAN"])
     );
-}
-
-#[tokio::test]
-async fn mapear_creacion_y_edicion_diferencian_credito_y_debito() {
-    let excede_crear_nc = mapear_creacion(
-        TipoNota::Credito,
-        ResultadoCrearNota::ExcedeSaldoDisponible {
-            total_factura: Decimal::from(500000),
-            total_acreditado: Decimal::from(400000),
-            saldo_disponible: Decimal::from(100000),
-        },
-    )
-    .expect_err("debe fallar");
-    let (status, cuerpo) = leer_respuesta(excede_crear_nc.into_response()).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(cuerpo["code"], "credit_note_exceeds_balance");
-
-    let excede_crear_nd = mapear_creacion(
-        TipoNota::Debito,
-        ResultadoCrearNota::ExcedeSaldoDisponible {
-            total_factura: Decimal::from(500000),
-            total_acreditado: Decimal::ZERO,
-            saldo_disponible: Decimal::from(500000),
-        },
-    )
-    .expect_err("debe fallar");
-    let (status, cuerpo) = leer_respuesta(excede_crear_nd.into_response()).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(cuerpo["code"], "internal_error");
-
-    for (tipo, texto_esperado) in [
-        (TipoNota::Credito, "nota crédito"),
-        (TipoNota::Debito, "nota débito"),
-    ] {
-        let no_autorizada = mapear_creacion(tipo, ResultadoCrearNota::FacturaNoAutorizada)
-            .expect_err("debe fallar");
-        let (status, cuerpo) = leer_respuesta(no_autorizada.into_response()).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(cuerpo["code"], "invoice_not_authorized");
-
-        let total_invalido =
-            mapear_creacion(tipo, ResultadoCrearNota::TotalNoPositivo).expect_err("debe fallar");
-        let (status, cuerpo) = leer_respuesta(total_invalido.into_response()).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(cuerpo["code"], "validation_failed");
-        assert!(cuerpo["detail"][0]["msg"]
-            .as_str()
-            .expect("msg")
-            .contains(texto_esperado));
-
-        let bloqueada = mapear_edicion(tipo, ResultadoEdicionNota::ContenidoBloqueado)
-            .expect_err("debe fallar");
-        let (status, cuerpo) = leer_respuesta(bloqueada.into_response()).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(cuerpo["code"], "content_locked");
-        assert!(cuerpo["detail"]
-            .as_str()
-            .expect("detail")
-            .contains(texto_esperado));
-
-        let no_editable =
-            mapear_edicion(tipo, ResultadoEdicionNota::NoEditable).expect_err("debe fallar");
-        let (status, cuerpo) = leer_respuesta(no_editable.into_response()).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(cuerpo["code"], "invoice_not_editable");
-    }
-
-    let excede_edicion_nc = mapear_edicion(
-        TipoNota::Credito,
-        ResultadoEdicionNota::ExcedeSaldoDisponible {
-            total_factura: Decimal::from(500000),
-            total_acreditado: Decimal::from(450000),
-            saldo_disponible: Decimal::from(50000),
-        },
-    )
-    .expect_err("debe fallar");
-    let (status, cuerpo) = leer_respuesta(excede_edicion_nc.into_response()).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(cuerpo["code"], "credit_note_exceeds_balance");
-
-    let excede_edicion_nd = mapear_edicion(
-        TipoNota::Debito,
-        ResultadoEdicionNota::ExcedeSaldoDisponible {
-            total_factura: Decimal::from(500000),
-            total_acreditado: Decimal::ZERO,
-            saldo_disponible: Decimal::from(500000),
-        },
-    )
-    .expect_err("debe fallar");
-    let (status, cuerpo) = leer_respuesta(excede_edicion_nd.into_response()).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(cuerpo["code"], "internal_error");
-}
-
-#[test]
-fn validar_motivo_acepta_texto_recortado_y_rechaza_corto_control_o_secreto() {
-    let ok = validar_motivo("   Envio verificado en portal sin registro   ").expect("valido");
-    assert_eq!(ok, "Envio verificado en portal sin registro");
-
-    assert!(matches!(
-        validar_motivo("corto"),
-        Err(ErrorApi::Validacion(_))
-    ));
-    assert!(matches!(
-        validar_motivo("Motivo con salto\nde linea prohibido"),
-        Err(ErrorApi::Validacion(_))
-    ));
-    assert!(matches!(
-        validar_motivo("Se intento con Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.aaa.bbb"),
-        Err(ErrorApi::Validacion(_))
-    ));
 }
 
 #[tokio::test]

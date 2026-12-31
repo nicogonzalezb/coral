@@ -1,3 +1,4 @@
+use coral_app::acceso;
 use coral_domain::RolEmpresa;
 use uuid::Uuid;
 
@@ -10,12 +11,9 @@ pub async fn membresia_lectura(
     usuario_id: Uuid,
     empresa_id: Uuid,
 ) -> Result<RolEmpresa, ErrorApi> {
-    let rol = estado
-        .membresias
-        .rol_en_empresa(usuario_id, empresa_id)
+    acceso::membresia_lectura(&estado.dependencias(), usuario_id, empresa_id)
         .await
-        .map_err(|_| ErrorApi::Interno)?;
-    rol.ok_or_else(ErrorApi::no_encontrado)
+        .map_err(ErrorApi::from)
 }
 
 pub async fn membresia_escritura(
@@ -23,10 +21,7 @@ pub async fn membresia_escritura(
     usuario_id: Uuid,
     empresa_id: Uuid,
 ) -> Result<RolEmpresa, ErrorApi> {
-    let rol = membresia_lectura(estado, usuario_id, empresa_id).await?;
-    if rol.puede_escribir_facturas() {
-        Ok(rol)
-    } else {
-        Err(ErrorApi::Prohibido)
-    }
+    acceso::membresia_escritura(&estado.dependencias(), usuario_id, empresa_id)
+        .await
+        .map_err(ErrorApi::from)
 }

@@ -2,54 +2,18 @@ use axum::http::header::{HeaderValue, RETRY_AFTER};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use coral_app::ErrorApp;
 use coral_domain::facturas::ErrorCampo;
-use serde::Serialize;
 use serde_json::{json, Value};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CodigoError {
-    NotFound,
-    Forbidden,
-    InvoiceNotEditable,
-    ValidationFailed,
-    ProviderRateLimited,
-    InternalError,
-    ProviderUnavailable,
-    #[serde(rename = "provider_unavailable")]
-    ProviderVerificationUnavailable,
-    ContentLocked,
-    CreditNoteExceedsBalance,
-    CreditNoteNotIssuable,
-    CreditNoteOutdated,
-    CreditNoteResolutionMissing,
-    CreditNoteStateChanged,
-    DebitNoteNotIssuable,
-    DebitNoteOutdated,
-    DebitNoteResolutionMissing,
-    DebitNoteStateChanged,
-    EmailRecipientRejected,
-    EmissionInProgress,
-    IdempotencyKeyInvalid,
-    IdempotencyKeyRequired,
-    IdempotencyKeyReused,
-    InvalidState,
-    InvoiceMissingCufe,
-    InvoiceNotAuthorized,
-    InvoiceNotIssuable,
-    InvoiceOutdated,
-    InvoiceReferenceIncomplete,
-    InvoiceStateChanged,
-    ProductionRequired,
-    ProviderConfigIncomplete,
-    ProviderForbidden,
-    ProviderTokenMissing,
-    TokenInvalid,
-    TokenNitMismatch,
+pub use coral_app::CodigoError;
+
+pub trait EstadoHttp {
+    fn status_code(self) -> StatusCode;
 }
 
-impl CodigoError {
-    pub fn status_code(self) -> StatusCode {
+impl EstadoHttp for CodigoError {
+    fn status_code(self) -> StatusCode {
         match self {
             Self::IdempotencyKeyInvalid | Self::IdempotencyKeyRequired => StatusCode::BAD_REQUEST,
             Self::Forbidden | Self::ProviderForbidden => StatusCode::FORBIDDEN,
@@ -145,6 +109,23 @@ impl ErrorApi {
                 CodigoError::ProviderUnavailable,
                 "El proveedor de facturación no está disponible.",
             ),
+        }
+    }
+}
+
+impl From<ErrorApp> for ErrorApi {
+    fn from(error: ErrorApp) -> Self {
+        match error {
+            ErrorApp::NoEncontrado => Self::NoEncontrado,
+            ErrorApp::Prohibido => Self::Prohibido,
+            ErrorApp::ConflictoEditable => Self::ConflictoEditable,
+            ErrorApp::Validacion(errores) => Self::Validacion(errores),
+            ErrorApp::ConCodigo(codigo, detalle) => Self::ConCodigo(codigo, detalle),
+            ErrorApp::LimiteProveedor { retry_after_secs } => {
+                Self::LimiteProveedor { retry_after_secs }
+            }
+            ErrorApp::Interno => Self::Interno,
+            ErrorApp::Proveedor => Self::Proveedor,
         }
     }
 }
@@ -254,7 +235,7 @@ mod tests {
     use coral_domain::facturas::ErrorCampo;
     use serde_json::{json, Value};
 
-    use super::{CodigoError, ErrorApi};
+    use super::{CodigoError, ErrorApi, ErrorApp, EstadoHttp};
 
     fn esperado_codigo(codigo: CodigoError) -> (StatusCode, &'static str) {
         match codigo {
@@ -451,6 +432,33 @@ mod tests {
             let (status, cuerpo) = respuesta_a_estado_y_json(error).await;
             assert_eq!(status, status_esperado);
             assert_eq!(cuerpo, cuerpo_esperado);
+        }
+    }
+
+    #[test]
+    fn errores_de_casos_de_uso_conservan_su_status_http() {
+        for (error, status) in [
+            (ErrorApp::NoEncontrado, StatusCode::NOT_FOUND),
+            (ErrorApp::Prohibido, StatusCode::FORBIDDEN),
+            (ErrorApp::ConflictoEditable, StatusCode::CONFLICT),
+            (
+                ErrorApp::Validacion(Vec::new()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                ErrorApp::ConCodigo(CodigoError::InvoiceNotIssuable, "detalle"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                ErrorApp::LimiteProveedor {
+                    retry_after_secs: Some(45),
+                },
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (ErrorApp::Interno, StatusCode::INTERNAL_SERVER_ERROR),
+            (ErrorApp::Proveedor, StatusCode::BAD_GATEWAY),
+        ] {
+            assert_eq!(ErrorApi::from(error).status_code(), status);
         }
     }
 

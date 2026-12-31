@@ -2,7 +2,7 @@
 
 ## Una empresa por instalación, código para muchas
 
-coral se instala para una sola empresa emisora. Una versión alojada aparte, en otro repositorio, atiende a muchas empresas: reutiliza los crates de coral (`domain`, `infra`) como dependencia y añade la capa multiempresa sin copiar código.
+coral se instala para una sola empresa emisora. Una versión alojada aparte, en otro repositorio, atiende a muchas empresas: reutiliza los crates de coral (`domain`, `infra`, `app`) como dependencia y añade la capa multiempresa sin copiar código.
 
 - Todas las entidades llevan `empresa_id` desde el inicio.
 - coral limita la instalación a una empresa. La limitación es una regla, no una ausencia del modelo.

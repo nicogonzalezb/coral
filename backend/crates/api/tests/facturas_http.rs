@@ -556,7 +556,7 @@ async fn facturas_logs_sin_token() {
         .with_writer(move || BufWriter {
             inner: Arc::clone(&buf_clone),
         })
-        .with_env_filter("coral_api=info,coral_infra=info")
+        .with_env_filter("coral_api=info,coral_app=info,coral_infra=info")
         .finish();
     fijar_suscriptor_de_fondo();
     let _guard = tracing::subscriber::set_default(subscriber);

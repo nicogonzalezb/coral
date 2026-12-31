@@ -1,7 +1,7 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use coral_domain::RolEmpresa;
+use coral_app::notas;
 use coral_infra::facturas::notas::TipoNota;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -10,14 +10,10 @@ use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
 use crate::extractores::{DocumentoEnEmpresa, RutaDiferida};
 
-use super::super::acceso::membresia_lectura;
 use super::super::cuerpo::JsonCuerpo;
-use super::super::errores::ErrorApi;
-use super::super::maquina_estados::liberar;
-pub(super) use super::super::maquina_estados::validar_motivo_liberacion as validar_motivo;
-use super::super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
-use super::conciliacion::CasoPendienteNota;
-use super::ConfigNota;
+use super::super::solicitud::ContextoSolicitud;
+use super::operaciones::OperacionesNota;
+use super::respuestas::responder_nota;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,34 +64,16 @@ async fn liberar_nota(
         Ok(valor) => valor,
         Err(rechazo) => return rechazo.into_response(),
     };
-    let config = ConfigNota::para(tipo);
-    let ctx = ContextoSolicitud::para_documento(config.operacion_liberar, ruta, usuario_id);
-    responder_resultado_ctx(
-        &ctx,
-        liberar_interno(
-            tipo,
-            estado,
-            usuario_id,
-            ruta.empresa_id,
-            ruta.documento_id,
-            solicitud,
-        )
-        .await,
+    let operaciones = OperacionesNota::para(tipo);
+    let ctx = ContextoSolicitud::para_documento(operaciones.liberar, ruta, usuario_id);
+    let resultado = notas::liberar(
+        tipo,
+        &estado.dependencias(),
+        ruta.empresa_id,
+        usuario_id,
+        ruta.documento_id,
+        &solicitud.reason,
     )
-}
-
-async fn liberar_interno(
-    tipo: TipoNota,
-    estado: AppState,
-    usuario_id: Uuid,
-    empresa_id: Uuid,
-    nota_id: Uuid,
-    solicitud: SolicitudLiberacionNota,
-) -> Result<(StatusCode, Response), ErrorApi> {
-    if membresia_lectura(&estado, usuario_id, empresa_id).await? != RolEmpresa::Admin {
-        return Err(ErrorApi::Prohibido);
-    }
-    let motivo = validar_motivo(&solicitud.reason)?;
-    let caso = CasoPendienteNota::cargar(tipo, estado, empresa_id, usuario_id, nota_id).await?;
-    liberar(&caso, &motivo).await
+    .await;
+    responder_nota(&ctx, StatusCode::OK, resultado)
 }

@@ -2,13 +2,16 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
+use coral_app::ErrorApp;
 use coral_domain::facturas::{totales_a_front, Borrador, EstadoFactura, TotalesFront};
 use coral_infra::facturas::notas::{NotaRegistro, ResumenNotasFactura, TipoNota};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use uuid::Uuid;
 
+use super::super::errores::ErrorApi;
 use super::super::respuestas::DocumentosFactura;
+use super::super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 
 #[derive(Serialize)]
 pub struct NotaRespuesta {
@@ -76,7 +79,20 @@ pub fn nota_a_respuesta(registro: &NotaRegistro) -> NotaRespuesta {
     }
 }
 
-pub fn respuesta_nota(status: StatusCode, registro: &NotaRegistro) -> Response {
+pub fn responder_nota(
+    ctx: &ContextoSolicitud,
+    status: StatusCode,
+    resultado: Result<NotaRegistro, ErrorApp>,
+) -> Response {
+    responder_resultado_ctx(
+        ctx,
+        resultado
+            .map(|registro| (status, respuesta_nota(status, &registro)))
+            .map_err(ErrorApi::from),
+    )
+}
+
+pub(super) fn respuesta_nota(status: StatusCode, registro: &NotaRegistro) -> Response {
     (status, Json(nota_a_respuesta(registro))).into_response()
 }
 

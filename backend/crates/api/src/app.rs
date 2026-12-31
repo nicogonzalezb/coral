@@ -9,6 +9,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use coral_app::Dependencias;
+pub use coral_app::ESPERA_LIBERACION;
 use coral_domain::{EstadoEmision, MembresiaEmpresa};
 use coral_infra::configuracion_emision::RepositorioConfiguracionEmision;
 use coral_infra::error::InfraError;
@@ -23,6 +25,7 @@ use uuid::Uuid;
 
 use crate::administracion::{rutas_administracion, Administracion};
 use crate::auth::{ExtractorUsuario, VerificadorJwt};
+use crate::facturas::VerificadorTitularMatias;
 use crate::static_files::servir_estatico_o_spa;
 
 const HEADER_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
@@ -41,7 +44,20 @@ pub struct AppState {
     pub espera_liberacion: Duration,
 }
 
-pub const ESPERA_LIBERACION: Duration = Duration::from_secs(600);
+impl AppState {
+    pub(crate) fn dependencias(&self) -> Dependencias {
+        Dependencias {
+            membresias: self.membresias.clone(),
+            facturas: self.facturas.clone(),
+            notas_credito: self.notas_credito.clone(),
+            notas_debito: self.notas_debito.clone(),
+            fabrica_proveedor: self.fabrica_proveedor.clone(),
+            configuracion_emision: self.configuracion_emision.clone(),
+            verificador_titular: Arc::new(VerificadorTitularMatias),
+            espera_liberacion: self.espera_liberacion,
+        }
+    }
+}
 
 #[derive(Serialize)]
 struct RespuestaSalud {
