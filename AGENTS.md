@@ -102,7 +102,7 @@ Revisar el diff final, no solo el resumen.
 - `backend/` — API en Rust (workspace de Cargo).
   - `crates/domain` (`coral-domain`): reglas de negocio puras.
   - `crates/infra` (`coral-infra`): PostgreSQL e integraciones vía adaptadores.
-  - `crates/app` (`coral-app`): casos de uso de facturas y notas, sin dependencias de HTTP.
+  - `crates/app` (`coral-app`): casos de uso de facturas, notas, administración y titular del token, sin dependencias de HTTP.
   - `crates/api` (`coral-api`): servidor HTTP.
   - `migrations/`: migraciones SQL.
   - `tests/`: pruebas de integración.

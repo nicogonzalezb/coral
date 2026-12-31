@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use coral_domain::administracion::EstadoToken;
 use coral_infra::administracion::{
-    ErrorAdministracion, InicioAprovisionamiento, Intento, RepositorioAdministracion,
+    ErrorAdministracion, InicioAprovisionamiento, Intento, OperacionesAdministracion,
     ResultadoAprovisionamiento,
 };
 use coral_infra::facturacion::{
@@ -35,7 +35,7 @@ impl ServicioCasaSoftware {
 
     pub async fn aprovisionar(
         &self,
-        repositorio: Arc<RepositorioAdministracion>,
+        repositorio: Arc<dyn OperacionesAdministracion>,
         empresa_id: Uuid,
         actor_id: Uuid,
         email: Option<String>,
@@ -50,7 +50,10 @@ impl ServicioCasaSoftware {
                 InicioAprovisionamiento::SinLlamada(estado) => return Ok(estado),
                 InicioAprovisionamiento::Llamar(intento) => intento,
             };
-            match servicio.resolver(&repositorio, actor_id, &intento).await? {
+            match servicio
+                .resolver(repositorio.as_ref(), actor_id, &intento)
+                .await?
+            {
                 Some(resolucion) => {
                     repositorio
                         .registrar_aprovisionamiento(
@@ -68,6 +71,7 @@ impl ServicioCasaSoftware {
             .await
             .unwrap_or_else(|error| {
                 tracing::error!(
+                    target: "coral_api::administracion::aprovisionamiento",
                     operacion = "aprovisionar_matias",
                     empresa_id = %empresa_id,
                     error = %error,
@@ -79,7 +83,7 @@ impl ServicioCasaSoftware {
 
     async fn resolver(
         &self,
-        repositorio: &RepositorioAdministracion,
+        repositorio: &dyn OperacionesAdministracion,
         actor_id: Uuid,
         intento: &Intento,
     ) -> Result<Option<Resolucion>, ErrorAdministracion> {
@@ -110,12 +114,13 @@ impl ServicioCasaSoftware {
 
     async fn crear(
         &self,
-        repositorio: &RepositorioAdministracion,
+        repositorio: &dyn OperacionesAdministracion,
         actor_id: Uuid,
         intento: &Intento,
     ) -> Result<Option<Resolucion>, ErrorAdministracion> {
         if !repositorio.registrar_alta_propia(actor_id, intento).await? {
             tracing::warn!(
+                target: "coral_api::administracion::aprovisionamiento",
                 operacion = "aprovisionar_matias",
                 empresa_id = %intento.empresa_id,
                 intento = intento.numero,
@@ -139,6 +144,7 @@ impl ServicioCasaSoftware {
             },
             Err(ErrorCasaSoftware::Duplicado) if !intento.alta_propia_previa => {
                 tracing::warn!(
+                    target: "coral_api::administracion::aprovisionamiento",
                     operacion = "aprovisionar_matias",
                     empresa_id = %intento.empresa_id,
                     codigo = CODIGO_CONFLICTO_NIT,
@@ -151,6 +157,7 @@ impl ServicioCasaSoftware {
             }
             Err(ErrorCasaSoftware::Duplicado) => {
                 tracing::warn!(
+                    target: "coral_api::administracion::aprovisionamiento",
                     operacion = "aprovisionar_matias",
                     empresa_id = %intento.empresa_id,
                     codigo = ErrorCasaSoftware::Duplicado.codigo(),
@@ -167,6 +174,7 @@ impl ServicioCasaSoftware {
             }
             Err(error) if error.puede_haber_creado_la_subcuenta() => {
                 tracing::warn!(
+                    target: "coral_api::administracion::aprovisionamiento",
                     operacion = "aprovisionar_matias",
                     empresa_id = %intento.empresa_id,
                     codigo = error.codigo(),
@@ -192,6 +200,7 @@ impl ServicioCasaSoftware {
 
 fn fallo(intento: &Intento, error: ErrorCasaSoftware) -> ResultadoAprovisionamiento {
     tracing::warn!(
+        target: "coral_api::administracion::aprovisionamiento",
         operacion = "aprovisionar_matias",
         empresa_id = %intento.empresa_id,
         codigo = error.codigo(),

@@ -11,14 +11,14 @@ use crate::notas::config::ConfigNota;
 use crate::pruebas::{autorizacion, Escenario, MOTIVO, NOTAS};
 use crate::{facturas, notas};
 
-const FILTRO_OPERATIVO: &str = "coral_api=info,coral_infra=info";
+pub const FILTRO_OPERATIVO: &str = "coral_api=info,coral_infra=info";
 const EMISION_FACTURA: &str = "coral_api::facturas::emision";
 const EMISION_NOTA: &str = "coral_api::facturas::notas::emision";
 const EVENTO_FACTURA: &str = "coral_api::facturas::evento_pendiente";
 const CONCILIACION_NOTA: &str = "coral_api::facturas::notas::conciliacion";
 const MAQUINA_ESTADOS: &str = "coral_api::facturas::maquina_estados";
 
-struct Captura {
+pub struct Captura {
     contenido: Arc<Mutex<Vec<u8>>>,
     _suscriptor: DefaultGuard,
 }
@@ -37,7 +37,7 @@ impl Write for Escritor {
 }
 
 impl Captura {
-    fn iniciar(filtro: &str) -> Self {
+    pub fn iniciar(filtro: &str) -> Self {
         fijar_suscriptor_de_fondo();
         let contenido = Arc::new(Mutex::new(Vec::new()));
         let destino = contenido.clone();
@@ -52,11 +52,11 @@ impl Captura {
         }
     }
 
-    fn texto(&self) -> String {
+    pub fn texto(&self) -> String {
         String::from_utf8(self.contenido.lock().expect("captura").clone()).expect("utf8")
     }
 
-    fn exigir(&self, nivel: &str, destino: &str, operacion: &str) {
+    pub fn exigir(&self, nivel: &str, destino: &str, operacion: &str) {
         let texto = self.texto();
         assert!(
             texto.lines().any(|linea| {

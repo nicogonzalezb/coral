@@ -5,6 +5,7 @@ mod emisiones;
 mod empresas;
 mod logo;
 mod plataforma;
+mod puerto;
 mod token;
 mod usuarios;
 
@@ -23,6 +24,7 @@ pub use aprovisionamiento::{InicioAprovisionamiento, Intento, ResultadoAprovisio
 pub use auditoria::{AccionAuditada, TipoActor};
 pub use empresas::ValidacionRegimen;
 pub use logo::LogoGuardado;
+pub use puerto::OperacionesAdministracion;
 
 #[derive(Debug, Error)]
 pub enum ErrorAdministracion {

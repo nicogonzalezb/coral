@@ -26,6 +26,7 @@ use crate::dependencias::Dependencias;
 use crate::errores::{CodigoError, ErrorApp};
 use crate::proveedor::{error_proveedor_emision, error_titular_emision};
 use crate::resultado_emision::mapear_resultado_emision;
+use crate::titular::verificar_titular;
 
 use super::conciliacion::registrar_evento_pendiente_nota;
 use super::config::ConfigNota;
@@ -75,7 +76,7 @@ async fn continuar_emision(
     let resolucion = exigir_config_emision_segun_tipo(tipo, &config)?;
     validar_datos_para_emitir(tipo, nota, &resolucion)?;
     let proveedor = proveedor_para(&deps, empresa_id, usuario_id).await?;
-    exigir_titular_en_produccion(&deps, proveedor.as_ref(), &config).await?;
+    exigir_titular_en_produccion(proveedor.as_ref(), &config).await?;
     let preparada = preparar_emision_proveedor(
         tipo,
         proveedor.as_ref(),
@@ -323,17 +324,16 @@ async fn proveedor_para(
 }
 
 async fn exigir_titular_en_produccion(
-    deps: &Dependencias,
     proveedor: &dyn ProveedorFacturacion,
     config: &ConfiguracionEmision,
 ) -> Result<(), ErrorApp> {
     if config.ambiente != Ambiente::Produccion {
         return Ok(());
     }
-    deps.verificador_titular
-        .verificar(proveedor, config.empresa_id, &config.nit)
+    verificar_titular(proveedor, config.empresa_id, &config.nit)
         .await
-        .map_err(error_titular_emision)
+        .map_err(error_titular_emision)?;
+    Ok(())
 }
 
 async fn preparar_emision_proveedor(

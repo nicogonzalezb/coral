@@ -16,6 +16,7 @@ use crate::dependencias::Dependencias;
 use crate::errores::{CodigoError, ErrorApp};
 use crate::proveedor::{error_proveedor_emision, error_titular_emision};
 use crate::resultado_emision::mapear_resultado_emision;
+use crate::titular::verificar_titular;
 
 use super::conciliacion::DETALLE_ESTADO_CAMBIADO;
 use super::evento_pendiente::registrar_evento_pendiente;
@@ -63,7 +64,7 @@ async fn continuar_emision(
     let resolucion = exigir_config_emision(&config)?;
     validar_datos_para_emitir(factura, &resolucion)?;
     let proveedor = proveedor_para(&deps, empresa_id, usuario_id).await?;
-    exigir_titular_en_produccion(&deps, proveedor.as_ref(), &config).await?;
+    exigir_titular_en_produccion(proveedor.as_ref(), &config).await?;
     let preparada =
         preparar_emision_proveedor(proveedor.as_ref(), factura, empresa_id, resolucion).await?;
     emitir_sin_cancelacion(SolicitudReserva {
@@ -83,17 +84,16 @@ async fn continuar_emision(
 }
 
 async fn exigir_titular_en_produccion(
-    deps: &Dependencias,
     proveedor: &dyn ProveedorFacturacion,
     config: &ConfiguracionEmision,
 ) -> Result<(), ErrorApp> {
     if config.ambiente != Ambiente::Produccion {
         return Ok(());
     }
-    deps.verificador_titular
-        .verificar(proveedor, config.empresa_id, &config.nit)
+    verificar_titular(proveedor, config.empresa_id, &config.nit)
         .await
-        .map_err(error_titular_emision)
+        .map_err(error_titular_emision)?;
+    Ok(())
 }
 
 struct SolicitudReserva {

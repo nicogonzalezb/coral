@@ -14,6 +14,7 @@ use crate::dependencias::Dependencias;
 use crate::errores::{CodigoError, ErrorApp};
 use crate::proveedor::error_proveedor_consulta;
 use crate::resultado_emision::{mapear_autorizacion_conciliacion, mapear_rechazo_conciliacion};
+use crate::titular::verificar_titular;
 
 const MENSAJE_SIN_CONFIRMAR: &str =
     "Matías todavía no confirma el envío. Vuelve a conciliar en unos minutos.";
@@ -88,9 +89,7 @@ pub async fn verificar_emisor_confiable(
     if config.ambiente != Ambiente::Produccion {
         return Ok(true);
     }
-    Ok(deps
-        .verificador_titular
-        .verificar(proveedor, config.empresa_id, &config.nit)
+    Ok(verificar_titular(proveedor, config.empresa_id, &config.nit)
         .await
         .is_ok())
 }

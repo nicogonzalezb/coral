@@ -36,12 +36,13 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::dependencias::{Dependencias, ESPERA_LIBERACION};
-use crate::titular::{FalloTitular, VerificadorTitular};
 
 pub const NOTAS: [TipoNota; 2] = [TipoNota::Credito, TipoNota::Debito];
+pub const NIT: &str = "900123456";
 pub const MOTIVO: &str = "Verificado en el portal sin registro";
 
 pub type Bitacora = Arc<Mutex<Vec<&'static str>>>;
+pub type RespuestaTitular = fn() -> Result<String, ErrorProveedor>;
 
 #[derive(Clone, Copy)]
 pub enum Edicion {
@@ -70,6 +71,7 @@ pub struct ProveedorFalso {
     pub bitacora: Bitacora,
     pub emision: ResultadoEmision,
     pub remoto: Option<EstadoRemoto>,
+    pub titular: RespuestaTitular,
     pub referencia_consultada: Mutex<Option<ReferenciaDocumento>>,
     pub pausa: Option<Arc<Pausa>>,
 }
@@ -81,7 +83,6 @@ pub struct Escenario {
     pub factura: FacturaRegistro,
     pub nota: NotaRegistro,
     pub config: ConfiguracionEmision,
-    pub titular: Result<(), FalloTitular>,
     pub edicion: Edicion,
     pub reserva: Reserva,
     pub clave_usada: bool,
@@ -92,6 +93,19 @@ pub struct Escenario {
     pub actualizaciones: Mutex<Vec<ActualizacionEmision>>,
     pub eventos: Mutex<Vec<(String, String)>>,
     pub resultado_registrado: Arc<Notify>,
+}
+
+impl Default for ProveedorFalso {
+    fn default() -> Self {
+        Self {
+            bitacora: Bitacora::default(),
+            emision: ResultadoEmision::Autorizada(autorizacion()),
+            remoto: Some(EstadoRemoto::NoEncontrada),
+            titular: || Ok(NIT.to_owned()),
+            referencia_consultada: Mutex::new(None),
+            pausa: None,
+        }
+    }
 }
 
 impl Escenario {
@@ -107,7 +121,6 @@ impl Escenario {
             factura,
             nota,
             config: configuracion(empresa_id),
-            titular: Ok(()),
             edicion: Edicion::Exitosa,
             reserva: Reserva::Exitosa,
             clave_usada: false,
@@ -115,10 +128,7 @@ impl Escenario {
             antiguedad: ESPERA_LIBERACION,
             proveedor: Arc::new(ProveedorFalso {
                 bitacora: bitacora.clone(),
-                emision: ResultadoEmision::Autorizada(autorizacion()),
-                remoto: Some(EstadoRemoto::NoEncontrada),
-                referencia_consultada: Mutex::new(None),
-                pausa: None,
+                ..ProveedorFalso::default()
             }),
             bitacora,
             actualizaciones: Mutex::new(Vec::new()),
@@ -140,7 +150,6 @@ impl Escenario {
             notas_debito: escenario.clone(),
             fabrica_proveedor: escenario.clone(),
             configuracion_emision: escenario.clone(),
-            verificador_titular: escenario.clone(),
             espera_liberacion: ESPERA_LIBERACION,
         };
         (escenario, deps)
@@ -337,10 +346,10 @@ fn nota(empresa_id: Uuid, factura_id: Uuid) -> NotaRegistro {
     }
 }
 
-fn configuracion(empresa_id: Uuid) -> ConfiguracionEmision {
+pub fn configuracion(empresa_id: Uuid) -> ConfiguracionEmision {
     ConfiguracionEmision {
         empresa_id,
-        nit: "900123456".to_owned(),
+        nit: NIT.to_owned(),
         dv: "7".to_owned(),
         razon_social: "Empresa Demo SAS".to_owned(),
         ambiente: Ambiente::Habilitacion,
@@ -386,21 +395,6 @@ impl RepositorioConfiguracionEmision for Escenario {
     ) -> Result<Option<ConfiguracionEmision>, InfraError> {
         self.anotar_en_empresa("configuracion", empresa_id, usuario_id);
         Ok(Some(self.config.clone()))
-    }
-}
-
-#[async_trait]
-impl VerificadorTitular for Escenario {
-    async fn verificar(
-        &self,
-        _: &dyn ProveedorFacturacion,
-        empresa_id: Uuid,
-        nit_empresa: &str,
-    ) -> Result<(), FalloTitular> {
-        assert_eq!(empresa_id, self.empresa_id);
-        assert_eq!(nit_empresa, self.config.nit);
-        self.anotar("titular");
-        self.titular
     }
 }
 
@@ -896,7 +890,8 @@ impl ConsultasProveedor for ProveedorFalso {
     }
 
     async fn nit_titular(&self) -> Result<String, ErrorProveedor> {
-        Err(ErrorProveedor::NoDisponible)
+        self.anotar("titular");
+        (self.titular)()
     }
 }
 

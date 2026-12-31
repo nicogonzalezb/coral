@@ -25,7 +25,6 @@ use uuid::Uuid;
 
 use crate::administracion::{rutas_administracion, Administracion};
 use crate::auth::{ExtractorUsuario, VerificadorJwt};
-use crate::facturas::VerificadorTitularMatias;
 use crate::static_files::servir_estatico_o_spa;
 
 const HEADER_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
@@ -53,7 +52,6 @@ impl AppState {
             notas_debito: self.notas_debito.clone(),
             fabrica_proveedor: self.fabrica_proveedor.clone(),
             configuracion_emision: self.configuracion_emision.clone(),
-            verificador_titular: Arc::new(VerificadorTitularMatias),
             espera_liberacion: self.espera_liberacion,
         }
     }

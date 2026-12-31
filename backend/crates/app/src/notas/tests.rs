@@ -14,7 +14,6 @@ use crate::errores::{CodigoError, ErrorApp};
 use crate::pruebas::{
     autorizacion, borrador, borrador_invalido, Edicion, Escenario, Pausa, Reserva, MOTIVO, NOTAS,
 };
-use crate::titular::FalloTitular;
 
 use super::borradores::{mapear_creacion, mapear_edicion};
 use super::conciliacion::detalle_evento_pendiente_nota;
@@ -422,7 +421,7 @@ async fn emitir_nota_en_produccion_exige_titular_antes_de_reservar() {
         escenario.config.ambiente = Ambiente::Produccion;
         escenario.config.resolucion_nota_credito = escenario.config.resolucion.clone();
         escenario.config.resolucion_nota_debito = escenario.config.resolucion.clone();
-        escenario.titular = Err(FalloTitular::NitDistinto);
+        escenario.proveedor_mut().titular = || Ok("800999888".to_owned());
         let (e, deps) = escenario.activar();
         let error = emitir(
             tipo,

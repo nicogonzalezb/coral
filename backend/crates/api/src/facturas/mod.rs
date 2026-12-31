@@ -20,7 +20,6 @@ mod respuesta_factura;
 mod respuestas;
 mod solicitud;
 mod ultimo_documento;
-mod verificador_titular;
 
 use axum::routing::{get, post};
 use axum::Router;
@@ -44,7 +43,6 @@ use notas::{
     obtener_nota_credito, obtener_nota_debito,
 };
 use ultimo_documento::ultimo_documento_proveedor;
-pub(crate) use verificador_titular::VerificadorTitularMatias;
 
 pub fn rutas_facturas() -> Router<AppState> {
     Router::new()

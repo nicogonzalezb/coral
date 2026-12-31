@@ -2,13 +2,13 @@ use axum::http::header::{HeaderValue, RETRY_AFTER};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use coral_app::administracion::ErrorCasoAdministracion;
+use coral_app::FalloTitular;
 use coral_domain::facturas::ErrorCampo;
 use coral_domain::logo::LogoInvalido;
 use coral_infra::administracion::ErrorAdministracion;
 use serde::Serialize;
 use serde_json::{json, Value};
-
-use crate::titular::FalloTitular;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +80,28 @@ impl From<FalloTitular> for ErrorAdmin {
     }
 }
 
+impl From<ErrorCasoAdministracion> for ErrorAdmin {
+    fn from(error: ErrorCasoAdministracion) -> Self {
+        match error {
+            ErrorCasoAdministracion::Administracion(error) => error.into(),
+            ErrorCasoAdministracion::Validacion(errores) => errores.into(),
+            ErrorCasoAdministracion::Titular(fallo) => fallo.into(),
+            ErrorCasoAdministracion::CreacionNoAutorizada => {
+                CodigoError::BootstrapNotAllowed.into()
+            }
+            ErrorCasoAdministracion::CatalogoNoDisponible => Self::Detalle(
+                CodigoError::ProviderUnavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "No fue posible consultar el catálogo de regímenes en Matías. Intenta de nuevo.",
+            ),
+            ErrorCasoAdministracion::LimiteProveedor { retry_after_secs } => {
+                Self::LimiteProveedor { retry_after_secs }
+            }
+            ErrorCasoAdministracion::Interno => CodigoError::InternalError.into(),
+        }
+    }
+}
+
 impl From<ErrorAdministracion> for ErrorAdmin {
     fn from(error: ErrorAdministracion) -> Self {
         let codigo = match error {
@@ -113,7 +135,7 @@ impl From<ErrorAdministracion> for ErrorAdmin {
 }
 
 impl ErrorAdmin {
-    pub(super) fn regimen_fuera_de_catalogo() -> Self {
+    fn regimen_fuera_de_catalogo() -> Self {
         Self::Validacion(vec![ErrorCampo::nuevo(
             vec![json!("body"), json!("regime")],
             "El régimen no corresponde a una opción activa del catálogo.",

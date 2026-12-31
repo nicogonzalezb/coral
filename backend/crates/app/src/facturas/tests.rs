@@ -3,16 +3,16 @@ use std::time::Duration;
 
 use coral_domain::facturas::EstadoFactura;
 use coral_domain::{Ambiente, RolEmpresa};
-use coral_infra::facturacion::EstadoRemoto;
+use coral_infra::facturacion::{ErrorProveedor, EstadoRemoto};
 use coral_infra::facturas::ModoResultado;
 use tokio::sync::Notify;
 
 use crate::dependencias::ESPERA_LIBERACION;
 use crate::errores::{CodigoError, ErrorApp};
 use crate::pruebas::{
-    autorizacion, borrador, borrador_invalido, totales, Edicion, Escenario, Pausa, Reserva, MOTIVO,
+    autorizacion, borrador, borrador_invalido, totales, Edicion, Escenario, Pausa, Reserva,
+    RespuestaTitular, MOTIVO,
 };
-use crate::titular::FalloTitular;
 
 use super::{actualizar, calcular_totales, conciliar, crear, emitir, liberar, listar, obtener};
 
@@ -222,17 +222,21 @@ async fn emitir_no_envia_si_la_reserva_ya_estaba_solicitada() {
 
 #[tokio::test]
 async fn emitir_en_produccion_exige_titular_antes_de_reservar() {
-    for (fallo, esperado) in [
-        (FalloTitular::TokenInvalido, CodigoError::TokenInvalid),
-        (FalloTitular::NitDistinto, CodigoError::TokenNitMismatch),
+    let casos: [(RespuestaTitular, CodigoError); 3] = [
         (
-            FalloTitular::SinVerificar,
+            || Err(ErrorProveedor::TokenInvalido),
+            CodigoError::TokenInvalid,
+        ),
+        (|| Ok("800999888".to_owned()), CodigoError::TokenNitMismatch),
+        (
+            || Err(ErrorProveedor::NoDisponible),
             CodigoError::ProviderVerificationUnavailable,
         ),
-    ] {
+    ];
+    for (titular, esperado) in casos {
         let mut escenario = Escenario::nuevo(RolEmpresa::Facturador);
         escenario.config.ambiente = Ambiente::Produccion;
-        escenario.titular = Err(fallo);
+        escenario.proveedor_mut().titular = titular;
         let (e, deps) = escenario.activar();
         let error = emitir(
             &deps,
@@ -246,6 +250,21 @@ async fn emitir_en_produccion_exige_titular_antes_de_reservar() {
         assert_eq!(codigo(error), esperado);
         assert_eq!(e.llamadas().last(), Some(&"titular"));
     }
+}
+
+#[tokio::test]
+async fn emitir_en_produccion_reserva_cuando_el_titular_coincide() {
+    let mut escenario = Escenario::nuevo(RolEmpresa::Facturador);
+    escenario.config.ambiente = Ambiente::Produccion;
+    let (e, deps) = escenario.activar();
+    let clave = "clave-1".to_owned();
+    let registro = emitir(&deps, e.empresa_id, e.usuario_id, e.factura.id, clave)
+        .await
+        .expect("titular correcto");
+    assert_eq!(registro.estado, EstadoFactura::Authorized);
+    let llamadas = e.llamadas();
+    let posicion = |llamada| llamadas.iter().position(|hecha| *hecha == llamada);
+    assert!(posicion("titular").expect("titular") < posicion("reservar").expect("reserva"));
 }
 
 #[tokio::test]
@@ -349,7 +368,7 @@ async fn conciliar_libera_solo_cuando_se_cumple_la_espera() {
 async fn conciliar_en_produccion_no_libera_si_el_titular_no_es_confiable() {
     let mut escenario = pendiente(RolEmpresa::Facturador);
     escenario.config.ambiente = Ambiente::Produccion;
-    escenario.titular = Err(FalloTitular::NitDistinto);
+    escenario.proveedor_mut().titular = || Ok("800999888".to_owned());
     let (e, deps) = escenario.activar();
 
     let resultado = conciliar(&deps, e.empresa_id, e.usuario_id, e.factura.id).await;

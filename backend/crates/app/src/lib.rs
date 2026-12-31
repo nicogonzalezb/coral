@@ -1,4 +1,5 @@
 pub mod acceso;
+pub mod administracion;
 pub mod config_emision;
 mod dependencias;
 mod errores;
@@ -15,4 +16,4 @@ mod titular;
 
 pub use dependencias::{Dependencias, ESPERA_LIBERACION};
 pub use errores::{CodigoError, ErrorApp};
-pub use titular::{FalloTitular, VerificadorTitular};
+pub use titular::{verificar_titular, FalloTitular};

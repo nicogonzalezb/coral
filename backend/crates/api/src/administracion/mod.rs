@@ -1,4 +1,3 @@
-mod aprovisionamiento;
 mod catalogos;
 mod empresas;
 mod errores;
@@ -13,19 +12,33 @@ use std::sync::Arc;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, patch, post};
 use axum::{Extension, Router};
+use coral_app::administracion::DependenciasAdministracion;
 use coral_domain::logo::TAMANO_MAXIMO_LOGO;
 use coral_infra::administracion::RepositorioAdministracion;
 use uuid::Uuid;
 
 use crate::app::AppState;
 
-pub use aprovisionamiento::ServicioCasaSoftware;
+pub use coral_app::administracion::ServicioCasaSoftware;
 
 #[derive(Clone)]
 pub struct Administracion {
     pub repositorio: Arc<RepositorioAdministracion>,
     pub bootstrap_admin_id: Option<Uuid>,
     pub casa_software: Option<ServicioCasaSoftware>,
+}
+
+impl Administracion {
+    fn dependencias(&self, estado: &AppState) -> DependenciasAdministracion {
+        DependenciasAdministracion {
+            repositorio: self.repositorio.clone(),
+            membresias: estado.membresias.clone(),
+            fabrica_proveedor: estado.fabrica_proveedor.clone(),
+            configuracion_emision: estado.configuracion_emision.clone(),
+            casa_software: self.casa_software.clone(),
+            bootstrap_admin_id: self.bootstrap_admin_id,
+        }
+    }
 }
 
 pub fn rutas_administracion(administracion: Administracion) -> Router<AppState> {

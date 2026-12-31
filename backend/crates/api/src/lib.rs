@@ -5,4 +5,3 @@ pub mod config;
 pub mod extractores;
 pub mod facturas;
 mod static_files;
-mod titular;

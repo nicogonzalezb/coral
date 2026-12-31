@@ -40,7 +40,7 @@ flowchart LR
 - [backend/](backend/): API en Rust, en un workspace de Cargo con cuatro crates:
   - `coral-domain`: reglas de negocio puras.
   - `coral-infra`: PostgreSQL y adaptadores de proveedores.
-  - `coral-app`: casos de uso de facturas y notas, sin dependencias de HTTP.
+  - `coral-app`: casos de uso de facturas, notas, administración y titular del token, sin dependencias de HTTP.
   - `coral-api`: servidor HTTP.
 
 Más detalle en [docs/architecture.md](docs/architecture.md).
