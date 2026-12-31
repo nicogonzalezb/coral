@@ -3,6 +3,10 @@ import type { Company } from "./api";
 
 export type Environment = Company["environment"];
 export type Role = "admin" | "facturador";
+export interface AccountingRegime {
+  code: string;
+  description: string;
+}
 export interface Resolution {
   number: string;
   prefix: string;
@@ -55,6 +59,8 @@ const send = <T,>(path: string, method: string, body?: unknown) =>
   api<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
 
 export const getSetup = () => api<{ can_create_company: boolean }>("/setup");
+export const getAccountingRegimes = () =>
+  api<{ items: AccountingRegime[] }>("/catalogs/accounting-regimes");
 export const createCompany = (data: CompanyData) =>
   send<CompanySettings>("/companies", "POST", data);
 export const getCompany = (id: string) => api<CompanySettings>(companyPath(id));

@@ -37,6 +37,13 @@ async function signIn(page: Page, api: (route: Route, path: string) => Promise<v
   await page.goto("/");
 }
 
+const regimeCatalog = {
+  items: [
+    { code: "48", description: "Impuesto sobre las ventas – IVA" },
+    { code: "49", description: "No responsable de IVA" },
+  ],
+};
+
 const me = (route: Route, companies: unknown[]) =>
   route.fulfill({ json: { user_id: userId, email: "test@example.com", companies } });
 
@@ -315,6 +322,8 @@ test("regime help opens with keyboard, closes with Escape and preserves data whe
   let postCompaniesCount = 0;
   await signIn(page, async (route, path) => {
     const request = route.request();
+    if (path === "/catalogs/accounting-regimes")
+      return route.fulfill({ json: regimeCatalog });
     if (path === "/me") return me(route, []);
     if (path === "/setup") return route.fulfill({ json: { can_create_company: true } });
     if (path === "/companies" && request.method() === "POST") {
@@ -325,13 +334,13 @@ test("regime help opens with keyboard, closes with Escape and preserves data whe
   });
   await expect(page.getByRole("heading", { name: "Crea tu empresa." })).toBeVisible();
   const legalNameInput = page.getByRole("textbox", { name: "Razón social" });
-  const regimeInput = page.getByRole("textbox", { name: "Régimen" });
+  const regimeInput = page.getByRole("combobox", { name: "Régimen" });
   const emailInput = page.getByRole("textbox", { name: "Correo de contacto" });
   const helpButton = page.getByRole("button", { name: "Información sobre Régimen" });
   const helpText = page.getByText(regimeHelpPattern);
 
   await legalNameInput.fill("Empresa Ficticia SAS");
-  await regimeInput.fill("Responsable de IVA");
+  await regimeInput.selectOption("48");
 
   await expect(helpButton).toHaveAttribute("type", "button");
   await expect(helpButton).toHaveAttribute("aria-expanded", "false");
@@ -392,7 +401,7 @@ test("regime help opens with keyboard, closes with Escape and preserves data whe
 
   expect(postCompaniesCount).toBe(0);
   await expect(legalNameInput).toHaveValue("Empresa Ficticia SAS");
-  await expect(regimeInput).toHaveValue("Responsable de IVA");
+  await expect(regimeInput).toHaveValue("48");
 });
 
 test("regime help works when editing an existing company without submitting", async ({ page }) => {
@@ -413,6 +422,8 @@ test("regime help works when editing an existing company without submitting", as
   };
   await signIn(page, async (route, path) => {
     const request = route.request();
+    if (path === "/catalogs/accounting-regimes")
+      return route.fulfill({ json: regimeCatalog });
     if (path === "/me") return me(route, [companySummary("admin")]);
     if (path === `/companies/${companyId}`) {
       if (request.method() === "GET") return route.fulfill({ json: company });
@@ -426,12 +437,12 @@ test("regime help works when editing an existing company without submitting", as
   await page.getByRole("button", { name: "Empresa", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Datos de la empresa." })).toBeVisible();
 
-  const regimeInput = page.getByRole("textbox", { name: "Régimen" });
+  const regimeInput = page.getByRole("combobox", { name: "Régimen" });
   const helpButton = page.getByRole("button", { name: "Información sobre Régimen" });
   const helpText = page.getByText(regimeHelpPattern);
 
   await expect(regimeInput).toHaveValue("No responsable de IVA");
-  await regimeInput.fill("Responsable de IVA");
+  await regimeInput.selectOption("48");
   await expect(helpButton).toHaveAttribute("type", "button");
   await expect(helpButton).toHaveAttribute("aria-expanded", "false");
   expect(await helpButton.evaluate((el) => el.closest("label") === null)).toBe(true);
@@ -446,7 +457,7 @@ test("regime help works when editing an existing company without submitting", as
   await expect(helpText).toHaveCount(0);
 
   expect(putCompaniesCount).toBe(0);
-  await expect(regimeInput).toHaveValue("Responsable de IVA");
+  await expect(regimeInput).toHaveValue("48");
 });
 
 test.describe("regime help on touch devices", () => {
@@ -458,7 +469,9 @@ test.describe("regime help on touch devices", () => {
     let postCompaniesCount = 0;
     await signIn(page, async (route, path) => {
       const request = route.request();
-      if (path === "/me") return me(route, []);
+      if (path === "/catalogs/accounting-regimes")
+      return route.fulfill({ json: regimeCatalog });
+    if (path === "/me") return me(route, []);
       if (path === "/setup") return route.fulfill({ json: { can_create_company: true } });
       if (path === "/companies" && request.method() === "POST") {
         postCompaniesCount++;
@@ -469,12 +482,12 @@ test.describe("regime help on touch devices", () => {
     await expect(page.getByRole("heading", { name: "Crea tu empresa." })).toBeVisible();
 
     const legalNameInput = page.getByRole("textbox", { name: "Razón social" });
-    const regimeInput = page.getByRole("textbox", { name: "Régimen" });
+    const regimeInput = page.getByRole("combobox", { name: "Régimen" });
     const helpButton = page.getByRole("button", { name: "Información sobre Régimen" });
     const helpText = page.getByText(regimeHelpPattern);
 
     await legalNameInput.fill("Empresa Ficticia SAS");
-    await regimeInput.fill("Responsable de IVA");
+    await regimeInput.selectOption("48");
 
     await helpButton.tap();
     await expect(helpButton).toHaveAttribute("aria-expanded", "true");
@@ -507,7 +520,7 @@ test.describe("regime help on touch devices", () => {
 
     expect(postCompaniesCount).toBe(0);
     await expect(legalNameInput).toHaveValue("Empresa Ficticia SAS");
-    await expect(regimeInput).toHaveValue("Responsable de IVA");
+    await expect(regimeInput).toHaveValue("48");
   });
 });
 
@@ -808,4 +821,137 @@ test("an invalid certificate account hidden in the closed section reopens it", a
   await page.getByRole("button", { name: "Crear empresa" }).click();
   await expect(input).toBeVisible();
   await expect(input).toBeFocused();
+});
+
+const openRegimeForm = async (
+  page: Page,
+  { regime, catalogFails = false }: { regime?: string | null; catalogFails?: boolean },
+) => {
+  const editing = regime !== undefined;
+  const sent: Record<string, unknown>[] = [];
+  const company = {
+    id: companyId,
+    nit: "900123456",
+    dv: "8",
+    legal_name: "Empresa Ficticia SAS",
+    environment: "sandbox",
+    regime: regime ?? null,
+    logo_url: null,
+    contact_email: null,
+    contact_phone: null,
+    contact_address: null,
+    maticerts_account_id: null,
+    resolution: null,
+  };
+  await signIn(page, async (route, path) => {
+    const request = route.request();
+    if (path === "/catalogs/accounting-regimes")
+      return catalogFails
+        ? failure(route, 503, "provider_unavailable", "No disponible.")
+        : route.fulfill({ json: regimeCatalog });
+    if (path === "/me") return me(route, editing ? [companySummary("admin")] : []);
+    if (path === "/setup") return route.fulfill({ json: { can_create_company: true } });
+    if (request.method() === "POST" || request.method() === "PUT") {
+      const body = request.postDataJSON();
+      sent.push(body);
+      return route.fulfill({ json: { id: companyId, ...body } });
+    }
+    if (path === `/companies/${companyId}`) return route.fulfill({ json: company });
+    return route.fulfill({ json: { items: [] } });
+  });
+  if (editing) await page.getByRole("button", { name: "Empresa", exact: true }).click();
+  else {
+    await page.getByRole("textbox", { name: "Razón social" }).fill("Empresa Ficticia SAS");
+    await page.getByRole("textbox", { name: "NIT sin dígito de verificación" }).fill("900123456");
+    await page.getByRole("textbox", { name: "DV" }).fill("8");
+  }
+  const select = page.getByRole("combobox", { name: "Régimen" });
+  const save = async () => {
+    const count = sent.length;
+    await page.getByRole("button", { name: editing ? "Guardar cambios" : "Crear empresa" }).click();
+    await expect.poll(() => sent.length).toBe(count + 1);
+    return sent[count];
+  };
+  return { select, save };
+};
+
+const regimeLoadError = /No se pudieron cargar las opciones de régimen/;
+
+test("regime offers only the empty value and the catalog options", async ({ page }) => {
+  const { select } = await openRegimeForm(page, {});
+  await expect(select.locator("option")).toHaveText([
+    "Sin especificar",
+    "Impuesto sobre las ventas – IVA",
+    "No responsable de IVA",
+  ]);
+  await expect(select).toHaveValue("");
+  await expect(page.getByRole("textbox", { name: "Régimen" })).toHaveCount(0);
+  await expect(page.getByText(regimeLoadError)).toHaveCount(0);
+});
+
+test("creating a company sends the selected regime code", async ({ page }) => {
+  const { select, save } = await openRegimeForm(page, {});
+  await select.selectOption({ label: "No responsable de IVA" });
+  expect(await save()).toMatchObject({ regime: "49" });
+});
+
+test("creating a company with an empty regime sends null", async ({ page }) => {
+  const { select, save } = await openRegimeForm(page, {});
+  await select.selectOption("48");
+  await select.selectOption("");
+  expect(await save()).toMatchObject({ regime: null });
+});
+
+test("editing a company with a catalog regime selects it and can clear it", async ({ page }) => {
+  const { select, save } = await openRegimeForm(page, { regime: "49" });
+  await expect(select).toHaveValue("49");
+  await expect(select.locator("option")).toHaveCount(3);
+  await select.selectOption("");
+  expect(await save()).toMatchObject({ regime: null });
+});
+
+test("a previous regime is kept exactly when other data is saved", async ({ page }) => {
+  const previous = "  Régimen común anterior ";
+  const { select, save } = await openRegimeForm(page, { regime: previous });
+  await expect(select.locator("option")).toHaveCount(4);
+  await expect(select.locator("option:checked")).toHaveText(
+    "Valor anterior: Régimen común anterior",
+  );
+  await page.getByRole("textbox", { name: "Razón social" }).fill("Empresa Actualizada SAS");
+  expect(await save()).toMatchObject({
+    legal_name: "Empresa Actualizada SAS",
+    regime: previous,
+  });
+});
+
+for (const [action, choice, expected] of [
+  ["changed", "48", "48"],
+  ["cleared", "", null],
+] as const) {
+  test(`a previous regime can be ${action}`, async ({ page }) => {
+    const { select, save } = await openRegimeForm(page, { regime: "Régimen común anterior" });
+    await expect(select.locator("option")).toHaveCount(4);
+    await select.selectOption(choice);
+    expect(await save()).toMatchObject({ regime: expected });
+    await expect(page.getByText("Empresa guardada.")).toBeVisible();
+    await expect(select.locator("option")).toHaveCount(3);
+  });
+}
+
+for (const regime of ["49", "Régimen común anterior"]) {
+  test(`a catalog failure keeps the regime ${regime} and allows saving`, async ({ page }) => {
+    const { select, save } = await openRegimeForm(page, { regime, catalogFails: true });
+    await expect(page.getByText(regimeLoadError)).toBeVisible();
+    await expect(select).toHaveValue(regime);
+    await expect(select.locator("option:checked")).toHaveText(`Valor actual: ${regime}`);
+    await page.getByRole("textbox", { name: "Razón social" }).fill("Empresa Actualizada SAS");
+    expect(await save()).toMatchObject({ legal_name: "Empresa Actualizada SAS", regime });
+  });
+}
+
+test("a catalog failure still allows creating a company without regime", async ({ page }) => {
+  const { select, save } = await openRegimeForm(page, { catalogFails: true });
+  await expect(page.getByText(regimeLoadError)).toBeVisible();
+  await expect(select.locator("option")).toHaveText(["Sin especificar"]);
+  expect(await save()).toMatchObject({ regime: null });
 });

@@ -1,8 +1,13 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, Info } from "lucide-react";
 import { ApiError } from "./api";
-import { createCompany, getCompany, updateCompany } from "./admin-api";
-import type { CompanyData, CompanySettings, Environment } from "./admin-api";
+import { createCompany, getAccountingRegimes, getCompany, updateCompany } from "./admin-api";
+import type {
+  AccountingRegime,
+  CompanyData,
+  CompanySettings,
+  Environment,
+} from "./admin-api";
 import { ErrorBox } from "./ui";
 
 const resolutionFields = [
@@ -27,12 +32,29 @@ const certificateAccountHelpText =
 const regimeHelpText =
   "El régimen indica cómo está clasificada tu empresa ante la DIAN para efectos de impuestos, en particular si es o no responsable de IVA. Este dato aparece en el RUT o te lo puede confirmar tu contador. Es distinto de las demás responsabilidades fiscales del RUT, que detallan obligaciones específicas como retención en la fuente o facturación electrónica.";
 
+function useAccountingRegimes() {
+  const [regimes, setRegimes] = useState<AccountingRegime[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    getAccountingRegimes()
+      .then(({ items }) => !cancelled && setRegimes(items))
+      .catch(() => !cancelled && setFailed(true));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return { regimes, failed };
+}
+
 function RegimeField({
   value,
+  savedValue,
   error,
   onChange,
 }: {
   value: string;
+  savedValue: string;
   error?: string;
   onChange: (value: string) => void;
 }) {
@@ -40,6 +62,10 @@ function RegimeField({
   const inputId = useId();
   const helpId = useId();
   const errorId = useId();
+  const loadErrorId = useId();
+  const { regimes, failed } = useAccountingRegimes();
+  const savedOutsideOptions =
+    savedValue !== "" && !regimes?.some((regime) => regime.code === savedValue);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const helpRef = useRef<HTMLDivElement>(null);
 
@@ -74,7 +100,9 @@ function RegimeField({
   }, [open]);
 
   const describedBy =
-    [open ? helpId : null, error ? errorId : null].filter(Boolean).join(" ") || undefined;
+    [open ? helpId : null, failed ? loadErrorId : null, error ? errorId : null]
+      .filter(Boolean)
+      .join(" ") || undefined;
 
   return (
     <div className="field-with-help">
@@ -92,14 +120,31 @@ function RegimeField({
           <Info size={14} aria-hidden="true" />
         </button>
       </div>
-      <input
+      <select
         id={inputId}
         name="regime"
-        type="text"
         value={value}
         aria-describedby={describedBy}
         onChange={(e) => onChange(e.target.value)}
-      />
+      >
+        <option value="">Sin especificar</option>
+        {savedOutsideOptions && (
+          <option value={savedValue}>
+            {regimes ? "Valor anterior" : "Valor actual"}: {savedValue}
+          </option>
+        )}
+        {regimes?.map((regime) => (
+          <option key={regime.code} value={regime.code}>
+            {regime.description}
+          </option>
+        ))}
+      </select>
+      {failed && (
+        <small id={loadErrorId} className="field-error" role="alert">
+          No se pudieron cargar las opciones de régimen. El valor actual no cambia y puedes guardar
+          el resto de los datos.
+        </small>
+      )}
       {open && (
         <div id={helpId} ref={helpRef} className="field-help">
           <p>{regimeHelpText}</p>
@@ -172,7 +217,7 @@ function dataFrom(values: Values): CompanyData {
     dv: values.dv.trim(),
     legal_name: values.legal_name.trim(),
     environment: values.environment as Environment,
-    regime: optional("regime"),
+    regime: values.regime || null,
     logo_url: optional("logo_url"),
     contact_email: optional("contact_email"),
     contact_phone: optional("contact_phone"),
@@ -361,6 +406,7 @@ function CompanyForm({
               <RegimeField
                 key={key}
                 value={values.regime}
+                savedValue={current?.regime ?? ""}
                 error={fields.regime}
                 onChange={(nextValue) => {
                   setSaved(false);

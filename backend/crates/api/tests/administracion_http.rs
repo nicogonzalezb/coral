@@ -1936,6 +1936,12 @@ async fn put_conserva_intacto_un_regimen_heredado_con_espacios_exteriores() {
         instalacion.regimen_guardado().await.as_deref(),
         Some(heredado)
     );
+    let (estado, leida) = instalacion
+        .pedir(instalacion.inicial, Method::GET, &empresa_ruta, None)
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{leida}");
+    assert_eq!(leida["regime"], heredado);
+    assert_eq!(leida["legal_name"], "Empresa Actualizada SAS");
     assert_eq!(instalacion.consultas_regimenes(), 0);
 
     instalacion.bases.eliminar().await;
