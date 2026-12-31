@@ -18,6 +18,14 @@ const companySummary = (role: string) => ({
   can_view_provider_history: false,
 });
 
+const ownTokenFields = {
+  connection_mode: "manual",
+  casa_software_available: false,
+  provisioning_status: "no_aplica",
+  provisioning_error_code: null,
+  has_client_uuid: false,
+};
+
 const failure = (route: Route, status: number, code: string, detail: unknown) =>
   route.fulfill({ status, json: { code, detail } });
 
@@ -67,7 +75,7 @@ test("the first user creates the company and sees server field errors", async ({
   await expect(page.getByText("El NIT no es válido.")).toBeVisible();
   await page.getByRole("button", { name: "Crear empresa" }).click();
   await expect(page.getByRole("heading", { name: "Facturas de venta." })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Token Matías" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Conexión Matías" })).toBeVisible();
 });
 
 test("a user without company sees the identifier to share and cannot create one", async ({ page }) => {
@@ -129,7 +137,7 @@ test("an administrator manages users and sees why the last admin stays", async (
 });
 
 test("the provider token is saved, never shown again and deleted after confirmation", async ({ page }) => {
-  let status = { configured: false, environment: null as string | null, updated_at: null as string | null };
+  let status = { ...ownTokenFields, configured: false, environment: null as string | null, updated_at: null as string | null };
   let deletions = 0;
   await signIn(page, async (route, path) => {
     const request = route.request();
@@ -137,17 +145,17 @@ test("the provider token is saved, never shown again and deleted after confirmat
     if (path === `/companies/${companyId}/matias-token`) {
       if (request.method() === "PUT") {
         expect(request.postDataJSON()).toEqual({ token: "token-ficticio", environment: "sandbox" });
-        status = { configured: true, environment: "sandbox", updated_at: "2026-12-13T15:00:00Z" };
+        status = { ...ownTokenFields, configured: true, environment: "sandbox", updated_at: "2026-12-13T15:00:00Z" };
       }
       if (request.method() === "DELETE") {
         deletions++;
-        status = { configured: false, environment: null, updated_at: null };
+        status = { ...ownTokenFields, configured: false, environment: null, updated_at: null };
       }
       return route.fulfill({ json: status });
     }
     return route.fulfill({ json: { items: [] } });
   });
-  await page.getByRole("button", { name: "Token Matías" }).click();
+  await page.getByRole("button", { name: "Conexión Matías" }).click();
   await expect(page.getByText("No hay token guardado.")).toBeVisible();
   const input = page.getByLabel("Token de Sandbox");
   await expect(input).toHaveAttribute("type", "password");
@@ -233,6 +241,7 @@ test("invoice lines only offer IVA 0, 5 or 19", async ({ page }) => {
 });
 
 const savedToken = {
+  ...ownTokenFields,
   configured: true,
   environment: "production",
   updated_at: "2026-12-13T15:00:00Z",
@@ -254,7 +263,7 @@ test("deleting the token with invoices in flight explains how to unblock it", as
     }
     return route.fulfill({ json: { items: [] } });
   });
-  await page.getByRole("button", { name: "Token Matías" }).click();
+  await page.getByRole("button", { name: "Conexión Matías" }).click();
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Borrar token" }).click();
   await expect(page.getByText("Concílialas antes de eliminar el token.")).toBeVisible();
@@ -280,11 +289,13 @@ test("a token that cannot be verified is not reported as saved", async ({ page }
         const [status, code, detail] = rejections[attempt++];
         return failure(route, status, code, detail);
       }
-      return route.fulfill({ json: { configured: false, environment: null, updated_at: null } });
+      return route.fulfill({
+        json: { ...ownTokenFields, configured: false, environment: null, updated_at: null },
+      });
     }
     return route.fulfill({ json: { items: [] } });
   });
-  await page.getByRole("button", { name: "Token Matías" }).click();
+  await page.getByRole("button", { name: "Conexión Matías" }).click();
   await expect(page.getByText("Coral confirma con Matías")).toBeVisible();
   await page.getByLabel("Token de Producción").fill("token-ficticio");
   for (const [, , detail] of rejections) {

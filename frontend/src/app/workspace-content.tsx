@@ -1,4 +1,5 @@
 import { Building2 } from "lucide-react";
+import { useState } from "react";
 import { CompanyScreen } from "../admin-company";
 import type { InvoiceList } from "../invoices/use-invoice-list";
 import { CompanyWorkspace } from "./company-workspace";
@@ -17,9 +18,18 @@ export function WorkspaceContent({
   error: string;
 }) {
   const { me, company } = account;
+  const [createdCompanyId, setCreatedCompanyId] = useState("");
   if (!me) return <ConnectingWorkspace showRetry={Boolean(error)} />;
   if (!company && account.canCreateCompany)
-    return <CompanyScreen companyId={null} onSaved={(created) => void account.refreshMe(created.id)} />;
+    return (
+      <CompanyScreen
+        companyId={null}
+        onSaved={(created) => {
+          setCreatedCompanyId(created.id);
+          void account.refreshMe(created.id);
+        }}
+      />
+    );
   if (!company) return <NoCompanies userId={me.user_id} onAccessGranted={() => void account.refreshMe()} />;
   return (
     <CompanyWorkspace
@@ -28,6 +38,8 @@ export function WorkspaceContent({
       refreshMe={account.refreshMe}
       list={list}
       navigation={navigation}
+      justCreated={createdCompanyId === company.id}
+      onConnectionOpened={() => setCreatedCompanyId("")}
     />
   );
 }

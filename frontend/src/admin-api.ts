@@ -32,10 +32,22 @@ export interface Member {
   email: string | null;
   name: string | null;
 }
+export type ConnectionMode = "casa_software" | "manual";
+export type ProvisioningStatus =
+  | "no_aplica"
+  | "pendiente"
+  | "conectado"
+  | "error_reintentable"
+  | "error_requiere_revision";
 export interface TokenStatus {
   configured: boolean;
   environment: Environment | null;
   updated_at: string | null;
+  connection_mode: ConnectionMode;
+  casa_software_available: boolean;
+  provisioning_status: ProvisioningStatus;
+  provisioning_error_code: string | null;
+  has_client_uuid: boolean;
 }
 
 const companyPath = (id: string) => `/companies/${encodeURIComponent(id)}`;
@@ -65,3 +77,5 @@ export const saveToken = (id: string, token: string, environment: Environment) =
   send<TokenStatus>(`${companyPath(id)}/matias-token`, "PUT", { token, environment });
 export const deleteToken = (id: string) =>
   send<TokenStatus>(`${companyPath(id)}/matias-token`, "DELETE");
+export const retryMatiasConnection = (id: string) =>
+  send<TokenStatus>(`${companyPath(id)}/matias-connection/retry`, "POST");

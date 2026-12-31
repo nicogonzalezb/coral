@@ -1,7 +1,7 @@
 export const adminViews = [
   ["company", "Empresa"],
   ["users", "Usuarios"],
-  ["token", "Token Matías"],
+  ["token", "Conexión Matías"],
 ] as const;
 
 export type AdminView = (typeof adminViews)[number][0];

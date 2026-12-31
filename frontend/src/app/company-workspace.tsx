@@ -8,6 +8,7 @@ import { InvoiceForm } from "../invoices/form/invoice-form";
 import { ProviderHistory } from "../invoices/history/provider-history";
 import { InvoiceListPage } from "../invoices/list/invoice-list-page";
 import type { InvoiceList } from "../invoices/use-invoice-list";
+import { MatiasNextStep } from "../matias-next-step";
 import type { Navigation } from "./use-navigation";
 
 export function CompanyWorkspace({
@@ -16,17 +17,37 @@ export function CompanyWorkspace({
   refreshMe,
   list,
   navigation,
+  justCreated,
+  onConnectionOpened,
 }: {
   company: Company;
   userId: string;
   refreshMe: () => Promise<void>;
   list: InvoiceList;
   navigation: Navigation;
+  justCreated: boolean;
+  onConnectionOpened: () => void;
 }) {
   const { view, selected } = navigation;
   const isAdmin = canAdminister(company);
+  const matiasNextStep = isAdmin && (
+    <MatiasNextStep
+      key={`${company.id}-${company.environment}`}
+      companyId={company.id}
+      justCreated={justCreated}
+      onOpen={() => {
+        onConnectionOpened();
+        navigation.showAdmin("token");
+      }}
+    />
+  );
   if (view === "company" && isAdmin)
-    return <CompanyScreen key={company.id} companyId={company.id} onSaved={() => void refreshMe()} />;
+    return (
+      <>
+        {matiasNextStep}
+        <CompanyScreen key={company.id} companyId={company.id} onSaved={() => void refreshMe()} />
+      </>
+    );
   if (view === "users" && isAdmin)
     return (
       <UsersScreen
@@ -72,12 +93,15 @@ export function CompanyWorkspace({
   if (view === "history")
     return <ProviderHistory key={company.id} company={company} onBack={navigation.showList} />;
   return (
-    <InvoiceListPage
-      company={company}
-      list={list}
-      onNewInvoice={navigation.startNewInvoice}
-      onShowHistory={navigation.showHistory}
-      onOpenInvoice={(id) => void list.openInvoice(id, (invoice) => navigation.showOpened(invoice, company))}
-    />
+    <>
+      {matiasNextStep}
+      <InvoiceListPage
+        company={company}
+        list={list}
+        onNewInvoice={navigation.startNewInvoice}
+        onShowHistory={navigation.showHistory}
+        onOpenInvoice={(id) => void list.openInvoice(id, (invoice) => navigation.showOpened(invoice, company))}
+      />
+    </>
   );
 }
