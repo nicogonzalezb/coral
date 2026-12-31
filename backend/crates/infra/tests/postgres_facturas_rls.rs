@@ -1569,7 +1569,7 @@ async fn liberacion_nota_credito_incierta_conserva_saldo_comprometido() {
         "autorizada por proveedor",
     );
     b_auth.numero = Some("NC-LIB-B".to_owned());
-    b_auth.cufe = Some("CUDE-LIB-B".to_owned());
+    b_auth.clave_documento_dian = Some("CUDE-LIB-B".to_owned());
     b_auth.clave_intento = Some("clave-lib-b-30".to_owned());
     let nota_b_30_auth = match repo
         .registrar_resultado_emision(e.empresa_a, e.usuario_a, nota_b_30.id, &b_auth)
@@ -1587,7 +1587,7 @@ async fn liberacion_nota_credito_incierta_conserva_saldo_comprometido() {
         "confirmada por proveedor tras liberacion",
     );
     a_auth.numero = Some("NC-LIB-A".to_owned());
-    a_auth.cufe = Some("CUDE-LIB-A".to_owned());
+    a_auth.clave_documento_dian = Some("CUDE-LIB-A".to_owned());
     a_auth.clave_intento = Some("clave-lib-a".to_owned());
     let nota_a_auth = match repo
         .registrar_resultado_emision(e.empresa_a, e.usuario_a, nota_a.id, &a_auth)
@@ -2194,7 +2194,7 @@ async fn notas_debito_permite_total_mayor_a_factura_liberacion_y_serializa_concu
         "confirmada por proveedor",
     );
     nd_auth.numero = Some("ND-CONC-1".to_owned());
-    nd_auth.cufe = Some("CUDE-ND-CONC-1".to_owned());
+    nd_auth.clave_documento_dian = Some("CUDE-ND-CONC-1".to_owned());
     nd_auth.clave_intento = Some(clave_ganadora);
     let nota_1_auth = match repo
         .registrar_resultado_emision(e.empresa_a, e.usuario_a, nota_1.id, &nd_auth)

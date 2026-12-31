@@ -510,8 +510,8 @@ async fn repositorio_autorizada_bloquea_cambios() {
         .expect("reservar");
     let act = ActualizacionEmision {
         numero: Some("FAC-1".to_owned()),
-        cufe: Some("cufe-demo".to_owned()),
-        referencia_proveedor: Some(Uuid::new_v4().to_string()),
+        clave_documento_dian: Some("cufe-demo".to_owned()),
+        envio_proveedor_uuid: Some(Uuid::new_v4().to_string()),
         tiene_pdf: Some(true),
         tiene_xml: Some(true),
         ..ActualizacionEmision::nueva(
@@ -722,8 +722,8 @@ async fn repositorio_numero_duplicado_no_autoriza() {
     let numero = "FAC-NUM-DUP".to_owned();
     let act = ActualizacionEmision {
         numero: Some(numero.clone()),
-        cufe: Some("cufe-a".to_owned()),
-        referencia_proveedor: Some(Uuid::new_v4().to_string()),
+        clave_documento_dian: Some("cufe-a".to_owned()),
+        envio_proveedor_uuid: Some(Uuid::new_v4().to_string()),
         tiene_pdf: Some(true),
         tiene_xml: Some(true),
         ..ActualizacionEmision::nueva(EstadoFactura::Authorized, "emision_autorizada", "primera")
@@ -733,7 +733,7 @@ async fn repositorio_numero_duplicado_no_autoriza() {
         .expect("autoriza1");
     let act2 = ActualizacionEmision {
         numero: Some(numero),
-        cufe: Some("cufe-b".to_owned()),
+        clave_documento_dian: Some("cufe-b".to_owned()),
         ..act.clone()
     };
     let err = r

@@ -253,6 +253,17 @@ impl CasoPendienteNotaCredito {
     }
 }
 
+fn detalle_evento_pendiente_nota(actualizacion: &ActualizacionEmision) -> String {
+    let mut partes = vec![actualizacion.detalle.clone()];
+    if let Some(cude) = actualizacion.clave_documento_dian.as_deref() {
+        partes.push(format!("cude={cude}"));
+    }
+    if let Some(numero) = actualizacion.numero.as_deref() {
+        partes.push(format!("numero={numero}"));
+    }
+    partes.join("; ")
+}
+
 pub async fn registrar_evento_pendiente_nota(
     estado: &AppState,
     empresa_id: Uuid,
@@ -260,14 +271,7 @@ pub async fn registrar_evento_pendiente_nota(
     nota_credito_id: Uuid,
     actualizacion: &ActualizacionEmision,
 ) -> Result<(), ErrorApi> {
-    let mut partes = vec![actualizacion.detalle.clone()];
-    if let Some(cude) = actualizacion.cufe.as_deref() {
-        partes.push(format!("cude={cude}"));
-    }
-    if let Some(numero) = actualizacion.numero.as_deref() {
-        partes.push(format!("numero={numero}"));
-    }
-    let detalle = partes.join("; ");
+    let detalle = detalle_evento_pendiente_nota(actualizacion);
     estado
         .notas_credito
         .registrar_evento(
@@ -441,4 +445,32 @@ async fn sin_determinar(
     )
     .await?;
     Ok(error_proveedor_consulta(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use coral_domain::facturas::EstadoFactura;
+    use coral_infra::facturas::ActualizacionEmision;
+
+    use super::detalle_evento_pendiente_nota;
+
+    #[test]
+    fn detalle_evento_pendiente_nota_lee_clave_documento_dian_como_cude_y_no_envio_uuid() {
+        let actualizacion = ActualizacionEmision {
+            numero: Some("NC-10".to_owned()),
+            clave_documento_dian: Some("CUDE-NC-1".to_owned()),
+            envio_proveedor_uuid: Some("ENVIO-NC-2".to_owned()),
+            ..ActualizacionEmision::nueva(
+                EstadoFactura::Authorized,
+                "conciliacion_autorizada",
+                "conciliacion autorizada",
+            )
+        };
+        let detalle = detalle_evento_pendiente_nota(&actualizacion);
+        assert_eq!(
+            detalle,
+            "conciliacion autorizada; cude=CUDE-NC-1; numero=NC-10"
+        );
+        assert!(!detalle.contains("ENVIO-NC-2"));
+    }
 }

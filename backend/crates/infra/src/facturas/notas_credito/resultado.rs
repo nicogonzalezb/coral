@@ -192,19 +192,35 @@ async fn aplicar_resultado_emision(
     )))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct ParametrosIdentidadSql<'a> {
+    columna_referencia_proveedor_p5: Option<&'a str>,
+    columna_envio_proveedor_uuid_p6: Option<&'a str>,
+}
+
+fn mapear_parametros_identidad_sql(
+    actualizacion: &ActualizacionEmision,
+) -> ParametrosIdentidadSql<'_> {
+    ParametrosIdentidadSql {
+        columna_referencia_proveedor_p5: actualizacion.clave_documento_dian.as_deref(),
+        columna_envio_proveedor_uuid_p6: actualizacion.envio_proveedor_uuid.as_deref(),
+    }
+}
+
 async fn ejecutar_sql_actualizacion_resultado(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     empresa_id: Uuid,
     nota_credito_id: Uuid,
     actualizacion: &ActualizacionEmision,
 ) -> Result<Option<sqlx::postgres::PgRow>, InfraError> {
+    let identidad = mapear_parametros_identidad_sql(actualizacion);
     sqlx::query(&sql_actualizar_resultado_emision())
         .bind(nota_credito_id)
         .bind(empresa_id)
         .bind(actualizacion.estado.as_str())
         .bind(actualizacion.numero.as_deref())
-        .bind(actualizacion.cufe.as_deref())
-        .bind(actualizacion.referencia_proveedor.as_deref())
+        .bind(identidad.columna_referencia_proveedor_p5)
+        .bind(identidad.columna_envio_proveedor_uuid_p6)
         .bind(actualizacion.mensaje_proveedor.as_deref())
         .bind(actualizacion.tiene_pdf)
         .bind(actualizacion.tiene_xml)
@@ -262,4 +278,36 @@ fn sql_actualizar_resultado_emision() -> String {
          WHERE n.id = $1 AND n.empresa_id = $2 AND n.estado <> 'authorized'
          RETURNING {COLS_NOTA_CREDITO}"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mapea_clave_documento_dian_a_referencia_proveedor_y_envio_proveedor_a_envio_uuid_en_nc() {
+        let mut actualizacion = ActualizacionEmision::nueva(
+            EstadoFactura::Authorized,
+            "emision_autorizada",
+            "autorizada",
+        );
+        actualizacion.clave_documento_dian = Some("CUDE-NC-123".to_owned());
+        actualizacion.envio_proveedor_uuid = Some("UUID-ENVIO-NC-456".to_owned());
+
+        let parametros = mapear_parametros_identidad_sql(&actualizacion);
+        assert_eq!(
+            parametros.columna_referencia_proveedor_p5,
+            Some("CUDE-NC-123")
+        );
+        assert_eq!(
+            parametros.columna_envio_proveedor_uuid_p6,
+            Some("UUID-ENVIO-NC-456")
+        );
+
+        let sql = sql_actualizar_resultado_emision();
+        assert!(sql.contains("referencia_proveedor = COALESCE($5, n.referencia_proveedor)"));
+        assert!(sql.contains(
+            "envio_proveedor_uuid = CASE WHEN $10 THEN NULL ELSE COALESCE($6, n.envio_proveedor_uuid) END"
+        ));
+    }
 }

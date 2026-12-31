@@ -106,8 +106,8 @@ pub enum ResultadoReserva {
 pub struct ActualizacionEmision {
     pub estado: EstadoFactura,
     pub numero: Option<String>,
-    pub cufe: Option<String>,
-    pub referencia_proveedor: Option<String>,
+    pub clave_documento_dian: Option<String>,
+    pub envio_proveedor_uuid: Option<String>,
     pub mensaje_proveedor: Option<String>,
     pub tiene_pdf: Option<bool>,
     pub tiene_xml: Option<bool>,
@@ -131,8 +131,8 @@ impl ActualizacionEmision {
         Self {
             estado,
             numero: None,
-            cufe: None,
-            referencia_proveedor: None,
+            clave_documento_dian: None,
+            envio_proveedor_uuid: None,
             mensaje_proveedor: None,
             tiene_pdf: None,
             tiene_xml: None,

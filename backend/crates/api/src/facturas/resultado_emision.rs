@@ -45,8 +45,8 @@ fn autorizada(
     let (mensaje, detalle) = nota_iva_si_aplica(empresa_id, factura_id, datos, totales);
     ActualizacionEmision {
         numero: datos.numero.clone(),
-        cufe: datos.cufe.clone(),
-        referencia_proveedor: datos.referencia_proveedor.clone(),
+        clave_documento_dian: datos.cufe.clone(),
+        envio_proveedor_uuid: datos.referencia_proveedor.clone(),
         mensaje_proveedor: mensaje,
         tiene_pdf: Some(datos.tiene_pdf),
         tiene_xml: Some(datos.tiene_xml),
@@ -75,7 +75,7 @@ fn autorizacion_incompleta(
         "proveedor autorizo sin numero o cufe"
     );
     ActualizacionEmision {
-        referencia_proveedor: datos.referencia_proveedor.clone(),
+        envio_proveedor_uuid: datos.referencia_proveedor.clone(),
         mensaje_proveedor: Some(MENSAJE_AUTORIZACION_INCOMPLETA.to_owned()),
         codigo: Some("incomplete_authorization"),
         ..ActualizacionEmision::nueva(
@@ -107,9 +107,9 @@ fn nota_iva_si_aplica(
     (Some(nota.clone()), nota)
 }
 
-fn rechazada(mensaje: &str, referencia_proveedor: Option<String>) -> ActualizacionEmision {
+fn rechazada(mensaje: &str, envio_proveedor_uuid: Option<String>) -> ActualizacionEmision {
     ActualizacionEmision {
-        referencia_proveedor,
+        envio_proveedor_uuid,
         mensaje_proveedor: Some(mensaje.to_owned()),
         codigo: Some("dian_rejected"),
         ..ActualizacionEmision::nueva(
@@ -149,10 +149,10 @@ fn no_enviada(motivo: MotivoNoEnvio) -> ActualizacionEmision {
 fn desconocida(
     codigo: &'static str,
     motivo: &str,
-    referencia_proveedor: Option<String>,
+    envio_proveedor_uuid: Option<String>,
 ) -> ActualizacionEmision {
     ActualizacionEmision {
-        referencia_proveedor,
+        envio_proveedor_uuid,
         mensaje_proveedor: Some(MENSAJE_INCIERTO.to_owned()),
         codigo: Some(codigo),
         ..ActualizacionEmision::nueva(
@@ -182,10 +182,158 @@ pub fn mapear_autorizacion_conciliacion(
 
 pub fn mapear_rechazo_conciliacion(
     mensaje: &str,
-    referencia_proveedor: Option<String>,
+    envio_proveedor_uuid: Option<String>,
 ) -> ActualizacionEmision {
-    let mut act = rechazada(mensaje, referencia_proveedor);
+    let mut act = rechazada(mensaje, envio_proveedor_uuid);
     act.evento = "conciliacion_rechazada".to_owned();
     act.detalle = format!("conciliacion rechazada: {mensaje}");
     act
+}
+
+#[cfg(test)]
+mod tests {
+    use rust_decimal::Decimal;
+
+    use super::*;
+
+    fn totales_prueba() -> Totales {
+        Totales {
+            subtotal: Decimal::new(10000, 2),
+            descuento: Decimal::ZERO,
+            impuesto: Decimal::new(1900, 2),
+            total: Decimal::new(11900, 2),
+        }
+    }
+
+    #[test]
+    fn mapear_resultado_emision_autorizada_asigna_clave_dian_y_envio_sin_cruzar() {
+        let datos = DatosAutorizacion {
+            numero: Some("FE-100".to_owned()),
+            cufe: Some("CUFE-DISTINTO-123".to_owned()),
+            referencia_proveedor: Some("ENVIO-UUID-456".to_owned()),
+            tiene_pdf: true,
+            tiene_xml: true,
+            impuestos_reportados_vacios: false,
+        };
+        let actualizacion = mapear_resultado_emision(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &ResultadoEmision::Autorizada(datos),
+            &totales_prueba(),
+        );
+        assert_eq!(actualizacion.estado, EstadoFactura::Authorized);
+        assert_eq!(actualizacion.numero.as_deref(), Some("FE-100"));
+        assert_eq!(
+            actualizacion.clave_documento_dian.as_deref(),
+            Some("CUFE-DISTINTO-123")
+        );
+        assert_eq!(
+            actualizacion.envio_proveedor_uuid.as_deref(),
+            Some("ENVIO-UUID-456")
+        );
+    }
+
+    #[test]
+    fn mapear_resultado_emision_autorizacion_incompleta_solo_conserva_envio_uuid() {
+        let datos = DatosAutorizacion {
+            numero: Some("FE-100".to_owned()),
+            cufe: None,
+            referencia_proveedor: Some("ENVIO-UUID-INCOMPLETO".to_owned()),
+            tiene_pdf: false,
+            tiene_xml: false,
+            impuestos_reportados_vacios: false,
+        };
+        let actualizacion = mapear_resultado_emision(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &ResultadoEmision::Autorizada(datos),
+            &totales_prueba(),
+        );
+        assert_eq!(actualizacion.estado, EstadoFactura::Unknown);
+        assert!(actualizacion.clave_documento_dian.is_none());
+        assert_eq!(
+            actualizacion.envio_proveedor_uuid.as_deref(),
+            Some("ENVIO-UUID-INCOMPLETO")
+        );
+    }
+
+    #[test]
+    fn mapear_resultado_emision_rechazada_asigna_envio_uuid_y_no_clave_dian() {
+        let actualizacion = mapear_resultado_emision(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &ResultadoEmision::Rechazada {
+                mensaje: "rechazo dian".to_owned(),
+                referencia_proveedor: Some("ENVIO-RECHAZO-1".to_owned()),
+            },
+            &totales_prueba(),
+        );
+        assert_eq!(actualizacion.estado, EstadoFactura::Rejected);
+        assert!(actualizacion.clave_documento_dian.is_none());
+        assert_eq!(
+            actualizacion.envio_proveedor_uuid.as_deref(),
+            Some("ENVIO-RECHAZO-1")
+        );
+    }
+
+    #[test]
+    fn mapear_resultado_emision_desconocida_asigna_envio_uuid_y_no_clave_dian() {
+        let actualizacion = mapear_resultado_emision(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &ResultadoEmision::Desconocida {
+                codigo: "timeout",
+                motivo: "sin respuesta",
+                referencia_proveedor: Some("ENVIO-DESC-1".to_owned()),
+            },
+            &totales_prueba(),
+        );
+        assert_eq!(actualizacion.estado, EstadoFactura::Unknown);
+        assert!(actualizacion.clave_documento_dian.is_none());
+        assert_eq!(
+            actualizacion.envio_proveedor_uuid.as_deref(),
+            Some("ENVIO-DESC-1")
+        );
+    }
+
+    #[test]
+    fn mapear_autorizacion_conciliacion_asigna_clave_dian_y_envio_sin_cruzar() {
+        let datos = DatosAutorizacion {
+            numero: Some("NC-20".to_owned()),
+            cufe: Some("CUDE-CONCILIACION-789".to_owned()),
+            referencia_proveedor: Some("ENVIO-CONCILIACION-012".to_owned()),
+            tiene_pdf: true,
+            tiene_xml: true,
+            impuestos_reportados_vacios: false,
+        };
+        let actualizacion = mapear_autorizacion_conciliacion(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &datos,
+            &totales_prueba(),
+        );
+        assert_eq!(actualizacion.estado, EstadoFactura::Authorized);
+        assert_eq!(actualizacion.evento, "conciliacion_autorizada");
+        assert_eq!(
+            actualizacion.clave_documento_dian.as_deref(),
+            Some("CUDE-CONCILIACION-789")
+        );
+        assert_eq!(
+            actualizacion.envio_proveedor_uuid.as_deref(),
+            Some("ENVIO-CONCILIACION-012")
+        );
+    }
+
+    #[test]
+    fn mapear_rechazo_conciliacion_asigna_envio_uuid_y_no_clave_dian() {
+        let actualizacion =
+            mapear_rechazo_conciliacion("rechazo remoto", Some("ENVIO-RECHAZO-CONC-1".to_owned()));
+        assert_eq!(actualizacion.estado, EstadoFactura::Rejected);
+        assert_eq!(actualizacion.evento, "conciliacion_rechazada");
+        assert!(actualizacion.clave_documento_dian.is_none());
+        assert_eq!(
+            actualizacion.envio_proveedor_uuid.as_deref(),
+            Some("ENVIO-RECHAZO-CONC-1")
+        );
+    }
 }

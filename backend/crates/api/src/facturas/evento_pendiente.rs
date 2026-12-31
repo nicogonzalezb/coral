@@ -44,11 +44,39 @@ pub async fn registrar_evento_pendiente(
 
 fn detalle_evento_pendiente(actualizacion: &coral_infra::facturas::ActualizacionEmision) -> String {
     let mut partes = vec![actualizacion.detalle.clone()];
-    if let Some(cufe) = actualizacion.cufe.as_deref() {
+    if let Some(cufe) = actualizacion.clave_documento_dian.as_deref() {
         partes.push(format!("cufe={cufe}"));
     }
     if let Some(numero) = actualizacion.numero.as_deref() {
         partes.push(format!("numero={numero}"));
     }
     partes.join("; ")
+}
+
+#[cfg(test)]
+mod tests {
+    use coral_domain::facturas::EstadoFactura;
+    use coral_infra::facturas::ActualizacionEmision;
+
+    use super::detalle_evento_pendiente;
+
+    #[test]
+    fn detalle_evento_pendiente_lee_clave_documento_dian_y_no_envio_uuid() {
+        let actualizacion = ActualizacionEmision {
+            numero: Some("FE-55".to_owned()),
+            clave_documento_dian: Some("CUFE-EVENTO-1".to_owned()),
+            envio_proveedor_uuid: Some("ENVIO-EVENTO-2".to_owned()),
+            ..ActualizacionEmision::nueva(
+                EstadoFactura::Authorized,
+                "conciliacion_autorizada",
+                "conciliacion autorizada",
+            )
+        };
+        let detalle = detalle_evento_pendiente(&actualizacion);
+        assert_eq!(
+            detalle,
+            "conciliacion autorizada; cufe=CUFE-EVENTO-1; numero=FE-55"
+        );
+        assert!(!detalle.contains("ENVIO-EVENTO-2"));
+    }
 }

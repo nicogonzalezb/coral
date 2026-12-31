@@ -150,19 +150,35 @@ pub(super) async fn actualizar_factura_resultado(
     ejecutar_sql_actualizacion_resultado(tx, empresa_id, factura_id, actualizacion).await
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct ParametrosIdentidadSql<'a> {
+    columna_cufe_p5: Option<&'a str>,
+    columna_referencia_proveedor_p6: Option<&'a str>,
+}
+
+fn mapear_parametros_identidad_sql(
+    actualizacion: &ActualizacionEmision,
+) -> ParametrosIdentidadSql<'_> {
+    ParametrosIdentidadSql {
+        columna_cufe_p5: actualizacion.clave_documento_dian.as_deref(),
+        columna_referencia_proveedor_p6: actualizacion.envio_proveedor_uuid.as_deref(),
+    }
+}
+
 pub(super) async fn ejecutar_sql_actualizacion_resultado(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     empresa_id: Uuid,
     factura_id: Uuid,
     actualizacion: &ActualizacionEmision,
 ) -> Result<Option<sqlx::postgres::PgRow>, InfraError> {
+    let identidad = mapear_parametros_identidad_sql(actualizacion);
     sqlx::query(&sql_actualizar_resultado_emision())
         .bind(factura_id)
         .bind(empresa_id)
         .bind(actualizacion.estado.as_str())
         .bind(actualizacion.numero.as_deref())
-        .bind(actualizacion.cufe.as_deref())
-        .bind(actualizacion.referencia_proveedor.as_deref())
+        .bind(identidad.columna_cufe_p5)
+        .bind(identidad.columna_referencia_proveedor_p6)
         .bind(actualizacion.mensaje_proveedor.as_deref())
         .bind(actualizacion.tiene_pdf)
         .bind(actualizacion.tiene_xml)
@@ -213,4 +229,33 @@ pub(super) fn sql_actualizar_resultado_emision() -> String {
          contenido_bloqueado = f.contenido_bloqueado AND $3 NOT IN ('validation_error', 'rejected', 'authorized')
          WHERE f.id = $1 AND f.empresa_id = $2 AND f.estado <> 'authorized' RETURNING {COLS_FACTURA}"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mapea_clave_documento_dian_a_cufe_y_envio_proveedor_a_referencia_proveedor_en_fev() {
+        let mut actualizacion = ActualizacionEmision::nueva(
+            EstadoFactura::Authorized,
+            "emision_autorizada",
+            "autorizada",
+        );
+        actualizacion.clave_documento_dian = Some("CUFE-FEV-123".to_owned());
+        actualizacion.envio_proveedor_uuid = Some("UUID-ENVIO-456".to_owned());
+
+        let parametros = mapear_parametros_identidad_sql(&actualizacion);
+        assert_eq!(parametros.columna_cufe_p5, Some("CUFE-FEV-123"));
+        assert_eq!(
+            parametros.columna_referencia_proveedor_p6,
+            Some("UUID-ENVIO-456")
+        );
+
+        let sql = sql_actualizar_resultado_emision();
+        assert!(sql.contains("cufe = COALESCE($5, f.cufe)"));
+        assert!(sql.contains(
+            "referencia_proveedor = CASE WHEN $10 THEN NULL ELSE COALESCE($6, f.referencia_proveedor) END"
+        ));
+    }
 }
