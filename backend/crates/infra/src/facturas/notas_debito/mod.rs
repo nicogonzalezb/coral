@@ -1,142 +1,21 @@
+mod tipos;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use coral_domain::facturas::ReferenciaFacturaAutorizada;
-use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::error::InfraError;
 
-use super::notas::{
-    NotaRegistro, NuevaNota, RepositorioNotas, RepositorioNotasPostgres,
-    ResultadoActualizacionNota, ResultadoCrearNota, ResultadoEdicionNota, ResultadoReservaNota,
-    ResumenNotasFactura,
-};
+use super::notas::{NuevaNota, RepositorioNotas, RepositorioNotasPostgres};
 use super::{ActualizacionEmision, IntentoVigente};
 
-pub type NotaDebitoRegistro = NotaRegistro;
-pub type NuevaNotaDebito = NuevaNota;
-pub type ResultadoActualizacionNotaDebito = ResultadoActualizacionNota;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResumenNotasDebitoFactura {
-    pub invoice_total: Decimal,
-    pub debited_total: Decimal,
-    pub items: Vec<NotaDebitoRegistro>,
-}
-
-impl From<ResumenNotasFactura> for ResumenNotasDebitoFactura {
-    fn from(resumen: ResumenNotasFactura) -> Self {
-        Self {
-            invoice_total: resumen.invoice_total,
-            debited_total: resumen.acumulado_total,
-            items: resumen.items,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResultadoCrearNotaDebito {
-    Creada(Box<NotaDebitoRegistro>),
-    FacturaNoEncontrada,
-    FacturaNoAutorizada,
-    TotalNoPositivo,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResultadoEdicionNotaDebito {
-    Actualizada(Box<NotaDebitoRegistro>),
-    NoEncontrada,
-    NoEditable,
-    ContenidoBloqueado,
-    FacturaNoAutorizada,
-    TotalNoPositivo,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResultadoReservaNotaDebito {
-    Reservada {
-        nota: Box<NotaDebitoRegistro>,
-        referencia_factura: ReferenciaFacturaAutorizada,
-    },
-    YaSolicitada(Box<NotaDebitoRegistro>),
-    NoEncontrada,
-    FacturaNoAutorizada,
-    ReferenciaFacturaIncompleta,
-    Conflicto,
-    ClaveEnOtraNota,
-    Desactualizada,
-}
-
-fn convertir_resultado_crear(
-    resultado: ResultadoCrearNota,
-) -> Result<ResultadoCrearNotaDebito, InfraError> {
-    match resultado {
-        ResultadoCrearNota::Creada(nota) => Ok(ResultadoCrearNotaDebito::Creada(nota)),
-        ResultadoCrearNota::FacturaNoEncontrada => {
-            Ok(ResultadoCrearNotaDebito::FacturaNoEncontrada)
-        }
-        ResultadoCrearNota::FacturaNoAutorizada => {
-            Ok(ResultadoCrearNotaDebito::FacturaNoAutorizada)
-        }
-        ResultadoCrearNota::TotalNoPositivo => Ok(ResultadoCrearNotaDebito::TotalNoPositivo),
-        ResultadoCrearNota::ExcedeSaldoDisponible { .. } => {
-            Err(InfraError::SaldoNotaCreditoExcedido)
-        }
-    }
-}
-
-fn convertir_resultado_edicion(
-    resultado: ResultadoEdicionNota,
-) -> Result<ResultadoEdicionNotaDebito, InfraError> {
-    match resultado {
-        ResultadoEdicionNota::Actualizada(nota) => {
-            Ok(ResultadoEdicionNotaDebito::Actualizada(nota))
-        }
-        ResultadoEdicionNota::NoEncontrada => Ok(ResultadoEdicionNotaDebito::NoEncontrada),
-        ResultadoEdicionNota::NoEditable => Ok(ResultadoEdicionNotaDebito::NoEditable),
-        ResultadoEdicionNota::ContenidoBloqueado => {
-            Ok(ResultadoEdicionNotaDebito::ContenidoBloqueado)
-        }
-        ResultadoEdicionNota::FacturaNoAutorizada => {
-            Ok(ResultadoEdicionNotaDebito::FacturaNoAutorizada)
-        }
-        ResultadoEdicionNota::TotalNoPositivo => Ok(ResultadoEdicionNotaDebito::TotalNoPositivo),
-        ResultadoEdicionNota::ExcedeSaldoDisponible { .. } => {
-            Err(InfraError::SaldoNotaCreditoExcedido)
-        }
-    }
-}
-
-fn convertir_resultado_reserva(
-    resultado: ResultadoReservaNota,
-) -> Result<ResultadoReservaNotaDebito, InfraError> {
-    match resultado {
-        ResultadoReservaNota::Reservada {
-            nota,
-            referencia_factura,
-        } => Ok(ResultadoReservaNotaDebito::Reservada {
-            nota,
-            referencia_factura,
-        }),
-        ResultadoReservaNota::YaSolicitada(nota) => {
-            Ok(ResultadoReservaNotaDebito::YaSolicitada(nota))
-        }
-        ResultadoReservaNota::NoEncontrada => Ok(ResultadoReservaNotaDebito::NoEncontrada),
-        ResultadoReservaNota::FacturaNoAutorizada => {
-            Ok(ResultadoReservaNotaDebito::FacturaNoAutorizada)
-        }
-        ResultadoReservaNota::ReferenciaFacturaIncompleta => {
-            Ok(ResultadoReservaNotaDebito::ReferenciaFacturaIncompleta)
-        }
-        ResultadoReservaNota::Conflicto => Ok(ResultadoReservaNotaDebito::Conflicto),
-        ResultadoReservaNota::ClaveEnOtraNota => Ok(ResultadoReservaNotaDebito::ClaveEnOtraNota),
-        ResultadoReservaNota::Desactualizada => Ok(ResultadoReservaNotaDebito::Desactualizada),
-        ResultadoReservaNota::ExcedeSaldoDisponible { .. } => {
-            Err(InfraError::SaldoNotaCreditoExcedido)
-        }
-    }
-}
+use tipos::{convertir_resultado_crear, convertir_resultado_edicion, convertir_resultado_reserva};
+pub use tipos::{
+    NotaDebitoRegistro, NuevaNotaDebito, ResultadoActualizacionNotaDebito,
+    ResultadoCrearNotaDebito, ResultadoEdicionNotaDebito, ResultadoReservaNotaDebito,
+    ResumenNotasDebitoFactura,
+};
 
 #[async_trait]
 pub trait RepositorioNotasDebito: Send + Sync {
@@ -256,9 +135,10 @@ impl RepositorioNotasDebito for RepositorioNotasDebitoPostgres {
         factura_id: Uuid,
         nueva: &NuevaNotaDebito,
     ) -> Result<ResultadoCrearNotaDebito, InfraError> {
+        let nueva_nota = NuevaNota::from(nueva);
         convertir_resultado_crear(
             self.inner
-                .crear_borrador(empresa_id, usuario_id, factura_id, nueva)
+                .crear_borrador(empresa_id, usuario_id, factura_id, &nueva_nota)
                 .await?,
         )
     }
@@ -269,9 +149,11 @@ impl RepositorioNotasDebito for RepositorioNotasDebitoPostgres {
         usuario_id: Uuid,
         nota_debito_id: Uuid,
     ) -> Result<Option<NotaDebitoRegistro>, InfraError> {
-        self.inner
+        Ok(self
+            .inner
             .obtener(empresa_id, usuario_id, nota_debito_id)
-            .await
+            .await?
+            .map(NotaDebitoRegistro::from))
     }
 
     async fn reemplazar_borrador(
@@ -281,9 +163,10 @@ impl RepositorioNotasDebito for RepositorioNotasDebitoPostgres {
         nota_debito_id: Uuid,
         nueva: &NuevaNotaDebito,
     ) -> Result<ResultadoEdicionNotaDebito, InfraError> {
+        let nueva_nota = NuevaNota::from(nueva);
         convertir_resultado_edicion(
             self.inner
-                .reemplazar_borrador(empresa_id, usuario_id, nota_debito_id, nueva)
+                .reemplazar_borrador(empresa_id, usuario_id, nota_debito_id, &nueva_nota)
                 .await?,
         )
     }
@@ -316,9 +199,11 @@ impl RepositorioNotasDebito for RepositorioNotasDebitoPostgres {
         nota_debito_id: Uuid,
         actualizacion: &ActualizacionEmision,
     ) -> Result<ResultadoActualizacionNotaDebito, InfraError> {
-        self.inner
+        Ok(self
+            .inner
             .registrar_resultado_emision(empresa_id, usuario_id, nota_debito_id, actualizacion)
-            .await
+            .await?
+            .into())
     }
 
     async fn registrar_evento(
@@ -365,7 +250,8 @@ impl RepositorioNotasDebito for RepositorioNotasDebitoPostgres {
         clave_esperada: Option<&str>,
         motivo: &str,
     ) -> Result<ResultadoActualizacionNotaDebito, InfraError> {
-        self.inner
+        Ok(self
+            .inner
             .liberar_por_administrador(
                 empresa_id,
                 usuario_id,
@@ -373,6 +259,7 @@ impl RepositorioNotasDebito for RepositorioNotasDebitoPostgres {
                 clave_esperada,
                 motivo,
             )
-            .await
+            .await?
+            .into())
     }
 }
