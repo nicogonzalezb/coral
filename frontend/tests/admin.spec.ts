@@ -540,3 +540,83 @@ test("submitting while regime help is open succeeds on the first click", async (
   await expect(page.getByRole("heading", { name: "Facturas de venta." })).toBeVisible();
   expect(postCompaniesCount).toBe(1);
 });
+
+const sandboxStart = /Tu empresa empieza en el ambiente de pruebas.*sin emitir facturas con validez fiscal.*habilitación ante la DIAN.*producción.*DIAN es simulada/i;
+const sandboxCurrent = /Tu empresa está en el ambiente de pruebas.*sin emitir facturas con validez fiscal.*habilitación ante la DIAN.*producción.*DIAN es simulada/i;
+const productionCurrent = /Tu empresa está en el ambiente de producción.*facturas que emitas son reales.*validez fiscal/i;
+
+const environmentNotice = (page: Page) =>
+  page.getByRole("region", { name: "Ambiente de la empresa" });
+
+const expectNoticeBeforeFirstField = async (page: Page) => {
+  const notice = environmentNotice(page);
+  const firstField = page.locator("form input, form select").first();
+  await expect(notice).toBeVisible();
+  const noticeBox = await notice.boundingBox();
+  const fieldBox = await firstField.boundingBox();
+  expect(noticeBox!.y + noticeBox!.height).toBeLessThanOrEqual(fieldBox!.y);
+};
+
+const openNewCompany = async (page: Page) => {
+  await signIn(page, async (route, path) => {
+    if (path === "/me") return me(route, []);
+    if (path === "/setup") return route.fulfill({ json: { can_create_company: true } });
+    return route.fulfill({ json: { items: [] } });
+  });
+  await expect(page.getByRole("heading", { name: "Crea tu empresa." })).toBeVisible();
+};
+
+const openSavedCompany = async (page: Page, environment: "sandbox" | "production") => {
+  const company = {
+    id: companyId,
+    nit: "900123456",
+    dv: "8",
+    legal_name: "Empresa Ficticia SAS",
+    environment,
+    regime: null,
+    logo_url: null,
+    contact_email: null,
+    contact_phone: null,
+    contact_address: null,
+    maticerts_account_id: null,
+    resolution: null,
+  };
+  await signIn(page, async (route, path) => {
+    if (path === "/me") return me(route, [{ ...companySummary("admin"), environment }]);
+    if (path === `/companies/${companyId}`) return route.fulfill({ json: company });
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.getByRole("button", { name: "Empresa", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Datos de la empresa." })).toBeVisible();
+};
+
+test("creating a company explains the test environment before the first field", async ({ page }) => {
+  await openNewCompany(page);
+  await expect(environmentNotice(page)).toHaveText(sandboxStart);
+  await expectNoticeBeforeFirstField(page);
+});
+
+test("editing a sandbox company says it is in the test environment", async ({ page }) => {
+  await openSavedCompany(page, "sandbox");
+  await expect(environmentNotice(page)).toHaveText(sandboxCurrent);
+  await expectNoticeBeforeFirstField(page);
+  await page.getByRole("combobox", { name: "Ambiente" }).selectOption("production");
+  await expect(environmentNotice(page)).toHaveText(sandboxCurrent);
+});
+
+test("editing a production company never says it is in the test environment", async ({ page }) => {
+  await openSavedCompany(page, "production");
+  await expect(environmentNotice(page)).toHaveText(productionCurrent);
+  await expect(environmentNotice(page)).not.toContainText("pruebas");
+  await expectNoticeBeforeFirstField(page);
+  await page.getByRole("combobox", { name: "Ambiente" }).selectOption("sandbox");
+  await expect(environmentNotice(page)).toHaveText(productionCurrent);
+});
+
+test("the environment notice fits a mobile screen before the first field", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await openNewCompany(page);
+  await expect(environmentNotice(page)).toHaveText(sandboxStart);
+  await expectNoticeBeforeFirstField(page);
+  await fitsMobile(page);
+});

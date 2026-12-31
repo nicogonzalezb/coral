@@ -112,6 +112,37 @@ function RegimeField({
   );
 }
 
+function EnvironmentNotice({ saved }: { saved: Environment | null }) {
+  const production = saved === "production";
+  return (
+    <div
+      className={`notice ${production ? "production-notice" : ""}`}
+      role="region"
+      aria-label="Ambiente de la empresa"
+    >
+      {production ? (
+        <p>
+          Tu empresa está en el ambiente de producción. Las facturas que emitas son reales y tienen
+          validez fiscal.
+        </p>
+      ) : (
+        <>
+          <p>
+            {saved ? "Tu empresa está" : "Tu empresa empieza"} en el ambiente de pruebas. Así puedes
+            conocer Coral y comprobar que todo funcione sin emitir facturas con validez fiscal.
+            Seguirá en pruebas mientras realizas las pruebas de habilitación ante la DIAN. Cuando
+            termines ese proceso podrás pasar a producción para emitir facturas reales.
+          </p>
+          <p>
+            Usar este ambiente no completa por sí solo la habilitación, porque aquí la respuesta de
+            la DIAN es simulada.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 type Values = Record<string, string>;
 
 function valuesFrom(company: CompanySettings | null): Values {
@@ -286,6 +317,7 @@ function CompanyForm({
           Empresa guardada.
         </div>
       )}
+      <EnvironmentNotice saved={current?.environment ?? null} />
       <section className="form-section">
         <div className="fields-grid">
           {input("legal_name", "Razón social", "text", { required: true, maxLength: 200 })}
