@@ -33,6 +33,12 @@ pub struct ContadoresProveedor {
     pub nit_titular: AtomicUsize,
 }
 
+#[derive(Default)]
+pub struct CompuertaConsulta {
+    pub llegada: tokio::sync::Notify,
+    pub continuar: tokio::sync::Notify,
+}
+
 pub struct EstadoProveedorFalso {
     pub contadores: ContadoresProveedor,
     preparar_error: Mutex<Option<ErrorProveedor>>,
@@ -40,13 +46,15 @@ pub struct EstadoProveedorFalso {
     pub titular: Mutex<String>,
     pub tokens_candidatos: Mutex<Vec<Vec<u8>>>,
     pub demora_emitir: Mutex<Option<Duration>>,
-    pub compuerta_emitir: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    pub compuerta_emitir: Mutex<Option<Arc<CompuertaConsulta>>>,
     pub ultima_cantidad_emitida: Mutex<Option<String>>,
     pub envios_anteriores: Mutex<Vec<Option<String>>>,
     pub resoluciones_nota_credito: Mutex<Vec<ResolucionEmpresa>>,
     pub resoluciones_nota_debito: Mutex<Vec<ResolucionEmpresa>>,
     pub emitir_colas: Mutex<Vec<ResultadoEmision>>,
     pub consultar_colas: Mutex<Vec<Result<EstadoRemoto, ErrorProveedor>>>,
+    pub compuerta_consultar: Mutex<Option<Arc<CompuertaConsulta>>>,
+    pub referencias_consultadas: Mutex<Vec<ReferenciaDocumento>>,
     pub estado_interno_colas: Mutex<Vec<Result<Option<EstadoInternoDocumento>, ErrorProveedor>>>,
     pub consultas_estado_interno: Mutex<Vec<ConsultaEstadoInterno>>,
     pub estado_dian_colas: Mutex<Vec<Result<Option<EstadoDianDocumento>, ErrorProveedor>>>,
@@ -78,6 +86,8 @@ impl EstadoProveedorFalso {
             resoluciones_nota_debito: Mutex::new(Vec::new()),
             emitir_colas: Mutex::new(vec![resultado_autorizado_default()]),
             consultar_colas: Mutex::new(Vec::new()),
+            compuerta_consultar: Mutex::new(None),
+            referencias_consultadas: Mutex::new(Vec::new()),
             estado_interno_colas: Mutex::new(Vec::new()),
             consultas_estado_interno: Mutex::new(Vec::new()),
             estado_dian_colas: Mutex::new(Vec::new()),
@@ -247,9 +257,10 @@ impl EmisorDocumentos for ProveedorFacturacionFalso {
         if let Some(demora) = demora {
             tokio::time::sleep(demora).await;
         }
-        let compuerta = self.estado.compuerta_emitir.lock().unwrap().clone();
+        let compuerta = self.estado.compuerta_emitir.lock().unwrap().take();
         if let Some(compuerta) = compuerta {
-            compuerta.notified().await;
+            compuerta.llegada.notify_one();
+            compuerta.continuar.notified().await;
         }
         let mut cola = self.estado.emitir_colas.lock().unwrap();
         if cola.is_empty() {
@@ -263,17 +274,31 @@ impl EmisorDocumentos for ProveedorFacturacionFalso {
 impl ConsultasProveedor for ProveedorFacturacionFalso {
     async fn consultar_estado(
         &self,
-        _: &ReferenciaDocumento,
+        referencia: &ReferenciaDocumento,
     ) -> Result<EstadoRemoto, ErrorProveedor> {
         self.estado
             .contadores
             .consultar_estado
             .fetch_add(1, Ordering::SeqCst);
-        let mut cola = self.estado.consultar_colas.lock().unwrap();
-        if cola.is_empty() {
-            return Ok(EstadoRemoto::NoEncontrada);
+        self.estado
+            .referencias_consultadas
+            .lock()
+            .unwrap()
+            .push(referencia.clone());
+        let respuesta = {
+            let mut cola = self.estado.consultar_colas.lock().unwrap();
+            if cola.is_empty() {
+                Ok(EstadoRemoto::NoEncontrada)
+            } else {
+                cola.remove(0)
+            }
+        };
+        let compuerta = self.estado.compuerta_consultar.lock().unwrap().take();
+        if let Some(compuerta) = compuerta {
+            compuerta.llegada.notify_one();
+            compuerta.continuar.notified().await;
         }
-        cola.remove(0)
+        respuesta
     }
 
     async fn consultar_estado_interno(

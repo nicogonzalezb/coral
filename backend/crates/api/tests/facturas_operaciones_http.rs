@@ -2257,3 +2257,70 @@ async fn reenviar_correo_no_miembro_404_uniforme_incluso_con_json_invalido_sin_p
         0
     );
 }
+
+#[tokio::test]
+async fn emitir_factura_autorizada_con_otra_clave_409_por_estado_sin_preparar() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+    let primera = emitir(&e, id, &Uuid::new_v4().to_string()).await;
+    assert_eq!(primera.status(), StatusCode::ACCEPTED);
+    let preparadas = e
+        .fabrica
+        .estado
+        .contadores
+        .preparar_emision
+        .load(Ordering::SeqCst);
+
+    let respuesta = emitir(&e, id, &Uuid::new_v4().to_string()).await;
+
+    assert_eq!(respuesta.status(), StatusCode::CONFLICT);
+    let json: Value = respuesta.json().await.expect("json");
+    assert_eq!(json["code"], "invalid_state");
+    assert_eq!(
+        json["detail"],
+        "La factura no se puede emitir en su estado actual."
+    );
+    assert_eq!(
+        e.fabrica
+            .estado
+            .contadores
+            .preparar_emision
+            .load(Ordering::SeqCst),
+        preparadas
+    );
+}
+
+#[tokio::test]
+async fn emision_autorizada_persiste_identidad_y_referencia_de_matias() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    let inv = crear_borrador(&e).await;
+    let id = inv["id"].as_str().unwrap();
+
+    let respuesta = emitir(&e, id, &Uuid::new_v4().to_string()).await;
+
+    assert_eq!(respuesta.status(), StatusCode::ACCEPTED);
+    let fila: (String, String, String, String, bool, bool) = sqlx::query_as(
+        "SELECT estado, numero, cufe, referencia_proveedor, tiene_pdf, tiene_xml
+         FROM facturas WHERE id = $1::uuid",
+    )
+    .bind(id)
+    .fetch_one(&e.admin)
+    .await
+    .expect("factura autorizada");
+    assert_eq!(
+        fila,
+        (
+            "authorized".to_owned(),
+            "FV-1".to_owned(),
+            "cufe-prueba".to_owned(),
+            "ref-prueba".to_owned(),
+            true,
+            true,
+        )
+    );
+}

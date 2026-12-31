@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use support::{
     borrador_ejemplo, crear_borrador, emitir, emitir_desconocido, preparar_emision,
     preparar_emision_con_espera, resultado_autorizado_default, resultado_rechazado,
-    EscenarioEmision,
+    CompuertaConsulta, EscenarioEmision,
 };
 use uuid::Uuid;
 
@@ -105,17 +105,6 @@ fn remoto(e: &EscenarioEmision, estado: Result<EstadoRemoto, ErrorProveedor>) {
         .lock()
         .unwrap()
         .push(estado);
-}
-
-async fn esperar_hasta(mut condicion: impl FnMut() -> bool) {
-    let limite = tokio::time::Instant::now() + Duration::from_secs(10);
-    while !condicion() {
-        assert!(
-            tokio::time::Instant::now() < limite,
-            "la condicion no se cumplio a tiempo"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 fn emisiones(e: &EscenarioEmision) -> usize {
@@ -519,7 +508,7 @@ async fn resultado_tardio_de_un_envio_viejo_no_pisa_el_reenvio() {
         return;
     };
     let id = id_de_borrador(&e).await;
-    let compuerta = Arc::new(tokio::sync::Notify::new());
+    let compuerta = Arc::new(CompuertaConsulta::default());
     *e.fabrica.estado.compuerta_emitir.lock().unwrap() = Some(compuerta.clone());
     e.fabrica
         .estado
@@ -527,11 +516,13 @@ async fn resultado_tardio_de_un_envio_viejo_no_pisa_el_reenvio() {
     let clave_vieja = clave();
     let tardia = emitir(&e, &id, &clave_vieja);
     let relevo = async {
-        esperar_hasta(|| emisiones(&e) == 1).await;
+        tokio::time::timeout(Duration::from_secs(10), compuerta.llegada.notified())
+            .await
+            .expect("la emision llego al proveedor");
         remoto(&e, Ok(EstadoRemoto::NoEncontrada));
         assert_eq!(conciliar(&e, &id).await.1["status"], "draft");
         dejar_en_submitting(&e, &id).await;
-        compuerta.notify_one();
+        compuerta.continuar.notify_one();
     };
     let (respuesta, ()) = tokio::join!(tardia, relevo);
     assert_eq!(respuesta.status(), StatusCode::CONFLICT);
