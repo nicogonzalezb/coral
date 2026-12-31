@@ -1037,6 +1037,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cache_no_esta_vigente_cuando_la_edad_iguala_el_ttl() {
+        let estado = EstadoCache {
+            actualizado_en: Some(Instant::now() + Duration::from_secs(3600)),
+            ..EstadoCache::default()
+        };
+        assert!(!estado.esta_vigente(Duration::ZERO));
+        assert!(estado.esta_vigente(Duration::from_nanos(1)));
+    }
+
+    #[test]
+    fn solo_un_jwks_de_una_clave_permite_buscar_sin_kid() {
+        let (_, primera) = generar_par_ed25519("ed-1");
+        let (_, segunda) = generar_par_ed25519("ed-2");
+
+        let con_una = EstadoCache::desde_jwks(&construir_jwks(vec![primera.clone()]));
+        assert!(con_una.buscar(None).is_some());
+
+        let con_dos = EstadoCache::desde_jwks(&construir_jwks(vec![primera, segunda]));
+        assert!(con_dos.buscar(None).is_none());
+        assert!(con_dos.buscar(Some("ed-1")).is_some());
+        assert!(con_dos.buscar(Some("ed-2")).is_some());
+    }
+
     #[tokio::test]
     async fn rechaza_algoritmos_no_permitidos_hs256_hs384_hs512_y_es384() {
         let (_, ed_jwk) = generar_par_ed25519("ed-1");

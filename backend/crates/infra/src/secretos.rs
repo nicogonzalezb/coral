@@ -407,6 +407,15 @@ mod tests {
     }
 
     #[test]
+    fn contexto_secreto_une_empresa_y_tipo() {
+        let empresa_id = Uuid::from_u128(0x1234);
+        for tipo in [TipoSecreto::MatiasToken, TipoSecreto::CertificadoP12] {
+            let esperado = format!("00000000-0000-0000-0000-000000001234:{}", tipo.como_str());
+            assert_eq!(contexto_secreto(empresa_id, tipo), esperado.into_bytes());
+        }
+    }
+
+    #[test]
     fn contexto_distinto_falla_descifrado() {
         let cifrador = CifradorSecretos::desde_bytes([0x88; LONGITUD_CLAVE]);
         let cifrado = cifrador.cifrar(b"clave-del-p12", CONTEXTO).unwrap();
