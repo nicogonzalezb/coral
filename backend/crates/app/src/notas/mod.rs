@@ -1,6 +1,6 @@
 mod borradores;
 mod conciliacion;
-mod config;
+pub(crate) mod config;
 mod emision;
 mod liberacion;
 mod repositorio;

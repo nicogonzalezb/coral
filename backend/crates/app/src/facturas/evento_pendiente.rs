@@ -24,6 +24,7 @@ pub async fn registrar_evento_pendiente(
         .map_err(|_| ErrorApp::Interno)?;
     if actualizacion.estado == EstadoFactura::Authorized {
         tracing::error!(
+            target: "coral_api::facturas::evento_pendiente",
             operacion = "autorizacion_no_aplicada",
             empresa_id = %empresa_id,
             factura_id = %factura_id,
@@ -31,6 +32,7 @@ pub async fn registrar_evento_pendiente(
         );
     }
     tracing::warn!(
+        target: "coral_api::facturas::evento_pendiente",
         operacion = "resultado_emision_pendiente",
         empresa_id = %empresa_id,
         factura_id = %factura_id,

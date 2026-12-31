@@ -30,6 +30,7 @@ pub fn exigir_config_emision_nota_credito(
     }
     if config.ambiente == Ambiente::Produccion {
         tracing::warn!(
+            target: "coral_api::facturas::config_emision",
             operacion = "exigir_config_emision_nota_credito",
             empresa_id = %config.empresa_id,
             ambiente = config.ambiente.como_db(),
@@ -45,6 +46,7 @@ pub fn exigir_config_emision_nota_credito(
         "Falta configurar la resolución de numeración.",
     ))?;
     tracing::warn!(
+        target: "coral_api::facturas::config_emision",
         operacion = "exigir_config_emision_nota_credito",
         empresa_id = %config.empresa_id,
         ambiente = config.ambiente.como_db(),
@@ -69,6 +71,7 @@ pub fn exigir_config_emision_nota_debito(
     }
     if config.ambiente == Ambiente::Produccion {
         tracing::warn!(
+            target: "coral_api::facturas::config_emision",
             operacion = "exigir_config_emision_nota_debito",
             empresa_id = %config.empresa_id,
             ambiente = config.ambiente.como_db(),
@@ -84,6 +87,7 @@ pub fn exigir_config_emision_nota_debito(
         "Falta configurar la resolución de numeración.",
     ))?;
     tracing::warn!(
+        target: "coral_api::facturas::config_emision",
         operacion = "exigir_config_emision_nota_debito",
         empresa_id = %config.empresa_id,
         ambiente = config.ambiente.como_db(),

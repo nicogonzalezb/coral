@@ -174,6 +174,7 @@ fn debe_quedar_por_confirmar<D: DocumentoEmitible>(doc: &D) -> bool {
 fn registrar_inicio_conciliacion<D: DocumentoEmitible>(doc: &D, textos: &TextosCicloEmision) {
     if let Some(tipo_nota) = textos.tipo_nota {
         tracing::info!(
+            target: "coral_api::facturas::maquina_estados",
             operacion = textos.operacion_conciliar,
             tipo_nota,
             empresa_id = %doc.empresa_id(),
@@ -184,6 +185,7 @@ fn registrar_inicio_conciliacion<D: DocumentoEmitible>(doc: &D, textos: &TextosC
         );
     } else {
         tracing::info!(
+            target: "coral_api::facturas::maquina_estados",
             operacion = textos.operacion_conciliar,
             empresa_id = %doc.empresa_id(),
             factura_id = %doc.documento_id(),
@@ -201,6 +203,7 @@ fn registrar_error_consulta<D: DocumentoEmitible>(
 ) {
     if let Some(tipo_nota) = textos.tipo_nota {
         tracing::warn!(
+            target: "coral_api::facturas::maquina_estados",
             operacion = textos.operacion_conciliar,
             tipo_nota,
             empresa_id = %doc.empresa_id(),
@@ -210,6 +213,7 @@ fn registrar_error_consulta<D: DocumentoEmitible>(
         );
     } else {
         tracing::warn!(
+            target: "coral_api::facturas::maquina_estados",
             operacion = textos.operacion_conciliar,
             empresa_id = %doc.empresa_id(),
             factura_id = %doc.documento_id(),

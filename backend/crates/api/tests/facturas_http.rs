@@ -11,9 +11,9 @@ use coral_infra::db::crear_pool;
 use coral_infra::facturas::{RepositorioFacturas, RepositorioFacturasPostgres};
 use serde_json::Value;
 use support::{
-    ahora_unix, borrador_ejemplo, crear_verificador_y_clave, firmar_token, insertar_empresa,
-    preparar_pool_app, servir, url_base_de_pruebas, FabricaProveedorFalsa, CUERPO_NO_ENCONTRADO,
-    ORIGEN_PERMITIDO,
+    ahora_unix, borrador_ejemplo, crear_borrador, crear_verificador_y_clave, emitir,
+    emitir_desconocido, firmar_token, insertar_empresa, preparar_emision, preparar_pool_app,
+    servir, url_base_de_pruebas, FabricaProveedorFalsa, CUERPO_NO_ENCONTRADO, ORIGEN_PERMITIDO,
 };
 use uuid::Uuid;
 
@@ -550,16 +550,7 @@ async fn facturas_logs_sin_token() {
     let Some(e) = preparar().await else {
         return;
     };
-    let buffer = Arc::new(Mutex::new(Vec::new()));
-    let buf_clone = Arc::clone(&buffer);
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || BufWriter {
-            inner: Arc::clone(&buf_clone),
-        })
-        .with_env_filter("coral_api=info,coral_app=info,coral_infra=info")
-        .finish();
-    fijar_suscriptor_de_fondo();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (buffer, _guard) = capturar_logs();
 
     let resp = e
         .cliente
@@ -570,10 +561,71 @@ async fn facturas_logs_sin_token() {
         .expect("list");
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let logs = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+    let logs = texto_capturado(&buffer);
     assert!(!logs.contains(&e.token));
     assert!(!logs.to_lowercase().contains("bearer"));
     assert!(logs.contains(&e.empresa_a.to_string()));
+}
+
+#[tokio::test]
+async fn filtro_de_api_e_infra_recibe_logs_de_emision_y_conciliacion() {
+    let Some(e) = preparar_emision().await else {
+        return;
+    };
+    e.fabrica.estado.encolar_emitir(emitir_desconocido());
+    let factura = crear_borrador(&e).await;
+    let id = factura["id"].as_str().expect("id");
+    let (buffer, _guard) = capturar_logs();
+
+    let emision = emitir(&e, id, &Uuid::new_v4().to_string()).await;
+    assert_eq!(emision.status(), StatusCode::ACCEPTED);
+    let conciliacion = e
+        .cliente
+        .post(format!(
+            "{}/companies/{}/invoices/{}/reconcile",
+            e.base, e.empresa, id
+        ))
+        .bearer_auth(&e.token)
+        .send()
+        .await
+        .expect("conciliar");
+    assert_eq!(conciliacion.status(), StatusCode::OK);
+
+    let logs = texto_capturado(&buffer);
+    for (destino, operacion) in [
+        ("coral_api::facturas::emision", "emitir_proveedor"),
+        ("coral_api::facturas::emision", "resultado_emision"),
+        ("coral_api::facturas::maquina_estados", "conciliar_factura"),
+    ] {
+        assert!(
+            logs.lines().any(|linea| {
+                linea.contains(&format!("{destino}: "))
+                    && linea.contains(&format!("operacion=\"{operacion}\""))
+                    && linea.contains(&format!("empresa_id={}", e.empresa))
+                    && linea.contains(&format!("factura_id={id}"))
+            }),
+            "falta {operacion} en {destino}"
+        );
+    }
+    assert!(!logs.contains(&e.token));
+}
+
+fn capturar_logs() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let destino = Arc::clone(&buffer);
+    let suscriptor = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || BufWriter {
+            inner: Arc::clone(&destino),
+        })
+        .with_env_filter("coral_api=info,coral_infra=info")
+        .finish();
+    fijar_suscriptor_de_fondo();
+    (buffer, tracing::subscriber::set_default(suscriptor))
+}
+
+fn texto_capturado(buffer: &Mutex<Vec<u8>>) -> String {
+    String::from_utf8(buffer.lock().unwrap().clone()).unwrap()
 }
 
 fn fijar_suscriptor_de_fondo() {

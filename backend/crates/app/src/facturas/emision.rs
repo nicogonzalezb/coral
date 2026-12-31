@@ -108,7 +108,12 @@ struct SolicitudReserva {
 async fn emitir_sin_cancelacion(solicitud: SolicitudReserva) -> Result<FacturaRegistro, ErrorApp> {
     let tarea = tokio::spawn(reservar_y_emitir(solicitud).instrument(tracing::Span::current()));
     tarea.await.map_err(|err| {
-        tracing::error!(operacion = "tarea_emision", error = %err, "tarea de emision interrumpida");
+        tracing::error!(
+            target: "coral_api::facturas::emision",
+            operacion = "tarea_emision",
+            error = %err,
+            "tarea de emision interrumpida"
+        );
         ErrorApp::Interno
     })?
 }
@@ -139,6 +144,7 @@ fn validar_datos_para_emitir(
         return Ok(());
     };
     tracing::warn!(
+        target: "coral_api::facturas::emision",
         operacion = "validar_emision",
         empresa_id = %factura.empresa_id,
         factura_id = %factura.id,
@@ -178,6 +184,7 @@ fn advertir_replay_emision(factura: &FacturaRegistro) {
         return;
     }
     tracing::warn!(
+        target: "coral_api::facturas::emision",
         operacion = "replay_emision",
         empresa_id = %factura.empresa_id,
         factura_id = %factura.id,
@@ -319,6 +326,7 @@ async fn emitir_y_registrar<P: EmisorDocumentos + ?Sized>(
     clave: Option<String>,
 ) -> Result<FacturaRegistro, ErrorApp> {
     tracing::info!(
+        target: "coral_api::facturas::emision",
         operacion = "emitir_proveedor",
         empresa_id = %paso.empresa_id,
         factura_id = %paso.factura_id,
@@ -329,6 +337,7 @@ async fn emitir_y_registrar<P: EmisorDocumentos + ?Sized>(
         mapear_resultado_emision(paso.empresa_id, paso.factura_id, &resultado, &totales);
     actualizacion.clave_intento = clave;
     tracing::info!(
+        target: "coral_api::facturas::emision",
         operacion = "resultado_emision",
         empresa_id = %paso.empresa_id,
         factura_id = %paso.factura_id,
@@ -387,6 +396,7 @@ async fn interpretar_registro_emision(
 
 fn log_fallo_registro(empresa_id: Uuid, factura_id: Uuid, err: &coral_infra::error::InfraError) {
     tracing::error!(
+        target: "coral_api::facturas::emision",
         operacion = "registrar_resultado_emision",
         empresa_id = %empresa_id,
         factura_id = %factura_id,

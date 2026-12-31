@@ -406,6 +406,15 @@ impl VerificadorTitular for Escenario {
 
 #[async_trait]
 impl FabricaProveedor for Escenario {
+    async fn consultar_regimenes_contables(
+        &self,
+        _ambiente: coral_domain::Ambiente,
+    ) -> Result<
+        Vec<coral_infra::facturacion::RegimenContable>,
+        coral_infra::facturacion::ErrorProveedor,
+    > {
+        Ok(Vec::new())
+    }
     async fn para_empresa(
         &self,
         empresa_id: Uuid,

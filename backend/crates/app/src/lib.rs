@@ -8,6 +8,8 @@ pub mod notas;
 pub mod proveedor;
 #[cfg(test)]
 mod pruebas;
+#[cfg(test)]
+mod pruebas_logs;
 mod resultado_emision;
 mod titular;
 

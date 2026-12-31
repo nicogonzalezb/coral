@@ -67,6 +67,7 @@ fn autorizacion_incompleta(
     let tiene_numero = datos.numero.as_ref().is_some_and(|s| !s.is_empty());
     let tiene_cufe = datos.cufe.as_ref().is_some_and(|s| !s.is_empty());
     tracing::warn!(
+        target: "coral_api::facturas::resultado_emision",
         operacion = "autorizacion_incompleta",
         empresa_id = %empresa_id,
         factura_id = %factura_id,
@@ -97,6 +98,7 @@ fn nota_iva_si_aplica(
     }
     let impuesto = totales_a_front(totales).tax;
     tracing::warn!(
+        target: "coral_api::facturas::resultado_emision",
         operacion = "emision_iva_calculado",
         empresa_id = %empresa_id,
         factura_id = %factura_id,

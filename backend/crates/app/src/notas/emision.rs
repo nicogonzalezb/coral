@@ -125,6 +125,7 @@ async fn emitir_sin_cancelacion(solicitud: SolicitudReservaNota) -> Result<NotaR
     tarea.await.map_err(|err| {
         let config = ConfigNota::para(tipo);
         tracing::error!(
+            target: "coral_api::facturas::notas::emision",
             operacion = config.operacion_tarea_emision,
             tipo_nota = tipo.sufijo_operacion(),
             error = %err,
@@ -237,6 +238,7 @@ fn advertir_replay_emision(tipo: TipoNota, nota: &NotaRegistro) {
     }
     let config = ConfigNota::para(tipo);
     tracing::warn!(
+        target: "coral_api::facturas::notas::emision",
         operacion = config.operacion_replay_emision,
         tipo_nota = tipo.sufijo_operacion(),
         empresa_id = %nota.empresa_id,
@@ -272,6 +274,7 @@ fn validar_datos_para_emitir(
     };
     let config = ConfigNota::para(tipo);
     tracing::warn!(
+        target: "coral_api::facturas::notas::emision",
         operacion = config.operacion_validar_emision,
         tipo_nota = tipo.sufijo_operacion(),
         empresa_id = %nota.empresa_id,
@@ -436,6 +439,7 @@ async fn emitir_y_registrar<P: EmisorDocumentos + ?Sized>(
 ) -> Result<NotaRegistro, ErrorApp> {
     let config = ConfigNota::para(paso.tipo);
     tracing::info!(
+        target: "coral_api::facturas::notas::emision",
         operacion = config.operacion_emitir_proveedor,
         tipo_nota = paso.tipo.sufijo_operacion(),
         empresa_id = %paso.empresa_id,
@@ -447,6 +451,7 @@ async fn emitir_y_registrar<P: EmisorDocumentos + ?Sized>(
         mapear_resultado_emision(paso.empresa_id, paso.nota_id, &resultado, &totales);
     actualizacion.clave_intento = clave;
     tracing::info!(
+        target: "coral_api::facturas::notas::emision",
         operacion = config.operacion_resultado_emision,
         tipo_nota = paso.tipo.sufijo_operacion(),
         empresa_id = %paso.empresa_id,
@@ -491,6 +496,7 @@ async fn persistir_resultado_emision(
         }
         Err(err) => {
             tracing::error!(
+                target: "coral_api::facturas::notas::emision",
                 operacion = config.operacion_registrar_resultado,
                 tipo_nota = paso.tipo.sufijo_operacion(),
                 empresa_id = %paso.empresa_id,

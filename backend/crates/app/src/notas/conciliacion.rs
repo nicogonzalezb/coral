@@ -290,6 +290,7 @@ pub(super) async fn registrar_evento_pendiente_nota(
         .map_err(|_| ErrorApp::Interno)?;
     if actualizacion.estado == EstadoFactura::Authorized {
         tracing::error!(
+            target: "coral_api::facturas::notas::conciliacion",
             operacion = config.operacion_autorizacion_no_aplicada,
             tipo_nota = tipo.sufijo_operacion(),
             empresa_id = %empresa_id,
@@ -298,6 +299,7 @@ pub(super) async fn registrar_evento_pendiente_nota(
         );
     }
     tracing::warn!(
+        target: "coral_api::facturas::notas::conciliacion",
         operacion = config.operacion_resultado_pendiente,
         tipo_nota = tipo.sufijo_operacion(),
         empresa_id = %empresa_id,
