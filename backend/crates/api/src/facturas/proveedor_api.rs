@@ -1,9 +1,8 @@
-use axum::http::StatusCode;
 use coral_infra::facturacion::ErrorProveedor;
 use coral_infra::facturacion::{ReferenciaDocumento, TipoDocumento};
 use coral_infra::facturas::FacturaRegistro;
 
-use super::errores::ErrorApi;
+use super::errores::{CodigoError, ErrorApi};
 use crate::titular::FalloTitular;
 
 pub fn referencia_desde_factura(registro: &FacturaRegistro) -> ReferenciaDocumento {
@@ -33,8 +32,7 @@ pub fn error_proveedor_emision(err: ErrorProveedor) -> ErrorApi {
         ErrorProveedor::TokenFaltante => token_faltante(),
         ErrorProveedor::TokenInvalido => token_invalido(),
         ErrorProveedor::ConfiguracionIncompleta(detalle) => ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "provider_config_incomplete",
+            CodigoError::ProviderConfigIncomplete,
             detalle_configuracion(detalle),
         ),
         ErrorProveedor::SoloProduccion => solo_produccion(),
@@ -46,18 +44,15 @@ pub fn error_proveedor_emision(err: ErrorProveedor) -> ErrorApi {
 pub fn error_titular_emision(fallo: FalloTitular) -> ErrorApi {
     match fallo {
         FalloTitular::TokenInvalido => ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "token_invalid",
+            CodigoError::TokenInvalid,
             "Matías rechazó el token guardado; la factura no se envió. Un administrador debe reemplazarlo.",
         ),
         FalloTitular::NitDistinto => ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "token_nit_mismatch",
+            CodigoError::TokenNitMismatch,
             "El token guardado pertenece a otro NIT; la factura no se envió. Un administrador debe reemplazarlo.",
         ),
         FalloTitular::SinVerificar => ErrorApi::ConCodigo(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "provider_unavailable",
+            CodigoError::ProviderVerificationUnavailable,
             "No fue posible verificar el emisor con Matías; la factura no se envió. Intenta de nuevo.",
         ),
     }
@@ -81,40 +76,35 @@ pub fn error_proveedor_consulta(err: ErrorProveedor) -> ErrorApi {
 
 fn correo_rechazado() -> ErrorApi {
     ErrorApi::ConCodigo(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "email_recipient_rejected",
+        CodigoError::EmailRecipientRejected,
         "El proveedor rechazó uno o más destinatarios de correo.",
     )
 }
 
 fn proveedor_prohibido() -> ErrorApi {
     ErrorApi::ConCodigo(
-        StatusCode::FORBIDDEN,
-        "provider_forbidden",
+        CodigoError::ProviderForbidden,
         "La cuenta del proveedor no tiene permiso para esta operación.",
     )
 }
 
 fn solo_produccion() -> ErrorApi {
     ErrorApi::ConCodigo(
-        StatusCode::CONFLICT,
-        "production_required",
+        CodigoError::ProductionRequired,
         "La consulta de estado DIAN por track_id solo está disponible en producción.",
     )
 }
 
 fn token_faltante() -> ErrorApi {
     ErrorApi::ConCodigo(
-        StatusCode::CONFLICT,
-        "provider_token_missing",
+        CodigoError::ProviderTokenMissing,
         "Falta configurar el token del proveedor de facturación.",
     )
 }
 
 fn token_invalido() -> ErrorApi {
     ErrorApi::ConCodigo(
-        StatusCode::CONFLICT,
-        "token_invalid",
+        CodigoError::TokenInvalid,
         "El token del proveedor de facturación no es válido.",
     )
 }

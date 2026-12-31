@@ -54,15 +54,6 @@ fn error_body(msg: impl Into<String>) -> ErrorCampo {
 
 impl From<&ErrorApi> for StatusCode {
     fn from(valor: &ErrorApi) -> Self {
-        match valor {
-            ErrorApi::NoEncontrado => StatusCode::NOT_FOUND,
-            ErrorApi::Prohibido => StatusCode::FORBIDDEN,
-            ErrorApi::ConflictoEditable => StatusCode::CONFLICT,
-            ErrorApi::Validacion(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            ErrorApi::ConCodigo(status, _, _) => *status,
-            ErrorApi::LimiteProveedor { .. } => StatusCode::TOO_MANY_REQUESTS,
-            ErrorApi::Interno => StatusCode::INTERNAL_SERVER_ERROR,
-            ErrorApi::Proveedor => StatusCode::BAD_GATEWAY,
-        }
+        valor.status_code()
     }
 }

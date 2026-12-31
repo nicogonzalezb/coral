@@ -1,6 +1,6 @@
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap};
 
-use super::errores::ErrorApi;
+use super::errores::{CodigoError, ErrorApi};
 
 const MIN_CLAVE: usize = 1;
 const MAX_CLAVE: usize = 128;
@@ -17,8 +17,7 @@ pub fn leer_clave_idempotencia(mapa: &HeaderMap) -> Result<String, ErrorApi> {
         .trim();
     if limpio.is_empty() {
         return Err(ErrorApi::ConCodigo(
-            StatusCode::BAD_REQUEST,
-            "idempotency_key_required",
+            CodigoError::IdempotencyKeyRequired,
             DETALLE_FALTA_CLAVE,
         ));
     }
@@ -29,11 +28,7 @@ pub fn leer_clave_idempotencia(mapa: &HeaderMap) -> Result<String, ErrorApi> {
 }
 
 fn clave_invalida() -> ErrorApi {
-    ErrorApi::ConCodigo(
-        StatusCode::BAD_REQUEST,
-        "idempotency_key_invalid",
-        DETALLE_CLAVE_INVALIDA,
-    )
+    ErrorApi::ConCodigo(CodigoError::IdempotencyKeyInvalid, DETALLE_CLAVE_INVALIDA)
 }
 
 fn es_ascii_visible(ch: char) -> bool {
@@ -42,6 +37,8 @@ fn es_ascii_visible(ch: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use axum::http::StatusCode;
+
     use super::*;
 
     #[test]
@@ -59,7 +56,7 @@ mod tests {
         let err = leer_clave_idempotencia(&mapa).expect_err("debe fallar");
         assert!(matches!(
             err,
-            ErrorApi::ConCodigo(_, _, DETALLE_CLAVE_INVALIDA)
+            ErrorApi::ConCodigo(CodigoError::IdempotencyKeyInvalid, DETALLE_CLAVE_INVALIDA)
         ));
     }
 
@@ -72,8 +69,9 @@ mod tests {
         );
         let err = leer_clave_idempotencia(&mapa).expect_err("debe fallar");
         match err {
-            ErrorApi::ConCodigo(status, _, detalle) => {
-                assert_eq!(status, StatusCode::BAD_REQUEST);
+            ErrorApi::ConCodigo(codigo, detalle) => {
+                assert_eq!(codigo, CodigoError::IdempotencyKeyInvalid);
+                assert_eq!(codigo.status_code(), StatusCode::BAD_REQUEST);
                 assert_eq!(detalle, DETALLE_CLAVE_INVALIDA);
             }
             _ => panic!("detalle"),

@@ -19,7 +19,7 @@ use crate::titular::verificar_titular;
 use super::acceso::membresia_escritura;
 use super::conciliacion::DETALLE_ESTADO_CAMBIADO;
 use super::config_emision::exigir_config_emision;
-use super::errores::ErrorApi;
+use super::errores::{CodigoError, ErrorApi};
 use super::evento_pendiente::registrar_evento_pendiente;
 use super::idempotencia::leer_clave_idempotencia;
 use super::proveedor_api::{error_proveedor_emision, error_titular_emision};
@@ -172,8 +172,7 @@ fn validar_datos_para_emitir(
         "factura no cumple los requisitos de emision"
     );
     Err(ErrorApi::ConCodigo(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "invoice_not_issuable",
+        CodigoError::InvoiceNotIssuable,
         motivo.detalle(),
     ))
 }
@@ -257,8 +256,7 @@ fn validar_borrador_emitible(factura: &FacturaRegistro) -> Result<(), ErrorApi> 
         return Ok(());
     }
     Err(ErrorApi::ConCodigo(
-        StatusCode::CONFLICT,
-        "invalid_state",
+        CodigoError::InvalidState,
         DETALLE_ESTADO_EMISION,
     ))
 }
@@ -341,18 +339,15 @@ async fn interpretar_reserva(
             ))
         }
         ResultadoReserva::Conflicto => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invalid_state",
+            CodigoError::InvalidState,
             DETALLE_CLAVE_DISTINTA,
         )),
         ResultadoReserva::ClaveEnOtraFactura => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "idempotency_key_reused",
+            CodigoError::IdempotencyKeyReused,
             DETALLE_CLAVE_OTRA_FACTURA,
         )),
         ResultadoReserva::Desactualizada => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invoice_outdated",
+            CodigoError::InvoiceOutdated,
             DETALLE_FACTURA_DESACTUALIZADA,
         )),
         ResultadoReserva::NoEncontrada => Err(ErrorApi::no_encontrado()),
@@ -429,8 +424,7 @@ async fn interpretar_registro_emision(
             )
             .await?;
             Err(ErrorApi::ConCodigo(
-                StatusCode::CONFLICT,
-                "invoice_state_changed",
+                CodigoError::InvoiceStateChanged,
                 DETALLE_ESTADO_CAMBIADO,
             ))
         }

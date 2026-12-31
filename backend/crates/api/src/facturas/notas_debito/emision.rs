@@ -27,7 +27,7 @@ use crate::titular::verificar_titular;
 
 use super::super::acceso::membresia_escritura;
 use super::super::config_emision::exigir_config_emision_nota_debito;
-use super::super::errores::ErrorApi;
+use super::super::errores::{CodigoError, ErrorApi};
 use super::super::idempotencia::leer_clave_idempotencia;
 use super::super::proveedor_api::{error_proveedor_emision, error_titular_emision};
 use super::super::resultado_emision::mapear_resultado_emision;
@@ -227,8 +227,7 @@ async fn cargar_referencia_factura(
     };
     if factura.estado != EstadoFactura::Authorized {
         return Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invoice_not_authorized",
+            CodigoError::InvoiceNotAuthorized,
             DETALLE_FACTURA_NO_AUTORIZADA,
         ));
     }
@@ -239,8 +238,7 @@ async fn cargar_referencia_factura(
     };
     if validar_referencia_factura(&referencia).is_err() {
         return Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invoice_reference_incomplete",
+            CodigoError::InvoiceReferenceIncomplete,
             DETALLE_REFERENCIA_INCOMPLETA,
         ));
     }
@@ -290,8 +288,7 @@ fn validar_nota_emitible(nota: &NotaDebitoRegistro) -> Result<(), ErrorApi> {
         return Ok(());
     }
     Err(ErrorApi::ConCodigo(
-        StatusCode::CONFLICT,
-        "invalid_state",
+        CodigoError::InvalidState,
         DETALLE_ESTADO_EMISION,
     ))
 }
@@ -317,8 +314,7 @@ fn validar_datos_para_emitir(
         "nota debito no cumple los requisitos de emision"
     );
     Err(ErrorApi::ConCodigo(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "debit_note_not_issuable",
+        CodigoError::DebitNoteNotIssuable,
         motivo.detalle(),
     ))
 }
@@ -401,28 +397,23 @@ async fn interpretar_reserva(
             ))
         }
         ResultadoReservaNotaDebito::Conflicto => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invalid_state",
+            CodigoError::InvalidState,
             DETALLE_CLAVE_DISTINTA,
         )),
         ResultadoReservaNotaDebito::ClaveEnOtraNota => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "idempotency_key_reused",
+            CodigoError::IdempotencyKeyReused,
             DETALLE_CLAVE_OTRA_NOTA,
         )),
         ResultadoReservaNotaDebito::Desactualizada => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "debit_note_outdated",
+            CodigoError::DebitNoteOutdated,
             DETALLE_NOTA_DESACTUALIZADA,
         )),
         ResultadoReservaNotaDebito::FacturaNoAutorizada => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invoice_not_authorized",
+            CodigoError::InvoiceNotAuthorized,
             DETALLE_FACTURA_NO_AUTORIZADA,
         )),
         ResultadoReservaNotaDebito::ReferenciaFacturaIncompleta => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invoice_reference_incomplete",
+            CodigoError::InvoiceReferenceIncomplete,
             DETALLE_REFERENCIA_INCOMPLETA,
         )),
         ResultadoReservaNotaDebito::NoEncontrada => Err(ErrorApi::no_encontrado()),
@@ -491,8 +482,7 @@ async fn persistir_resultado_emision(
             )
             .await?;
             Err(ErrorApi::ConCodigo(
-                StatusCode::CONFLICT,
-                "debit_note_state_changed",
+                CodigoError::DebitNoteStateChanged,
                 DETALLE_ESTADO_CAMBIADO_NOTA_DEBITO,
             ))
         }

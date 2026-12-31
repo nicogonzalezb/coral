@@ -19,7 +19,7 @@ use crate::extractores::EmpresaId;
 
 use super::acceso::membresia_lectura;
 use super::config_emision::exigir_token_historial;
-use super::errores::ErrorApi;
+use super::errores::{CodigoError, ErrorApi};
 use super::proveedor_api::error_proveedor_consulta;
 use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 
@@ -66,8 +66,7 @@ async fn estado_dian_interno(
     let config = cargar_config(&estado, empresa_id, usuario_id).await?;
     if config.ambiente != Ambiente::Produccion {
         return Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "production_required",
+            CodigoError::ProductionRequired,
             "La consulta de estado DIAN por track_id solo está disponible en producción.",
         ));
     }

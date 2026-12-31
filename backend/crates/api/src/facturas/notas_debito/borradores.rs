@@ -18,7 +18,7 @@ use crate::extractores::{DocumentoEnEmpresa, RutaDiferida};
 
 use super::super::acceso::{membresia_escritura, membresia_lectura};
 use super::super::cuerpo::JsonCuerpo;
-use super::super::errores::ErrorApi;
+use super::super::errores::{CodigoError, ErrorApi};
 use super::super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 use super::respuestas::{respuesta_lista_notas_debito, respuesta_nota_debito};
 
@@ -249,8 +249,7 @@ fn mapear_creacion(
         )),
         ResultadoCrearNotaDebito::FacturaNoEncontrada => Err(ErrorApi::no_encontrado()),
         ResultadoCrearNotaDebito::FacturaNoAutorizada => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invoice_not_authorized",
+            CodigoError::InvoiceNotAuthorized,
             DETALLE_FACTURA_NO_AUTORIZADA,
         )),
         ResultadoCrearNotaDebito::TotalNoPositivo => Err(error_total_no_positivo()),
@@ -267,13 +266,11 @@ fn mapear_edicion(
         ResultadoEdicionNotaDebito::NoEncontrada => Err(ErrorApi::no_encontrado()),
         ResultadoEdicionNotaDebito::NoEditable => Err(ErrorApi::ConflictoEditable),
         ResultadoEdicionNotaDebito::ContenidoBloqueado => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "content_locked",
+            CodigoError::ContentLocked,
             DETALLE_CONTENIDO_BLOQUEADO,
         )),
         ResultadoEdicionNotaDebito::FacturaNoAutorizada => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invoice_not_authorized",
+            CodigoError::InvoiceNotAuthorized,
             DETALLE_FACTURA_NO_AUTORIZADA,
         )),
         ResultadoEdicionNotaDebito::TotalNoPositivo => Err(error_total_no_positivo()),

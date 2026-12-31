@@ -19,7 +19,7 @@ use crate::extractores::{DocumentoEnEmpresa, RutaDiferida};
 
 use super::super::acceso::{membresia_escritura, membresia_lectura};
 use super::super::cuerpo::JsonCuerpo;
-use super::super::errores::ErrorApi;
+use super::super::errores::{CodigoError, ErrorApi};
 use super::super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 use super::respuestas::{respuesta_lista_notas_credito, respuesta_nota_credito};
 
@@ -254,14 +254,12 @@ fn mapear_creacion(
         )),
         ResultadoCrearNotaCredito::FacturaNoEncontrada => Err(ErrorApi::no_encontrado()),
         ResultadoCrearNotaCredito::FacturaNoAutorizada => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invoice_not_authorized",
+            CodigoError::InvoiceNotAuthorized,
             DETALLE_FACTURA_NO_AUTORIZADA,
         )),
         ResultadoCrearNotaCredito::TotalNoPositivo => Err(error_total_no_positivo()),
         ResultadoCrearNotaCredito::ExcedeSaldoDisponible { .. } => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "credit_note_exceeds_balance",
+            CodigoError::CreditNoteExceedsBalance,
             DETALLE_EXCEDE_SALDO,
         )),
     }
@@ -278,19 +276,16 @@ fn mapear_edicion(
         ResultadoEdicionNotaCredito::NoEncontrada => Err(ErrorApi::no_encontrado()),
         ResultadoEdicionNotaCredito::NoEditable => Err(ErrorApi::ConflictoEditable),
         ResultadoEdicionNotaCredito::ContenidoBloqueado => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "content_locked",
+            CodigoError::ContentLocked,
             DETALLE_CONTENIDO_BLOQUEADO,
         )),
         ResultadoEdicionNotaCredito::FacturaNoAutorizada => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invoice_not_authorized",
+            CodigoError::InvoiceNotAuthorized,
             DETALLE_FACTURA_NO_AUTORIZADA,
         )),
         ResultadoEdicionNotaCredito::TotalNoPositivo => Err(error_total_no_positivo()),
         ResultadoEdicionNotaCredito::ExcedeSaldoDisponible { .. } => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "credit_note_exceeds_balance",
+            CodigoError::CreditNoteExceedsBalance,
             DETALLE_EXCEDE_SALDO,
         )),
     }

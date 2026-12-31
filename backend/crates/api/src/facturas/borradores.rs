@@ -13,7 +13,7 @@ use crate::extractores::{DocumentoEnEmpresa, EmpresaId, RutaDiferida};
 use super::acceso::{membresia_escritura, membresia_lectura};
 use super::consulta::{parsear_parametros_lista, ParametrosLista, ParametrosListaEntrada};
 use super::cuerpo::JsonCuerpo;
-use super::errores::ErrorApi;
+use super::errores::{CodigoError, ErrorApi};
 use super::respuesta_factura::respuesta_factura;
 use super::respuestas::{factura_a_respuesta, ListaFacturasRespuesta};
 use super::solicitud::{responder_error_ctx, responder_resultado_ctx, ContextoSolicitud};
@@ -219,8 +219,7 @@ fn mapear_edicion(resultado: ResultadoEdicion) -> Result<(StatusCode, Response),
         ResultadoEdicion::NoEncontrada => Err(ErrorApi::no_encontrado()),
         ResultadoEdicion::NoEditable => Err(ErrorApi::ConflictoEditable),
         ResultadoEdicion::ContenidoBloqueado => Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "content_locked",
+            CodigoError::ContentLocked,
             "La factura fue liberada sin confirmación de Matías: reenvíala sin cambios o concíliala.",
         )),
     }

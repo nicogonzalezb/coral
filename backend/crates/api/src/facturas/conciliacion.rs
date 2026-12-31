@@ -17,7 +17,7 @@ use crate::extractores::DocumentoEnEmpresa;
 use crate::titular::verificar_titular;
 
 use super::acceso::membresia_escritura;
-use super::errores::ErrorApi;
+use super::errores::{CodigoError, ErrorApi};
 use super::evento_pendiente::registrar_evento_pendiente;
 use super::proveedor_api::{error_proveedor_consulta, referencia_desde_factura};
 use super::respuesta_factura::respuesta_factura;
@@ -86,8 +86,7 @@ impl CasoPendiente {
             .ok_or_else(ErrorApi::no_encontrado)?;
         if !factura.admite_conciliacion() {
             return Err(ErrorApi::ConCodigo(
-                StatusCode::CONFLICT,
-                "invalid_state",
+                CodigoError::InvalidState,
                 DETALLE_ESTADO_CONCILIACION,
             ));
         }
@@ -163,8 +162,7 @@ impl CasoPendiente {
                 )
                 .await?;
                 Err(ErrorApi::ConCodigo(
-                    StatusCode::CONFLICT,
-                    "invoice_state_changed",
+                    CodigoError::InvoiceStateChanged,
                     DETALLE_ESTADO_CAMBIADO,
                 ))
             }

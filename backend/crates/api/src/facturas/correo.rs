@@ -21,7 +21,7 @@ use crate::extractores::DocumentoEnEmpresa;
 use super::acceso::membresia_escritura;
 use super::config_emision::exigir_token_historial;
 use super::cuerpo::deserializar_cuerpo;
-use super::errores::ErrorApi;
+use super::errores::{CodigoError, ErrorApi};
 use super::proveedor_api::error_proveedor_consulta;
 use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 
@@ -134,8 +134,7 @@ async fn cargar_factura(
 fn extraer_cufe_autorizado(factura: &FacturaRegistro) -> Result<String, ErrorApi> {
     if factura.estado != EstadoFactura::Authorized {
         return Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invoice_not_authorized",
+            CodigoError::InvoiceNotAuthorized,
             "Solo se puede reenviar el correo de una factura autorizada.",
         ));
     }
@@ -144,8 +143,7 @@ fn extraer_cufe_autorizado(factura: &FacturaRegistro) -> Result<String, ErrorApi
         .as_deref()
         .and_then(normalizar_track_id)
         .ok_or(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invoice_missing_cufe",
+            CodigoError::InvoiceMissingCufe,
             "La factura autorizada no tiene un CUFE válido para reenviar el correo.",
         ))
 }

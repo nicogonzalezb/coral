@@ -16,7 +16,7 @@ use crate::extractores::{DocumentoEnEmpresa, RutaDiferida};
 use super::acceso::membresia_lectura;
 use super::conciliacion::CasoPendiente;
 use super::cuerpo::JsonCuerpo;
-use super::errores::ErrorApi;
+use super::errores::{CodigoError, ErrorApi};
 use super::resultado_emision::{mapear_autorizacion_conciliacion, mapear_rechazo_conciliacion};
 use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 
@@ -84,15 +84,13 @@ fn validar_motivo(motivo: &str) -> Result<String, ErrorApi> {
 fn exigir_envio_liberable(caso: &CasoPendiente) -> Result<(), ErrorApi> {
     if !caso.factura.estado.admite_conciliacion() {
         return Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "invalid_state",
+            CodigoError::InvalidState,
             "Solo se liberan facturas en envío o por confirmar.",
         ));
     }
     if !caso.espera_cumplida() {
         return Err(ErrorApi::ConCodigo(
-            StatusCode::CONFLICT,
-            "emission_in_progress",
+            CodigoError::EmissionInProgress,
             DETALLE_ENVIO_RECIENTE,
         ));
     }

@@ -20,7 +20,7 @@ use crate::extractores::DocumentoEnEmpresa;
 use crate::titular::verificar_titular;
 
 use super::super::acceso::membresia_escritura;
-use super::super::errores::ErrorApi;
+use super::super::errores::{CodigoError, ErrorApi};
 use super::super::proveedor_api::error_proveedor_consulta;
 use super::super::resultado_emision::{
     mapear_autorizacion_conciliacion, mapear_rechazo_conciliacion,
@@ -98,8 +98,7 @@ impl CasoPendienteNotaDebito {
             .ok_or_else(ErrorApi::no_encontrado)?;
         if !nota.admite_conciliacion() {
             return Err(ErrorApi::ConCodigo(
-                StatusCode::CONFLICT,
-                "invalid_state",
+                CodigoError::InvalidState,
                 DETALLE_ESTADO_CONCILIACION,
             ));
         }
@@ -180,8 +179,7 @@ impl CasoPendienteNotaDebito {
                 )
                 .await?;
                 Err(ErrorApi::ConCodigo(
-                    StatusCode::CONFLICT,
-                    "debit_note_state_changed",
+                    CodigoError::DebitNoteStateChanged,
                     DETALLE_ESTADO_CAMBIADO_NOTA_DEBITO,
                 ))
             }
