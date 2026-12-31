@@ -283,7 +283,7 @@ function CompanyForm({
     try {
       const result = current
         ? await updateCompany(current.id, data)
-        : await createCompany(data);
+        : await createCompany({ ...data, environment: "sandbox" });
       setCurrent(result);
       setValues(valuesFrom(result));
       setSaved(true);
@@ -332,20 +332,22 @@ function CompanyForm({
             pattern: "[0-9]",
             maxLength: 1,
           })}
-          <label>
-            Ambiente
-            <select
-              name="environment"
-              value={values.environment}
-              onChange={(e) => {
-                setSaved(false);
-                setValues((v) => ({ ...v, environment: e.target.value }));
-              }}
-            >
-              <option value="sandbox">Sandbox · pruebas</option>
-              <option value="production">Producción</option>
-            </select>
-          </label>
+          {current && (
+            <label>
+              Ambiente
+              <select
+                name="environment"
+                value={values.environment}
+                onChange={(e) => {
+                  setSaved(false);
+                  setValues((v) => ({ ...v, environment: e.target.value }));
+                }}
+              >
+                <option value="sandbox">Sandbox · pruebas</option>
+                <option value="production">Producción</option>
+              </select>
+            </label>
+          )}
           {optionalFields.map(([key, label, type]) =>
             key === "regime" ? (
               <RegimeField

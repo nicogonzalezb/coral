@@ -102,6 +102,21 @@ async fn insertar_empresa_y_membresia(
         .expect("commit insert empresa y membresia");
 }
 
+async fn pasar_a_produccion(app_pool: &PgPool, empresa_id: Uuid) {
+    let mut tx = iniciar_tx_tenant(app_pool, ContextoTenant::solo_empresa(empresa_id))
+        .await
+        .expect("iniciar tx paso a produccion");
+    let actualizadas = sqlx::query("UPDATE empresas SET ambiente = $1 WHERE id = $2")
+        .bind(Ambiente::Produccion.como_db())
+        .bind(empresa_id)
+        .execute(&mut *tx)
+        .await
+        .expect("pasar empresa a produccion")
+        .rows_affected();
+    assert_eq!(actualizadas, 1);
+    tx.commit().await.expect("commit paso a produccion");
+}
+
 fn nit_aleatorio() -> String {
     format!("{:09}", Uuid::new_v4().as_u128() % 1_000_000_000)
 }
@@ -299,11 +314,12 @@ async fn rls_postgres_aisla_tenants_y_falla_cerrado() {
         empresa_b,
         &nit_b,
         "Empresa Beta SAS",
-        Ambiente::Produccion,
+        Ambiente::Habilitacion,
         usuario_b,
         "facturador",
     )
     .await;
+    pasar_a_produccion(&app_pool, empresa_b).await;
 
     verificar_rol_invalido_rechazado(&app_pool, empresa_a).await;
     verificar_nit_duplicado_rechazado(&app_pool, &nit_a).await;

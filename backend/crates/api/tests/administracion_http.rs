@@ -143,6 +143,26 @@ impl Instalacion {
         (estado, respuesta.json().await.unwrap_or(Value::Null))
     }
 
+    async fn enviar_crudo(&self, metodo: Method, ruta: &str, cuerpo: &str) -> (StatusCode, Value) {
+        let token = firmar_token(
+            &self.clave,
+            self.inicial,
+            Some("persona@ejemplo.test"),
+            ahora_unix() + 600,
+        );
+        let respuesta = self
+            .cliente
+            .request(metodo, format!("{}{ruta}", self.base))
+            .bearer_auth(token)
+            .header("content-type", "application/json")
+            .body(cuerpo.to_owned())
+            .send()
+            .await
+            .expect("respuesta");
+        let estado = respuesta.status();
+        (estado, respuesta.json().await.unwrap_or(Value::Null))
+    }
+
     async fn crear_empresa(&self) -> String {
         let (estado, cuerpo) = self
             .pedir(self.inicial, Method::POST, "/companies", Some(empresa()))
@@ -165,6 +185,13 @@ impl Instalacion {
         usuario
     }
 
+    async fn ambiente_guardado(&self) -> String {
+        sqlx::query_scalar("SELECT ambiente FROM empresas")
+            .fetch_one(&self.bases.admin)
+            .await
+            .expect("ambiente")
+    }
+
     async fn acciones_auditadas(&self) -> Vec<String> {
         sqlx::query_scalar("SELECT accion FROM auditoria ORDER BY created_at, accion")
             .fetch_all(&self.bases.admin)
@@ -180,6 +207,137 @@ fn empresa() -> Value {
         "legal_name": "Empresa Ficticia SAS",
         "environment": "sandbox"
     })
+}
+
+#[tokio::test]
+async fn crear_en_produccion_se_rechaza_sin_dejar_registros_y_sin_ambiente_usa_pruebas() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let inicial = instalacion.inicial;
+    let mut produccion = empresa();
+    produccion["environment"] = json!("production");
+    let (estado, cuerpo) = instalacion
+        .pedir(inicial, Method::POST, "/companies", Some(produccion))
+        .await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY, "{cuerpo}");
+    assert_eq!(cuerpo["code"], "validation_failed");
+    assert_eq!(cuerpo["detail"][0]["loc"], json!(["body", "environment"]));
+    for tabla in ["empresas", "instalacion", "usuarios_empresa", "auditoria"] {
+        let registros: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {tabla}"))
+            .fetch_one(&instalacion.bases.admin)
+            .await
+            .expect("conteo");
+        assert_eq!(registros, 0, "{tabla}");
+    }
+
+    let mut sin_ambiente = empresa();
+    sin_ambiente
+        .as_object_mut()
+        .expect("objeto")
+        .remove("environment");
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            inicial,
+            Method::POST,
+            "/companies",
+            Some(sin_ambiente.clone()),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::CREATED, "{cuerpo}");
+    assert_eq!(cuerpo["environment"], "sandbox");
+    assert_eq!(instalacion.ambiente_guardado().await, "habilitacion");
+
+    let ruta = format!("/companies/{}", cuerpo["id"].as_str().expect("id"));
+    let (estado, cuerpo) = instalacion
+        .pedir(inicial, Method::PUT, &ruta, Some(sin_ambiente))
+        .await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY, "{cuerpo}");
+    assert_eq!(cuerpo["code"], "validation_failed");
+    instalacion.bases.eliminar().await;
+}
+
+fn campos_con_error(cuerpo: &Value) -> Vec<String> {
+    cuerpo["detail"]
+        .as_array()
+        .expect("detalle")
+        .iter()
+        .map(|error| {
+            error["loc"]
+                .as_array()
+                .expect("loc")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(".")
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn crear_con_json_crudo_rechaza_ambiente_repetido_o_nulo_y_conserva_el_orden_de_errores() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let casos: [(&str, &[&str]); 8] = [
+        (
+            r#"{"nit":"900123456","dv":"8","legal_name":"Ficticia","environment":"production","environment":"sandbox"}"#,
+            &["body"],
+        ),
+        (
+            r#"{"nit":"900123456","dv":"8","legal_name":"Ficticia","environment":"sandbox","environment":"sandbox"}"#,
+            &["body"],
+        ),
+        (
+            r#"{"nit":"900123456","nit":"900123456","dv":"8","legal_name":"Ficticia"}"#,
+            &["body"],
+        ),
+        (
+            r#"{"nit":"900123456","dv":"8","legal_name":"Ficticia","environment":null}"#,
+            &["body.environment"],
+        ),
+        (
+            r#"{"nit":1,"environment":null,"dv":"8","legal_name":"Ficticia"}"#,
+            &["body.nit"],
+        ),
+        (
+            r#"{"environment":null,"nit":1,"dv":"8","legal_name":"Ficticia"}"#,
+            &["body.environment"],
+        ),
+        (r#"{"legal_name":2,"nit":1,"dv":"8"}"#, &["body.legal_name"]),
+        (
+            r#"{"environment":"production","legal_name":"Ficticia","dv":"x","nit":"1"}"#,
+            &["body.nit", "body.dv", "body.environment"],
+        ),
+    ];
+    for (crudo, esperados) in casos {
+        let (estado, cuerpo) = instalacion
+            .enviar_crudo(Method::POST, "/companies", crudo)
+            .await;
+        assert_eq!(
+            estado,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{crudo}: {cuerpo}"
+        );
+        assert_eq!(cuerpo["code"], "validation_failed", "{crudo}");
+        assert_eq!(campos_con_error(&cuerpo), esperados, "{crudo}");
+    }
+    let empresas: i64 = sqlx::query_scalar("SELECT count(*) FROM empresas")
+        .fetch_one(&instalacion.bases.admin)
+        .await
+        .expect("conteo");
+    assert_eq!(empresas, 0);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn crear_en_pruebas_guarda_habilitacion() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    instalacion.crear_empresa().await;
+    assert_eq!(instalacion.ambiente_guardado().await, "habilitacion");
+    instalacion.bases.eliminar().await;
 }
 
 #[tokio::test]

@@ -31,9 +31,15 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 | `plataforma_empresas` | `GET /platform/companies` | — | `{items: [{id, nit, dv, legal_name, environment}]}` | super-admin | no, queda auditado |
 | `plataforma_empresa` | `GET /platform/companies/{company_id}` | — | empresa, usuarios, estado del token, conteo de facturas y auditoría | super-admin | no, queda auditado |
 
-**Empresa:** `nit`, `dv`, `legal_name`, `environment` obligatorios; `regime`, `logo_url`, `contact_email`, `contact_phone`, `contact_address`, `maticerts_account_id` y `resolution` opcionales. `resolution` va completa o no va: `{number, prefix, range_from, range_to, valid_from, valid_to}`. `PUT` reemplaza todo: un campo omitido queda vacío.
+**Empresa:** `nit`, `dv`, `legal_name` obligatorios; `environment` obligatorio en `PUT` y opcional en `POST`; `regime`, `logo_url`, `contact_email`, `contact_phone`, `contact_address`, `maticerts_account_id` y `resolution` opcionales. `resolution` va completa o no va: `{number, prefix, range_from, range_to, valid_from, valid_to}`. `PUT` reemplaza todo: un campo omitido queda vacío.
 
 **Usuario:** `{user_id, role, active, email, name}`.
+
+### Ambiente de la empresa
+
+- `POST /companies` crea siempre en pruebas: si se omite `environment` usa `sandbox`, y con `production` responde 422 `validation_failed` en `environment` sin crear la empresa.
+- El paso a producción se hace con `PUT /companies/{company_id}`. Responde 409 `token_must_be_removed` si hay un token guardado y 409 `environment_locked` si hay facturas emitidas o en emisión.
+- **Pendiente:** fuera de esos dos casos la API todavía permite cambiar de ambiente después de crear la empresa.
 
 `PUT /companies/{company_id}/matias-token` (`{token, environment}`) **no se expone como herramienta**: el token pasaría por el contexto del agente. Lo escribe una persona en la interfaz.
 

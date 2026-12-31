@@ -596,6 +596,32 @@ test("creating a company explains the test environment before the first field", 
   await expectNoticeBeforeFirstField(page);
 });
 
+test("creating a company offers no production option and sends sandbox", async ({ page }) => {
+  let companies: unknown[] = [];
+  let sent: Record<string, unknown> | undefined;
+  await signIn(page, async (route, path) => {
+    const request = route.request();
+    if (path === "/me") return me(route, companies);
+    if (path === "/setup") return route.fulfill({ json: { can_create_company: true } });
+    if (path === "/companies" && request.method() === "POST") {
+      sent = request.postDataJSON();
+      companies = [companySummary("admin")];
+      return route.fulfill({ status: 201, json: { id: companyId, ...sent } });
+    }
+    return route.fulfill({ json: { items: [] } });
+  });
+  await expect(page.getByRole("heading", { name: "Crea tu empresa." })).toBeVisible();
+  await expect(environmentNotice(page)).toHaveText(sandboxStart);
+  await expect(page.getByRole("combobox", { name: "Ambiente" })).toHaveCount(0);
+  await expect(page.getByRole("option", { name: "Producción" })).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Razón social" }).fill("Empresa Ficticia SAS");
+  await page.getByRole("textbox", { name: "NIT sin dígito de verificación" }).fill("900123456");
+  await page.getByRole("textbox", { name: "DV" }).fill("8");
+  await page.getByRole("button", { name: "Crear empresa" }).click();
+  await expect(page.getByRole("heading", { name: "Facturas de venta." })).toBeVisible();
+  expect(sent?.environment).toBe("sandbox");
+});
+
 test("editing a sandbox company says it is in the test environment", async ({ page }) => {
   await openSavedCompany(page, "sandbox");
   await expect(environmentNotice(page)).toHaveText(sandboxCurrent);

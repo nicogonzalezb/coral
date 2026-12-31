@@ -79,6 +79,58 @@ pub struct DatosEmpresa {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct NuevaEmpresa {
+    pub nit: String,
+    pub dv: String,
+    pub legal_name: String,
+    #[serde(default = "ambiente_de_creacion")]
+    pub environment: AmbientePublico,
+    #[serde(default)]
+    pub regime: Option<String>,
+    #[serde(default)]
+    pub logo_url: Option<String>,
+    #[serde(default)]
+    pub contact_email: Option<String>,
+    #[serde(default)]
+    pub contact_phone: Option<String>,
+    #[serde(default)]
+    pub contact_address: Option<String>,
+    #[serde(default)]
+    pub maticerts_account_id: Option<i64>,
+    #[serde(default)]
+    pub resolution: Option<DatosResolucion>,
+    #[serde(default)]
+    pub credit_note_resolution: Option<DatosResolucion>,
+    #[serde(default)]
+    pub debit_note_resolution: Option<DatosResolucion>,
+}
+
+fn ambiente_de_creacion() -> AmbientePublico {
+    AmbientePublico::Sandbox
+}
+
+impl From<NuevaEmpresa> for DatosEmpresa {
+    fn from(nueva: NuevaEmpresa) -> Self {
+        Self {
+            nit: nueva.nit,
+            dv: nueva.dv,
+            legal_name: nueva.legal_name,
+            environment: nueva.environment,
+            regime: nueva.regime,
+            logo_url: nueva.logo_url,
+            contact_email: nueva.contact_email,
+            contact_phone: nueva.contact_phone,
+            contact_address: nueva.contact_address,
+            maticerts_account_id: nueva.maticerts_account_id,
+            resolution: nueva.resolution,
+            credit_note_resolution: nueva.credit_note_resolution,
+            debit_note_resolution: nueva.debit_note_resolution,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NuevoUsuario {
     pub user_id: Uuid,
     pub role: RolEmpresa,
@@ -321,19 +373,35 @@ fn nit_valido(nit: &str) -> bool {
 impl DatosEmpresa {
     pub fn validar(self) -> Result<Self, Vec<ErrorCampo>> {
         let datos = self.normalizar();
+        let revision = datos.revisar();
+        revision.terminar(datos)
+    }
+
+    pub fn validar_creacion(self) -> Result<Self, Vec<ErrorCampo>> {
+        let datos = self.normalizar();
+        let mut revision = datos.revisar();
+        revision.exigir(
+            datos.environment == AmbientePublico::Sandbox,
+            &["environment"],
+            "La empresa se crea en el ambiente de pruebas.",
+        );
+        revision.terminar(datos)
+    }
+
+    fn revisar(&self) -> Revision {
         let mut revision = Revision::nueva();
-        datos.revisar_identidad(&mut revision);
-        datos.revisar_contacto(&mut revision);
-        if let Some(resolucion) = &datos.resolution {
+        self.revisar_identidad(&mut revision);
+        self.revisar_contacto(&mut revision);
+        if let Some(resolucion) = &self.resolution {
             resolucion.revisar("resolution", &mut revision);
         }
-        if let Some(resolucion) = &datos.credit_note_resolution {
+        if let Some(resolucion) = &self.credit_note_resolution {
             resolucion.revisar("credit_note_resolution", &mut revision);
         }
-        if let Some(resolucion) = &datos.debit_note_resolution {
+        if let Some(resolucion) = &self.debit_note_resolution {
             resolucion.revisar("debit_note_resolution", &mut revision);
         }
-        revision.terminar(datos)
+        revision
     }
 
     fn normalizar(self) -> Self {

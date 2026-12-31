@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
-use coral_domain::administracion::{DatosEmpresa, EmpresaDetalle};
+use coral_domain::administracion::{DatosEmpresa, EmpresaDetalle, NuevaEmpresa};
 use coral_domain::{Ambiente, UsuarioAutenticado};
 use coral_infra::administracion::{ErrorAdministracion, ValidacionRegimen};
 use serde::Serialize;
@@ -35,12 +35,12 @@ pub async fn crear_empresa(
     State(estado): State<AppState>,
     Actor(actor): Actor,
     Extension(admin): Extension<Administracion>,
-    Cuerpo(datos): Cuerpo<DatosEmpresa>,
+    Cuerpo(nueva): Cuerpo<NuevaEmpresa>,
 ) -> Result<(StatusCode, Json<EmpresaDetalle>), ErrorAdmin> {
     if admin.bootstrap_admin_id != Some(actor.usuario_id) {
         return Err(CodigoError::BootstrapNotAllowed.into());
     }
-    let datos = datos.validar()?;
+    let datos = DatosEmpresa::from(nueva).validar_creacion()?;
     if admin.repositorio.existe_empresa_instalada().await? {
         return Err(CodigoError::CompanyAlreadyExists.into());
     }
