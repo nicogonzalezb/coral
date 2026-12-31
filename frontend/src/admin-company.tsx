@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { ArrowRight } from "lucide-react";
+import React, { useEffect, useId, useRef, useState } from "react";
+import { ArrowRight, Info } from "lucide-react";
 import { ApiError } from "./api";
 import { createCompany, getCompany, updateCompany } from "./admin-api";
 import type { CompanyData, CompanySettings, Environment } from "./admin-api";
@@ -21,6 +21,96 @@ const optionalFields = [
   ["logo_url", "Dirección del logo (https)", "url"],
   ["maticerts_account_id", "Cuenta de certificados (número)", "number"],
 ] as const;
+
+const regimeHelpText =
+  "El régimen indica cómo está clasificada tu empresa ante la DIAN para efectos de impuestos, en particular si es o no responsable de IVA. Este dato aparece en el RUT o te lo puede confirmar tu contador. Es distinto de las demás responsabilidades fiscales del RUT, que detallan obligaciones específicas como retención en la fuente o facturación electrónica.";
+
+function RegimeField({
+  value,
+  error,
+  onChange,
+}: {
+  value: string;
+  error?: string;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const inputId = useId();
+  const helpId = useId();
+  const errorId = useId();
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const helpRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function handleClick(event: MouseEvent) {
+      const target = event.target;
+      if (
+        target instanceof Node &&
+        (buttonRef.current?.contains(target) || helpRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setOpen(false);
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      const active = document.activeElement;
+      const focusInHelp =
+        active instanceof Node &&
+        (buttonRef.current?.contains(active) || helpRef.current?.contains(active));
+      event.preventDefault();
+      setOpen(false);
+      if (focusInHelp) buttonRef.current?.focus();
+    }
+    document.addEventListener("click", handleClick);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("click", handleClick);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  const describedBy =
+    [open ? helpId : null, error ? errorId : null].filter(Boolean).join(" ") || undefined;
+
+  return (
+    <div className="field-with-help">
+      <div className="field-label-row">
+        <label htmlFor={inputId}>Régimen</label>
+        <button
+          ref={buttonRef}
+          type="button"
+          className="field-help-btn"
+          aria-label="Información sobre Régimen"
+          aria-expanded={open}
+          aria-controls={open ? helpId : undefined}
+          onClick={() => setOpen((current) => !current)}
+        >
+          <Info size={14} aria-hidden="true" />
+        </button>
+      </div>
+      <input
+        id={inputId}
+        name="regime"
+        type="text"
+        value={value}
+        aria-describedby={describedBy}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {open && (
+        <div id={helpId} ref={helpRef} className="field-help">
+          <p>{regimeHelpText}</p>
+        </div>
+      )}
+      {error && (
+        <small id={errorId} className="field-error" role="alert">
+          {error}
+        </small>
+      )}
+    </div>
+  );
+}
 
 type Values = Record<string, string>;
 
@@ -224,7 +314,21 @@ function CompanyForm({
               <option value="production">Producción</option>
             </select>
           </label>
-          {optionalFields.map(([key, label, type]) => input(key, label, type))}
+          {optionalFields.map(([key, label, type]) =>
+            key === "regime" ? (
+              <RegimeField
+                key={key}
+                value={values.regime}
+                error={fields.regime}
+                onChange={(nextValue) => {
+                  setSaved(false);
+                  setValues((v) => ({ ...v, regime: nextValue }));
+                }}
+              />
+            ) : (
+              input(key, label, type)
+            ),
+          )}
         </div>
       </section>
       <section className="form-section">

@@ -306,3 +306,237 @@ test("a token that cannot be verified is not reported as saved", async ({ page }
   }
   await expect(page.getByText("No hay token guardado.")).toBeVisible();
 });
+
+const regimeHelpPattern = /DIAN.*IVA.*RUT.*contador.*responsabilidades fiscales/i;
+
+test("regime help opens with keyboard, closes with Escape and preserves data when creating a company", async ({
+  page,
+}) => {
+  let postCompaniesCount = 0;
+  await signIn(page, async (route, path) => {
+    const request = route.request();
+    if (path === "/me") return me(route, []);
+    if (path === "/setup") return route.fulfill({ json: { can_create_company: true } });
+    if (path === "/companies" && request.method() === "POST") {
+      postCompaniesCount++;
+      return route.fulfill({ status: 201, json: { id: companyId, ...request.postDataJSON() } });
+    }
+    return route.fulfill({ json: { items: [] } });
+  });
+  await expect(page.getByRole("heading", { name: "Crea tu empresa." })).toBeVisible();
+  const legalNameInput = page.getByRole("textbox", { name: "Razón social" });
+  const regimeInput = page.getByRole("textbox", { name: "Régimen" });
+  const emailInput = page.getByRole("textbox", { name: "Correo de contacto" });
+  const helpButton = page.getByRole("button", { name: "Información sobre Régimen" });
+  const helpText = page.getByText(regimeHelpPattern);
+
+  await legalNameInput.fill("Empresa Ficticia SAS");
+  await regimeInput.fill("Responsable de IVA");
+
+  await expect(helpButton).toHaveAttribute("type", "button");
+  await expect(helpButton).toHaveAttribute("aria-expanded", "false");
+  await expect(helpButton).not.toHaveAttribute("aria-controls", /.+/);
+  await expect(regimeInput).not.toHaveAttribute("aria-describedby", /.+/);
+  await expect(page.locator("label button")).toHaveCount(0);
+  expect(await helpButton.evaluate((el) => el.closest("label") === null)).toBe(true);
+  await expect(helpText).toHaveCount(0);
+
+  const buttonBox = await helpButton.boundingBox();
+  expect(buttonBox).not.toBeNull();
+  expect(buttonBox!.width).toBeGreaterThanOrEqual(24);
+  expect(buttonBox!.height).toBeGreaterThanOrEqual(24);
+
+  const regimeBox = await regimeInput.boundingBox();
+  const emailBox = await emailInput.boundingBox();
+  expect(regimeBox).not.toBeNull();
+  expect(emailBox).not.toBeNull();
+  expect(Math.abs(regimeBox!.y - emailBox!.y)).toBeLessThanOrEqual(1);
+
+  await helpButton.click();
+  await expect(helpButton).toHaveAttribute("aria-expanded", "true");
+  const controlsId = await helpButton.getAttribute("aria-controls");
+  expect(controlsId).toBeTruthy();
+  await expect(regimeInput).toHaveAttribute("aria-describedby", controlsId!);
+  await expect(page.locator(`[id="${controlsId}"]`)).toBeVisible();
+  await expect(helpText).toBeVisible();
+
+  await helpText.click();
+  await expect(helpButton).toHaveAttribute("aria-expanded", "true");
+  await expect(helpText).toBeVisible();
+
+  await page.getByRole("heading", { name: "Crea tu empresa." }).click();
+  await expect(helpButton).toHaveAttribute("aria-expanded", "false");
+  await expect(helpButton).not.toHaveAttribute("aria-controls", /.+/);
+  await expect(regimeInput).not.toHaveAttribute("aria-describedby", /.+/);
+  await expect(helpText).toHaveCount(0);
+
+  await helpButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(helpButton).toHaveAttribute("aria-expanded", "true");
+  await expect(helpText).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(helpButton).toHaveAttribute("aria-expanded", "false");
+  await expect(helpText).toHaveCount(0);
+  await expect(helpButton).toBeFocused();
+
+  await page.keyboard.press("Space");
+  await expect(helpButton).toHaveAttribute("aria-expanded", "true");
+  await expect(helpText).toBeVisible();
+
+  await legalNameInput.focus();
+  await page.keyboard.press("Escape");
+  await expect(helpButton).toHaveAttribute("aria-expanded", "false");
+  await expect(helpText).toHaveCount(0);
+  await expect(legalNameInput).toBeFocused();
+
+  expect(postCompaniesCount).toBe(0);
+  await expect(legalNameInput).toHaveValue("Empresa Ficticia SAS");
+  await expect(regimeInput).toHaveValue("Responsable de IVA");
+});
+
+test("regime help works when editing an existing company without submitting", async ({ page }) => {
+  let putCompaniesCount = 0;
+  const company = {
+    id: companyId,
+    nit: "900123456",
+    dv: "8",
+    legal_name: "Empresa Ficticia SAS",
+    environment: "sandbox",
+    regime: "No responsable de IVA",
+    logo_url: null,
+    contact_email: null,
+    contact_phone: null,
+    contact_address: null,
+    maticerts_account_id: null,
+    resolution: null,
+  };
+  await signIn(page, async (route, path) => {
+    const request = route.request();
+    if (path === "/me") return me(route, [companySummary("admin")]);
+    if (path === `/companies/${companyId}`) {
+      if (request.method() === "GET") return route.fulfill({ json: company });
+      if (request.method() === "PUT") {
+        putCompaniesCount++;
+        return route.fulfill({ json: { id: companyId, ...request.postDataJSON() } });
+      }
+    }
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.getByRole("button", { name: "Empresa", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Datos de la empresa." })).toBeVisible();
+
+  const regimeInput = page.getByRole("textbox", { name: "Régimen" });
+  const helpButton = page.getByRole("button", { name: "Información sobre Régimen" });
+  const helpText = page.getByText(regimeHelpPattern);
+
+  await expect(regimeInput).toHaveValue("No responsable de IVA");
+  await regimeInput.fill("Responsable de IVA");
+  await expect(helpButton).toHaveAttribute("type", "button");
+  await expect(helpButton).toHaveAttribute("aria-expanded", "false");
+  expect(await helpButton.evaluate((el) => el.closest("label") === null)).toBe(true);
+
+  await helpButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(helpButton).toHaveAttribute("aria-expanded", "true");
+  await expect(helpText).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(helpButton).toHaveAttribute("aria-expanded", "false");
+  await expect(helpText).toHaveCount(0);
+
+  expect(putCompaniesCount).toBe(0);
+  await expect(regimeInput).toHaveValue("Responsable de IVA");
+});
+
+test.describe("regime help on touch devices", () => {
+  test.use({ hasTouch: true });
+
+  test("regime help toggles with tap on mobile without horizontal overflow or submitting", async ({
+    page,
+  }) => {
+    let postCompaniesCount = 0;
+    await signIn(page, async (route, path) => {
+      const request = route.request();
+      if (path === "/me") return me(route, []);
+      if (path === "/setup") return route.fulfill({ json: { can_create_company: true } });
+      if (path === "/companies" && request.method() === "POST") {
+        postCompaniesCount++;
+        return route.fulfill({ status: 201, json: { id: companyId, ...request.postDataJSON() } });
+      }
+      return route.fulfill({ json: { items: [] } });
+    });
+    await expect(page.getByRole("heading", { name: "Crea tu empresa." })).toBeVisible();
+
+    const legalNameInput = page.getByRole("textbox", { name: "Razón social" });
+    const regimeInput = page.getByRole("textbox", { name: "Régimen" });
+    const helpButton = page.getByRole("button", { name: "Información sobre Régimen" });
+    const helpText = page.getByText(regimeHelpPattern);
+
+    await legalNameInput.fill("Empresa Ficticia SAS");
+    await regimeInput.fill("Responsable de IVA");
+
+    await helpButton.tap();
+    await expect(helpButton).toHaveAttribute("aria-expanded", "true");
+    await expect(helpText).toBeVisible();
+    await fitsMobile(page);
+
+    const mobileBox = await helpButton.boundingBox();
+    expect(mobileBox).not.toBeNull();
+    expect(mobileBox!.width).toBeGreaterThanOrEqual(44);
+    expect(mobileBox!.height).toBeGreaterThanOrEqual(44);
+
+    await page.getByRole("heading", { name: "Crea tu empresa." }).tap();
+    await expect(helpButton).toHaveAttribute("aria-expanded", "false");
+    await expect(helpText).toHaveCount(0);
+
+    await helpButton.tap();
+    await expect(helpButton).toHaveAttribute("aria-expanded", "true");
+    await expect(helpText).toBeVisible();
+
+    await helpButton.tap();
+    await expect(helpButton).toHaveAttribute("aria-expanded", "false");
+    await expect(helpText).toHaveCount(0);
+
+    await helpButton.tap();
+    await expect(helpButton).toHaveAttribute("aria-expanded", "true");
+    await expect(helpText).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(helpButton).toHaveAttribute("aria-expanded", "false");
+    await expect(helpText).toHaveCount(0);
+
+    expect(postCompaniesCount).toBe(0);
+    await expect(legalNameInput).toHaveValue("Empresa Ficticia SAS");
+    await expect(regimeInput).toHaveValue("Responsable de IVA");
+  });
+});
+
+test("submitting while regime help is open succeeds on the first click", async ({ page }) => {
+  let companies: unknown[] = [];
+  let postCompaniesCount = 0;
+  await signIn(page, async (route, path) => {
+    const request = route.request();
+    if (path === "/me") return me(route, companies);
+    if (path === "/setup") return route.fulfill({ json: { can_create_company: true } });
+    if (path === "/companies" && request.method() === "POST") {
+      postCompaniesCount++;
+      const body = request.postDataJSON();
+      companies = [companySummary("admin")];
+      return route.fulfill({ status: 201, json: { id: companyId, ...body } });
+    }
+    return route.fulfill({ json: { items: [] } });
+  });
+  await expect(page.getByRole("heading", { name: "Crea tu empresa." })).toBeVisible();
+  await page.getByRole("textbox", { name: "Razón social" }).fill("Empresa Ficticia SAS");
+  await page.getByRole("textbox", { name: "NIT sin dígito de verificación" }).fill("900123456");
+  await page.getByRole("textbox", { name: "DV" }).fill("8");
+
+  const helpButton = page.getByRole("button", { name: "Información sobre Régimen" });
+  await helpButton.click();
+  await expect(helpButton).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText(regimeHelpPattern)).toBeVisible();
+
+  await page.getByRole("button", { name: "Crear empresa" }).click();
+  await expect(page.getByRole("heading", { name: "Facturas de venta." })).toBeVisible();
+  expect(postCompaniesCount).toBe(1);
+});
