@@ -4,6 +4,8 @@ edition.workspace = true
 version.workspace = true
 
 [features]
+default = ["http-client"]
+http-client = ["dep:jsonwebtoken", "dep:reqwest", "dep:url"]
 pruebas = []
 
 [dependencies]
@@ -11,9 +13,9 @@ coral-domain = { path = "../domain" }
 aes-gcm = "0.10"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
-jsonwebtoken = "9"
+jsonwebtoken = { version = "9", optional = true }
 base64 = "0.22"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 rust_decimal = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }
@@ -21,13 +23,29 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
-url = "2"
+url = { version = "2", optional = true }
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"
 
 [dev-dependencies]
 axum = "0.8"
-coral-infra = { path = ".", features = ["pruebas"] }
+coral-infra = { path = ".", default-features = false, features = ["pruebas"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["net", "macros", "rt-multi-thread", "time", "test-util"] }
 tracing-subscriber = "0.3"
+
+[[test]]
+name = "casa_software_mock"
+required-features = ["http-client"]
+
+[[test]]
+name = "maticerts_mock"
+required-features = ["http-client"]
+
+[[test]]
+name = "matias_mock"
+required-features = ["http-client"]
+
+[[test]]
+name = "matias_sandbox"
+required-features = ["http-client"]

@@ -72,6 +72,7 @@ impl fmt::Debug for SolicitudEmisionNotaDebito {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
 pub(crate) enum TipoEmisionPreparada {
     Factura,
     NotaCredito,
@@ -79,6 +80,7 @@ pub(crate) enum TipoEmisionPreparada {
 }
 
 #[derive(Clone)]
+#[cfg_attr(not(feature = "http-client"), allow(dead_code))]
 pub struct EmisionPreparada {
     pub(crate) tipo: TipoEmisionPreparada,
     pub(crate) factura_id: Uuid,

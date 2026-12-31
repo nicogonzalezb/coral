@@ -4,7 +4,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::super::{DatosAutorizacion, MotivoNoEnvio, ResultadoEmision};
+use super::super::{parece_secreto, DatosAutorizacion, MotivoNoEnvio, ResultadoEmision};
 
 #[derive(Debug, Deserialize)]
 pub struct RespuestaEmisionCruda {
@@ -619,23 +619,6 @@ fn mensaje_seguro(texto: &str) -> String {
     } else {
         sanitizar_mensaje(texto)
     }
-}
-
-fn contiene_jwt(texto: &str) -> bool {
-    texto
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'))
-        .any(|palabra| palabra.starts_with("eyJ") && palabra.len() >= 32)
-}
-
-pub fn parece_secreto(texto: &str) -> bool {
-    if contiene_jwt(texto) {
-        return true;
-    }
-    let limpio = texto.trim();
-    limpio.len() >= 48
-        && limpio
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
 const MAX_ERRORES_VALIDACION: usize = 20;

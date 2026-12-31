@@ -110,6 +110,8 @@ cargo test
 
 El feature `pruebas` de `coral-infra` (no activo por defecto) expone constructores de MATICERTS apuntados a un mock local y timeout configurable; solo lo usan las pruebas y no debe activarse en producción.
 
+El feature `http-client` de `coral-infra` (activo por defecto) incluye los clientes HTTP de Matías, MATICERTS y JWKS. `coral-app` depende de `coral-infra` sin ese feature para no arrastrar dependencias de HTTP.
+
 Para ejecutar también la prueba de integración de RLS contra una base de datos PostgreSQL real:
 
 ```bash

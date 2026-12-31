@@ -31,6 +31,5 @@ pub use cliente::ClienteMatias;
 pub use limite::LimitadorMatias;
 #[cfg(any(test, feature = "pruebas"))]
 pub use regimenes_contables::ClienteCatalogosPublicosMatias;
-pub use respuestas::parece_secreto;
 #[cfg(any(test, feature = "pruebas"))]
 pub use token::TokenMatias;

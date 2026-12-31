@@ -1,9 +1,11 @@
 mod aprovisionamiento;
 mod correo;
+mod deteccion_secretos;
 mod errores;
 mod puertos;
 mod tipos;
 
+#[cfg(feature = "http-client")]
 pub mod matias;
 
 pub use aprovisionamiento::{
@@ -13,14 +15,15 @@ pub use correo::{
     normalizar_destinatarios_correo, normalizar_prefijo, normalizar_resolucion,
     normalizar_track_id, MAX_DESTINATARIOS_CORREO, MIN_LONGITUD_CADENA_CORREOS,
 };
+pub use deteccion_secretos::parece_secreto;
 pub use errores::{ErrorDestinatariosCorreo, ErrorProveedor};
-pub use matias::{
-    parece_secreto, AdaptadorCasaSoftware, CredencialesCasaSoftware, FabricaProveedorMatias,
-};
+#[cfg(feature = "http-client")]
+pub use matias::{AdaptadorCasaSoftware, CredencialesCasaSoftware, FabricaProveedorMatias};
 pub use puertos::{
     AprovisionadorProveedor, ConsultasProveedor, DescargaDocumentos, EmisorDocumentos,
     FabricaProveedor, ProveedorFacturacion,
 };
+#[cfg(feature = "http-client")]
 pub(crate) use tipos::TipoEmisionPreparada;
 pub use tipos::{
     ConsultaEstadoInterno, ConsultaUltimoDocumento, DatosAutorizacion, Documento, EmisionPreparada,
