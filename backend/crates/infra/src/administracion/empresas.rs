@@ -170,11 +170,7 @@ async fn marcar_pendiente(
          WHERE id = $1",
     )
     .bind(empresa_id)
-    .bind(correo_subcuenta(
-        datos.contact_email.as_deref(),
-        email,
-        &datos.nit,
-    ))
+    .bind(correo_subcuenta(datos.contact_email.as_deref(), email))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -197,8 +193,7 @@ async fn reiniciar_conexion_si_cambia_identidad(
                  CASE matias_conexion_modo WHEN 'casa_software' THEN 'pendiente'
                  ELSE 'no_aplica' END,
              matias_aprovisionamiento_codigo_error = NULL,
-             matias_aprovisionamiento_correo =
-                 CASE WHEN $2 THEN NULL ELSE matias_aprovisionamiento_correo END,
+             matias_aprovisionamiento_correo = NULL,
              matias_aprovisionamiento_alta_enviada_en = NULL,
              matias_aprovisionamiento_alta_nit = NULL,
              matias_aprovisionamiento_alta_ambiente = NULL,
@@ -207,7 +202,6 @@ async fn reiniciar_conexion_si_cambia_identidad(
          WHERE id = $1",
     )
     .bind(empresa_id)
-    .bind(cambia_nit)
     .execute(&mut **tx)
     .await?;
     Ok(())

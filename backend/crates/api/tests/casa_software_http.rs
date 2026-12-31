@@ -191,6 +191,7 @@ struct Instalacion {
     cliente: reqwest::Client,
     clave: EncodingKey,
     inicial: Uuid,
+    correo_sesion: Option<&'static str>,
     bases: BaseAislada,
     fabrica: Arc<FabricaProveedorMatias>,
     matias: Matias,
@@ -245,6 +246,7 @@ impl Instalacion {
             cliente: reqwest::Client::new(),
             clave,
             inicial,
+            correo_sesion: Some(CORREO),
             bases,
             fabrica,
             matias,
@@ -258,7 +260,7 @@ impl Instalacion {
         ruta: &str,
         cuerpo: Option<Value>,
     ) -> (StatusCode, Value) {
-        let token = firmar_token(&self.clave, usuario, Some(CORREO), ahora_unix() + 600);
+        let token = firmar_token(&self.clave, usuario, self.correo_sesion, ahora_unix() + 600);
         let mut solicitud = self
             .cliente
             .request(metodo, format!("{}{ruta}", self.base))
@@ -725,5 +727,209 @@ async fn cambiar_de_ambiente_o_de_nit_descarta_la_subcuenta() {
         .await;
     assert_eq!(estado, StatusCode::CONFLICT);
     assert_eq!(cuerpo["code"], "casa_software_unavailable");
+    instalacion.bases.eliminar().await;
+}
+
+const CORREO_CONTACTO: &str = "facturas@ejemplo.test";
+const CODIGO_SIN_CORREO: &str = "matias_correo_subcuenta_faltante";
+
+fn empresa_con_contacto() -> Value {
+    let mut datos = empresa();
+    datos["contact_email"] = json!(CORREO_CONTACTO);
+    datos
+}
+
+fn assert_sin_correo(estado: &Value) {
+    assert_eq!(estado["connection_mode"], "casa_software", "{estado}");
+    assert_eq!(
+        estado["provisioning_status"], "error_reintentable",
+        "{estado}"
+    );
+    assert_eq!(estado["provisioning_error_code"], CODIGO_SIN_CORREO);
+    assert_eq!(estado["has_client_uuid"], false);
+    assert_eq!(estado["configured"], false);
+}
+
+impl Instalacion {
+    async fn agregar_correo_de_contacto(&self, empresa: &str) {
+        let (estado, cuerpo) = self
+            .pedir(
+                self.inicial,
+                Method::PUT,
+                empresa,
+                Some(empresa_con_contacto()),
+            )
+            .await;
+        assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    }
+
+    fn correo_del_ultimo_alta(&self) -> String {
+        let peticion = self
+            .matias
+            .peticiones()
+            .into_iter()
+            .rfind(|peticion| peticion.clave == alta())
+            .expect("alta");
+        let cuerpo: Value = serde_json::from_str(&peticion.cuerpo).expect("cuerpo");
+        cuerpo["email"].as_str().expect("correo").to_owned()
+    }
+}
+
+#[tokio::test]
+async fn sin_ningun_correo_no_se_llama_a_matias_hasta_agregar_el_de_contacto() {
+    let Some(mut instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    instalacion.correo_sesion = None;
+
+    let empresa = instalacion.crear_empresa().await;
+
+    assert_sin_correo(&instalacion.estado(&empresa).await);
+    assert_sin_correo(&instalacion.reintentar(&empresa).await);
+    assert!(instalacion.matias.peticiones().is_empty());
+    let correo: Option<String> =
+        sqlx::query_scalar("SELECT matias_aprovisionamiento_correo FROM empresas")
+            .fetch_one(&instalacion.bases.admin)
+            .await
+            .expect("correo");
+    assert_eq!(correo, None);
+
+    instalacion.agregar_correo_de_contacto(&empresa).await;
+    instalacion.matias.sin_subcuentas();
+    instalacion.matias.alta_exitosa();
+
+    assert_conectada(&instalacion.reintentar(&empresa).await);
+    assert_eq!(instalacion.matias.cuantas(&alta()), 1);
+    assert_eq!(instalacion.correo_del_ultimo_alta(), CORREO_CONTACTO);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn tras_un_rechazo_y_quedar_sin_correo_el_reintento_usa_el_nuevo() {
+    let Some(mut instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    instalacion.matias.sin_subcuentas();
+    instalacion
+        .matias
+        .alta(422, json!({ "message": "El correo no es valido" }));
+    let empresa = instalacion.crear_empresa().await;
+    assert_eq!(
+        instalacion.estado(&empresa).await["provisioning_error_code"],
+        "matias_datos_invalidos"
+    );
+    let llamadas = instalacion.matias.peticiones().len();
+
+    instalacion.correo_sesion = None;
+    assert_sin_correo(&instalacion.reintentar(&empresa).await);
+    assert_eq!(instalacion.matias.peticiones().len(), llamadas);
+
+    instalacion.agregar_correo_de_contacto(&empresa).await;
+    instalacion.matias.sin_subcuentas();
+    instalacion.matias.alta_exitosa();
+
+    assert_conectada(&instalacion.reintentar(&empresa).await);
+    assert_eq!(instalacion.correo_del_ultimo_alta(), CORREO_CONTACTO);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn un_correo_de_respaldo_antiguo_no_se_envia_a_matias() {
+    let Some(mut instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    instalacion.correo_sesion = None;
+    let empresa = instalacion.crear_empresa().await;
+    let respaldo_antiguo = format!("facturacion-{NIT}@example.com");
+    sqlx::query(
+        "UPDATE empresas SET matias_aprovisionamiento_correo = $1,
+             matias_aprovisionamiento_estado = 'error_reintentable',
+             matias_aprovisionamiento_codigo_error = 'matias_proveedor_no_disponible'",
+    )
+    .bind(&respaldo_antiguo)
+    .execute(&instalacion.bases.admin)
+    .await
+    .expect("respaldo antiguo");
+
+    assert_sin_correo(&instalacion.reintentar(&empresa).await);
+    assert!(instalacion.matias.peticiones().is_empty());
+    let correo: Option<String> =
+        sqlx::query_scalar("SELECT matias_aprovisionamiento_correo FROM empresas")
+            .fetch_one(&instalacion.bases.admin)
+            .await
+            .expect("correo");
+    assert_eq!(correo, None);
+
+    instalacion.agregar_correo_de_contacto(&empresa).await;
+    instalacion.matias.sin_subcuentas();
+    instalacion.matias.alta_exitosa();
+
+    assert_conectada(&instalacion.reintentar(&empresa).await);
+    assert_eq!(instalacion.correo_del_ultimo_alta(), CORREO_CONTACTO);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn borrar_el_correo_de_contacto_sin_alta_previa_detiene_y_con_alta_previa_recupera() {
+    let Some(mut instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    instalacion.correo_sesion = None;
+    instalacion.matias.responder(CLIENTES, 500, json!({}));
+    let (estado, creada) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::POST,
+            "/companies",
+            Some(empresa_con_contacto()),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::CREATED, "{creada}");
+    let ruta = format!("/companies/{}", creada["id"].as_str().expect("id"));
+    assert_eq!(
+        instalacion.estado(&ruta).await["provisioning_error_code"],
+        "matias_proveedor_no_disponible"
+    );
+    let llamadas = instalacion.matias.peticiones().len();
+
+    let (estado, _) = instalacion
+        .pedir(instalacion.inicial, Method::PUT, &ruta, Some(empresa()))
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+
+    assert_sin_correo(&instalacion.reintentar(&ruta).await);
+    assert_eq!(instalacion.matias.peticiones().len(), llamadas);
+    instalacion.bases.eliminar().await;
+
+    let Some(mut instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    instalacion.correo_sesion = None;
+    instalacion.matias.sin_subcuentas();
+    instalacion.matias.alta(500, json!({}));
+    instalacion.matias.sin_subcuentas();
+    let (estado, creada) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::POST,
+            "/companies",
+            Some(empresa_con_contacto()),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::CREATED, "{creada}");
+    let ruta = format!("/companies/{}", creada["id"].as_str().expect("id"));
+    assert_eq!(
+        instalacion.estado(&ruta).await["provisioning_error_code"],
+        "matias_proveedor_no_disponible"
+    );
+
+    let (estado, _) = instalacion
+        .pedir(instalacion.inicial, Method::PUT, &ruta, Some(empresa()))
+        .await;
+    assert_eq!(estado, StatusCode::OK);
+
+    instalacion.matias.con_subcuenta(CORREO_CONTACTO);
+    assert_conectada(&instalacion.reintentar(&ruta).await);
+    assert_eq!(instalacion.matias.cuantas(&alta()), 1);
     instalacion.bases.eliminar().await;
 }

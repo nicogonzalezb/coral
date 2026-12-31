@@ -47,7 +47,7 @@ impl ServicioCasaSoftware {
                 .iniciar_aprovisionamiento(empresa_id, actor_id, email.as_deref())
                 .await?;
             let intento = match inicio {
-                InicioAprovisionamiento::SinCambios(estado) => return Ok(estado),
+                InicioAprovisionamiento::SinLlamada(estado) => return Ok(estado),
                 InicioAprovisionamiento::Llamar(intento) => intento,
             };
             match servicio.resolver(&repositorio, actor_id, &intento).await? {

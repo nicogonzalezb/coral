@@ -110,6 +110,11 @@ const failures = [
   ["error_reintentable", "matias_proveedor_no_disponible", "Matías no respondió"],
   ["error_reintentable", "matias_limite_solicitudes", "demasiadas solicitudes"],
   ["error_reintentable", "matias_datos_invalidos", "no aceptó los datos de la empresa"],
+  [
+    "error_reintentable",
+    "matias_correo_subcuenta_faltante",
+    "Agrega un correo de contacto en «Empresa», guárdalo y luego reintenta",
+  ],
   ["error_reintentable", "codigo_desconocido", "Algo falló al conectar"],
   ["error_requiere_revision", "matias_subcuenta_conflicto_nit", "una cuenta con este NIT"],
   ["error_requiere_revision", "matias_subcuenta_inactiva", "está inactiva"],

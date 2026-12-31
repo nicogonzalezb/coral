@@ -247,7 +247,7 @@ La llamada a Matías y la base de coral no comparten transacción: la intención
 | `error_reintentable` | No se completó; el administrador puede reintentar |
 | `error_requiere_revision` | Existe una subcuenta con ese NIT que coral no puede adoptar |
 
-1. Al crear la empresa se guarda `pendiente` y el correo de la subcuenta en la misma transacción: el de contacto, si no el del administrador, y si no `facturacion-<NIT>@example.com`.
+1. Al crear la empresa se guarda `pendiente` y el correo de la subcuenta en la misma transacción: el de contacto y, si no hay, el de inicio de sesión del administrador. Coral no inventa correos: si no existe ninguno, no llama a Matías y la empresa queda guardada en `error_reintentable` con el código `matias_correo_subcuenta_faltante`. Esto se comprueba al crear la empresa y en cada reintento; tras agregar un correo de contacto en «Empresa», el reintento lo usa.
 2. Cada intento, el de la creación y los de `POST /companies/{company_id}/matias-connection/retry`, empieza por **reconciliar**: `GET /company/customers?search=<NIT>` con `is_active=1` y `is_active=0`, todas las páginas, sin `client_uuid` ni `companyId`.
 3. Solo se adopta una subcuenta única, activa, con `dni` igual al NIT y el correo guardado. Con otro correo, varias coincidencias o la relación deshabilitada queda `error_requiere_revision`.
 4. Si no existe, `POST /company/{uuid}/customer` con una contraseña aleatoria que no se conserva.
@@ -265,5 +265,5 @@ Guardar un token propio en una empresa conectada por Casa de Software la pasa a 
 
 - Definir la política de cuotas por empresa (#49).
 - Definir qué hace coral con la subcuenta al dar de baja una empresa (#41).
-- Verificar en sandbox, con datos ficticios y autorización, el alta, la reconciliación, si Matías acepta el correo `@example.com` y la asignación de certificado y resoluciones de una subcuenta.
+- Verificar en sandbox, con datos ficticios y autorización, la asignación de certificado y resoluciones de una subcuenta.
 - Confirmar con Matías precios, límite de subcuentas y URL de producción.

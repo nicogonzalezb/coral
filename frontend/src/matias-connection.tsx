@@ -21,6 +21,8 @@ const errorMessages: Record<string, string> = {
   matias_respuesta_invalida: "Matías envió una respuesta que Coral no pudo entender.",
   matias_limite_solicitudes:
     "Matías recibió demasiadas solicitudes. Espera unos minutos antes de reintentar.",
+  matias_correo_subcuenta_faltante:
+    "Falta un correo para crear la cuenta de tu empresa en Matías. Agrega un correo de contacto en «Empresa», guárdalo y luego reintenta la conexión.",
   matias_datos_invalidos:
     "Matías no aceptó los datos de la empresa. Revisa el NIT, la razón social y el correo de contacto en «Empresa».",
   matias_datos_duplicados:

@@ -9,8 +9,13 @@ use super::empresas::leer_empresa;
 use super::token::{leer_conexion, leer_estado_token, tiene_token_propio, ConexionEmpresa};
 use super::{ErrorAdministracion, RepositorioAdministracion};
 
-const CODIGOS_QUE_PERMITEN_OTRO_CORREO: [&str; 2] =
-    ["matias_datos_invalidos", "matias_datos_duplicados"];
+const CODIGO_CORREO_FALTANTE: &str = "matias_correo_subcuenta_faltante";
+
+const CODIGOS_QUE_PERMITEN_OTRO_CORREO: [&str; 3] = [
+    "matias_datos_invalidos",
+    "matias_datos_duplicados",
+    CODIGO_CORREO_FALTANTE,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Intento {
@@ -25,7 +30,7 @@ pub struct Intento {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InicioAprovisionamiento {
-    SinCambios(EstadoToken),
+    SinLlamada(EstadoToken),
     Llamar(Intento),
 }
 
@@ -60,18 +65,20 @@ impl ResultadoAprovisionamiento {
     }
 }
 
+fn es_correo_respaldo_antiguo(correo: &str, nit: &str) -> bool {
+    correo.eq_ignore_ascii_case(&format!("facturacion-{nit}@example.com"))
+}
+
 pub(super) fn correo_subcuenta(
     contacto: Option<&str>,
     administrador: Option<&str>,
-    nit: &str,
-) -> String {
+) -> Option<String> {
     [contacto, administrador]
         .into_iter()
         .flatten()
         .map(str::trim)
         .find(|correo| correo.contains('@'))
         .map(str::to_lowercase)
-        .unwrap_or_else(|| format!("facturacion-{nit}@example.com"))
 }
 
 impl RepositorioAdministracion {
@@ -92,7 +99,9 @@ impl RepositorioAdministracion {
         if esta_conectada(&conexion) {
             return self.sin_cambios(tx, empresa_id).await;
         }
-        let intento = reservar_intento(&mut tx, empresa_id, conexion, email).await?;
+        let Some(intento) = reservar_intento(&mut tx, empresa_id, conexion, email).await? else {
+            return self.detener_sin_correo(tx, empresa_id, actor_id).await;
+        };
         tx.commit().await?;
         tracing::info!(
             operacion = "aprovisionar_matias",
@@ -111,7 +120,28 @@ impl RepositorioAdministracion {
     ) -> Result<InicioAprovisionamiento, ErrorAdministracion> {
         let estado = leer_estado_token(&mut tx, empresa_id, self.casa_software).await?;
         tx.commit().await?;
-        Ok(InicioAprovisionamiento::SinCambios(estado))
+        Ok(InicioAprovisionamiento::SinLlamada(estado))
+    }
+
+    async fn detener_sin_correo(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        empresa_id: Uuid,
+        actor_id: Uuid,
+    ) -> Result<InicioAprovisionamiento, ErrorAdministracion> {
+        let resultado = ResultadoAprovisionamiento::Reintentable(CODIGO_CORREO_FALTANTE);
+        marcar_correo_faltante(&mut tx, empresa_id).await?;
+        registrar_resultado_auditado(&mut tx, empresa_id, actor_id, resultado).await?;
+        let estado = leer_estado_token(&mut tx, empresa_id, self.casa_software).await?;
+        tx.commit().await?;
+        tracing::warn!(
+            operacion = "aprovisionar_matias",
+            empresa_id = %empresa_id,
+            estado = resultado.estado().como_db(),
+            codigo = resultado.codigo(),
+            "sin correo para la subcuenta: no se llama a Matias"
+        );
+        Ok(InicioAprovisionamiento::SinLlamada(estado))
     }
 
     pub async fn registrar_alta_propia(
@@ -155,17 +185,7 @@ impl RepositorioAdministracion {
         let empresa_id = intento.empresa_id;
         let mut tx = self.iniciar_cambio_como_admin(empresa_id, actor_id).await?;
         if guardar_resultado(&mut tx, intento, resultado, conservar_alta_propia).await? {
-            let registro = Registro {
-                empresa_id,
-                actor_id,
-                actor: TipoActor::Usuario,
-                accion: AccionAuditada::AprovisionamientoMatias,
-                detalle: json!({
-                    "status": resultado.estado().como_db(),
-                    "code": resultado.codigo(),
-                }),
-            };
-            registrar(&mut tx, registro).await?;
+            registrar_resultado_auditado(&mut tx, empresa_id, actor_id, resultado).await?;
             tracing::info!(
                 operacion = "aprovisionar_matias",
                 empresa_id = %empresa_id,
@@ -199,16 +219,24 @@ async fn reservar_intento(
     empresa_id: Uuid,
     conexion: ConexionEmpresa,
     email: Option<&str>,
-) -> Result<Intento, ErrorAdministracion> {
+) -> Result<Option<Intento>, ErrorAdministracion> {
     let datos = leer_empresa(tx, empresa_id).await?.datos;
     let admite_otro_correo = conexion
         .codigo_error
         .as_deref()
         .is_some_and(|codigo| CODIGOS_QUE_PERMITEN_OTRO_CORREO.contains(&codigo));
-    let correo = conexion
+    let tiene_alta_propia = conexion
+        .alta_propia
+        .as_ref()
+        .is_some_and(|alta| alta.nit == datos.nit && alta.ambiente == conexion.ambiente);
+    let conservar_correo = tiene_alta_propia && !admite_otro_correo;
+    let Some(correo) = conexion
         .correo
-        .filter(|_| !admite_otro_correo)
-        .unwrap_or_else(|| correo_subcuenta(datos.contact_email.as_deref(), email, &datos.nit));
+        .filter(|correo| conservar_correo && !es_correo_respaldo_antiguo(correo, &datos.nit))
+        .or_else(|| correo_subcuenta(datos.contact_email.as_deref(), email))
+    else {
+        return Ok(None);
+    };
     let alta_propia_previa = conexion
         .alta_propia
         .as_ref()
@@ -228,7 +256,7 @@ async fn reservar_intento(
     .fetch_one(&mut **tx)
     .await?
     .try_get("matias_aprovisionamiento_intentos")?;
-    Ok(Intento {
+    Ok(Some(Intento {
         empresa_id,
         numero,
         ambiente: conexion.ambiente,
@@ -236,7 +264,46 @@ async fn reservar_intento(
         razon_social: datos.legal_name,
         correo,
         alta_propia_previa,
-    })
+    }))
+}
+
+async fn marcar_correo_faltante(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+) -> Result<(), ErrorAdministracion> {
+    sqlx::query(
+        "UPDATE empresas SET matias_conexion_modo = 'casa_software', matias_client_uuid = NULL,
+             matias_aprovisionamiento_estado = 'error_reintentable',
+             matias_aprovisionamiento_codigo_error = $2,
+             matias_aprovisionamiento_correo = NULL,
+             matias_aprovisionamiento_actualizado_en = now()
+         WHERE id = $1",
+    )
+    .bind(empresa_id)
+    .bind(CODIGO_CORREO_FALTANTE)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn registrar_resultado_auditado(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+    actor_id: Uuid,
+    resultado: ResultadoAprovisionamiento,
+) -> Result<(), ErrorAdministracion> {
+    let registro = Registro {
+        empresa_id,
+        actor_id,
+        actor: TipoActor::Usuario,
+        accion: AccionAuditada::AprovisionamientoMatias,
+        detalle: json!({
+            "status": resultado.estado().como_db(),
+            "code": resultado.codigo(),
+        }),
+    };
+    registrar(tx, registro).await?;
+    Ok(())
 }
 
 async fn guardar_resultado(
@@ -280,18 +347,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn el_correo_prefiere_contacto_luego_administrador_y_por_ultimo_uno_estable() {
+    fn el_correo_prefiere_el_de_contacto_sobre_el_del_administrador() {
         assert_eq!(
-            correo_subcuenta(Some("Conta@Ejemplo.test"), Some("a@ejemplo.test"), "900"),
-            "conta@ejemplo.test"
+            correo_subcuenta(Some(" Conta@Ejemplo.test "), Some("a@ejemplo.test")),
+            Some("conta@ejemplo.test".to_owned())
         );
-        assert_eq!(
-            correo_subcuenta(None, Some("a@ejemplo.test"), "900"),
-            "a@ejemplo.test"
-        );
-        assert_eq!(
-            correo_subcuenta(None, None, "900123456"),
-            "facturacion-900123456@example.com"
-        );
+    }
+
+    #[test]
+    fn sin_correo_de_contacto_se_usa_el_del_administrador() {
+        for contacto in [None, Some(""), Some("sin-arroba")] {
+            assert_eq!(
+                correo_subcuenta(contacto, Some("A@Ejemplo.test")),
+                Some("a@ejemplo.test".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn sin_ningun_correo_no_se_inventa_uno() {
+        assert_eq!(correo_subcuenta(None, None), None);
+        assert_eq!(correo_subcuenta(Some("  "), Some("sin-arroba")), None);
     }
 }
