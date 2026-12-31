@@ -16,8 +16,7 @@ mod historial;
 mod idempotencia;
 mod liberacion;
 mod motivos_correccion;
-mod notas_credito;
-mod notas_debito;
+mod notas;
 mod proveedor_api;
 mod respuesta_factura;
 mod respuestas;
@@ -40,13 +39,11 @@ use estado_proveedor::estado_proveedor;
 use historial::historial_proveedor;
 use liberacion::liberar_factura;
 use motivos_correccion::motivos_correccion;
-use notas_credito::{
-    actualizar_nota_credito, conciliar_nota_credito, crear_nota_credito, emitir_nota_credito,
-    liberar_nota_credito, listar_notas_credito, obtener_nota_credito,
-};
-use notas_debito::{
-    actualizar_nota_debito, conciliar_nota_debito, crear_nota_debito, emitir_nota_debito,
-    liberar_nota_debito, listar_notas_debito, obtener_nota_debito,
+use notas::{
+    actualizar_nota_credito, actualizar_nota_debito, conciliar_nota_credito, conciliar_nota_debito,
+    crear_nota_credito, crear_nota_debito, emitir_nota_credito, emitir_nota_debito,
+    liberar_nota_credito, liberar_nota_debito, listar_notas_credito, listar_notas_debito,
+    obtener_nota_credito, obtener_nota_debito,
 };
 use ultimo_documento::ultimo_documento_proveedor;
 

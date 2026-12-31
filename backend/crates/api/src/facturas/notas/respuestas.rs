@@ -3,7 +3,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use coral_domain::facturas::{totales_a_front, Borrador, EstadoFactura, TotalesFront};
-use coral_infra::facturas::{NotaDebitoRegistro, ResumenNotasDebitoFactura};
+use coral_infra::facturas::notas::{NotaRegistro, ResumenNotasFactura, TipoNota};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use uuid::Uuid;
@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::super::respuestas::DocumentosFactura;
 
 #[derive(Serialize)]
-pub struct NotaDebitoRespuesta {
+pub struct NotaRespuesta {
     pub id: Uuid,
     pub invoice_id: Uuid,
     pub status: String,
@@ -38,14 +38,22 @@ pub struct NotaDebitoRespuesta {
 }
 
 #[derive(Serialize)]
+pub struct ListaNotasCreditoRespuesta {
+    pub invoice_total: String,
+    pub credited_total: String,
+    pub available_balance: String,
+    pub items: Vec<NotaRespuesta>,
+}
+
+#[derive(Serialize)]
 pub struct ListaNotasDebitoRespuesta {
     pub invoice_total: String,
     pub debited_total: String,
-    pub items: Vec<NotaDebitoRespuesta>,
+    pub items: Vec<NotaRespuesta>,
 }
 
-pub fn nota_debito_a_respuesta(registro: &NotaDebitoRegistro) -> NotaDebitoRespuesta {
-    NotaDebitoRespuesta {
+pub fn nota_a_respuesta(registro: &NotaRegistro) -> NotaRespuesta {
+    NotaRespuesta {
         id: registro.id,
         invoice_id: registro.factura_id,
         status: registro.estado.as_str().to_owned(),
@@ -68,21 +76,36 @@ pub fn nota_debito_a_respuesta(registro: &NotaDebitoRegistro) -> NotaDebitoRespu
     }
 }
 
-pub fn respuesta_nota_debito(status: StatusCode, registro: &NotaDebitoRegistro) -> Response {
-    (status, Json(nota_debito_a_respuesta(registro))).into_response()
+pub fn respuesta_nota(status: StatusCode, registro: &NotaRegistro) -> Response {
+    (status, Json(nota_a_respuesta(registro))).into_response()
 }
 
-pub fn respuesta_lista_notas_debito(resumen: &ResumenNotasDebitoFactura) -> Response {
-    let items = resumen.items.iter().map(nota_debito_a_respuesta).collect();
-    let cuerpo = ListaNotasDebitoRespuesta {
-        invoice_total: formatear_monto(resumen.invoice_total),
-        debited_total: formatear_monto(resumen.debited_total),
-        items,
-    };
-    (StatusCode::OK, Json(cuerpo)).into_response()
+pub fn respuesta_lista_notas(tipo: TipoNota, resumen: &ResumenNotasFactura) -> Response {
+    let items = resumen.items.iter().map(nota_a_respuesta).collect();
+    match tipo {
+        TipoNota::Credito => {
+            let cuerpo = ListaNotasCreditoRespuesta {
+                invoice_total: formatear_monto(resumen.invoice_total),
+                credited_total: formatear_monto(resumen.acumulado_total),
+                available_balance: formatear_monto(
+                    resumen.available_balance.unwrap_or(Decimal::ZERO),
+                ),
+                items,
+            };
+            (StatusCode::OK, Json(cuerpo)).into_response()
+        }
+        TipoNota::Debito => {
+            let cuerpo = ListaNotasDebitoRespuesta {
+                invoice_total: formatear_monto(resumen.invoice_total),
+                debited_total: formatear_monto(resumen.acumulado_total),
+                items,
+            };
+            (StatusCode::OK, Json(cuerpo)).into_response()
+        }
+    }
 }
 
-fn errores_visibles(registro: &NotaDebitoRegistro) -> Vec<String> {
+fn errores_visibles(registro: &NotaRegistro) -> Vec<String> {
     if registro.estado != EstadoFactura::ValidationError {
         return Vec::new();
     }

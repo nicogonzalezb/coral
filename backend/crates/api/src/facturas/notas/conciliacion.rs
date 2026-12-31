@@ -8,10 +8,8 @@ use coral_domain::Ambiente;
 use coral_infra::facturacion::{
     ConsultasProveedor, ErrorProveedor, EstadoRemoto, ProveedorFacturacion, ReferenciaDocumento,
 };
-use coral_infra::facturas::{
-    ActualizacionEmision, IntentoVigente, ModoResultado, NotaCreditoRegistro,
-    ResultadoActualizacionNotaCredito,
-};
+use coral_infra::facturas::notas::{NotaRegistro, ResultadoActualizacionNota, TipoNota};
+use coral_infra::facturas::{ActualizacionEmision, IntentoVigente, ModoResultado};
 use uuid::Uuid;
 
 use crate::app::AppState;
@@ -26,89 +24,94 @@ use super::super::resultado_emision::{
     mapear_autorizacion_conciliacion, mapear_rechazo_conciliacion,
 };
 use super::super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
-use super::respuestas::respuesta_nota_credito;
+use super::repositorio::RepositorioNota;
+use super::respuestas::respuesta_nota;
+use super::ConfigNota;
 
-const DETALLE_ESTADO_CONCILIACION: &str =
-    "La nota crédito no se puede conciliar en su estado actual.";
-pub const DETALLE_ESTADO_CAMBIADO_NOTA: &str =
-    "La nota crédito cambió de estado; concilie antes de volver a intentar.";
 const MENSAJE_SIN_CONFIRMAR: &str =
     "Matías todavía no confirma el envío. Vuelve a conciliar en unos minutos.";
 const MENSAJE_EN_PROCESO: &str =
     "Matías aún no tiene un resultado definitivo de la DIAN. Vuelve a conciliar más tarde.";
-const MENSAJE_SIN_CONSULTA: &str =
-    "No fue posible consultar a Matías. La nota crédito sigue sin confirmar; vuelve a conciliar.";
-const MENSAJE_REGISTRO_ESPERADO: &str =
-    "Matías había informado un envío de esta nota crédito y ahora no lo encuentra. Revísalo en Matías; un administrador puede liberarla.";
-const MENSAJE_NO_REGISTRADA: &str =
-    "Matías confirmó que no registró la nota crédito. Puedes corregirla y enviarla de nuevo.";
-const MENSAJE_NO_REGISTRADA_BLOQUEADA: &str =
-    "Matías no tiene registro de la nota crédito. Reenvíala sin cambios.";
 
 pub async fn conciliar_nota_credito(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
     ruta: DocumentoEnEmpresa,
 ) -> impl IntoResponse {
-    let ctx = ContextoSolicitud::para_documento("conciliar_nota_credito", ruta, usuario.usuario_id);
+    conciliar_nota(TipoNota::Credito, estado, usuario.usuario_id, ruta).await
+}
+
+pub async fn conciliar_nota_debito(
+    State(estado): State<AppState>,
+    ExtractorUsuario(usuario): ExtractorUsuario,
+    ruta: DocumentoEnEmpresa,
+) -> impl IntoResponse {
+    conciliar_nota(TipoNota::Debito, estado, usuario.usuario_id, ruta).await
+}
+
+async fn conciliar_nota(
+    tipo: TipoNota,
+    estado: AppState,
+    usuario_id: Uuid,
+    ruta: DocumentoEnEmpresa,
+) -> Response {
+    let config = ConfigNota::para(tipo);
+    let ctx = ContextoSolicitud::para_documento(config.operacion_conciliar, ruta, usuario_id);
     responder_resultado_ctx(
         &ctx,
-        conciliar_interno(
-            estado,
-            usuario.usuario_id,
-            ruta.empresa_id,
-            ruta.documento_id,
-        )
-        .await,
+        conciliar_interno(tipo, estado, usuario_id, ruta.empresa_id, ruta.documento_id).await,
     )
 }
 
 async fn conciliar_interno(
+    tipo: TipoNota,
     estado: AppState,
     usuario_id: Uuid,
     empresa_id: Uuid,
-    nota_credito_id: Uuid,
+    nota_id: Uuid,
 ) -> Result<(StatusCode, Response), ErrorApi> {
     membresia_escritura(&estado, usuario_id, empresa_id).await?;
-    let caso =
-        CasoPendienteNotaCredito::cargar(estado, empresa_id, usuario_id, nota_credito_id).await?;
+    let caso = CasoPendienteNota::cargar(tipo, estado, empresa_id, usuario_id, nota_id).await?;
     conciliar(caso).await
 }
 
-pub struct CasoPendienteNotaCredito {
+pub(super) struct CasoPendienteNota {
+    pub tipo: TipoNota,
     pub estado: AppState,
     pub empresa_id: Uuid,
     pub usuario_id: Uuid,
-    pub nota: NotaCreditoRegistro,
+    pub nota: NotaRegistro,
     pub intento: IntentoVigente,
 }
 
-impl CasoPendienteNotaCredito {
-    pub async fn cargar(
+impl CasoPendienteNota {
+    pub(super) async fn cargar(
+        tipo: TipoNota,
         estado: AppState,
         empresa_id: Uuid,
         usuario_id: Uuid,
-        nota_credito_id: Uuid,
+        nota_id: Uuid,
     ) -> Result<Self, ErrorApi> {
-        let nota = estado
-            .notas_credito
-            .obtener(empresa_id, usuario_id, nota_credito_id)
+        let config = ConfigNota::para(tipo);
+        let repositorio = RepositorioNota::nuevo(&estado, tipo);
+        let nota = repositorio
+            .obtener(empresa_id, usuario_id, nota_id)
             .await
             .map_err(|_| ErrorApi::Interno)?
             .ok_or_else(ErrorApi::no_encontrado)?;
         if !nota.admite_conciliacion() {
             return Err(ErrorApi::ConCodigo(
                 CodigoError::InvalidState,
-                DETALLE_ESTADO_CONCILIACION,
+                config.detalle_estado_conciliacion,
             ));
         }
-        let intento = estado
-            .notas_credito
-            .intento_vigente(empresa_id, usuario_id, nota_credito_id)
+        let intento = repositorio
+            .intento_vigente(empresa_id, usuario_id, nota_id)
             .await
             .map_err(|_| ErrorApi::Interno)?
             .ok_or_else(ErrorApi::no_encontrado)?;
         Ok(Self {
+            tipo,
             estado,
             empresa_id,
             usuario_id,
@@ -117,11 +120,11 @@ impl CasoPendienteNotaCredito {
         })
     }
 
-    pub fn espera_cumplida(&self) -> bool {
+    pub(super) fn espera_cumplida(&self) -> bool {
         self.intento.antiguedad >= self.estado.espera_liberacion
     }
 
-    pub async fn consultar_proveedor(
+    pub(super) async fn consultar_proveedor(
         &self,
     ) -> Result<(Arc<dyn ProveedorFacturacion>, EstadoRemoto), ErrorProveedor> {
         let proveedor = self
@@ -139,14 +142,12 @@ impl CasoPendienteNotaCredito {
         Ok((proveedor, remoto))
     }
 
-    pub async fn aplicar(
+    pub(super) async fn aplicar(
         &self,
         mut actualizacion: ActualizacionEmision,
     ) -> Result<(StatusCode, Response), ErrorApi> {
         actualizacion.clave_intento = self.nota.clave_idempotencia.clone();
-        let resultado = self
-            .estado
-            .notas_credito
+        let resultado = RepositorioNota::nuevo(&self.estado, self.tipo)
             .registrar_resultado_emision(
                 self.empresa_id,
                 self.usuario_id,
@@ -158,19 +159,20 @@ impl CasoPendienteNotaCredito {
         self.responder(resultado, &actualizacion).await
     }
 
-    pub async fn responder(
+    pub(super) async fn responder(
         &self,
-        resultado: ResultadoActualizacionNotaCredito,
+        resultado: ResultadoActualizacionNota,
         actualizacion: &ActualizacionEmision,
     ) -> Result<(StatusCode, Response), ErrorApi> {
+        let config = ConfigNota::para(self.tipo);
         match resultado {
-            ResultadoActualizacionNotaCredito::Actualizada(registro) => Ok((
-                StatusCode::OK,
-                respuesta_nota_credito(StatusCode::OK, &registro),
-            )),
-            ResultadoActualizacionNotaCredito::NoEncontrada => Err(ErrorApi::no_encontrado()),
-            ResultadoActualizacionNotaCredito::EstadoNoAdmitido => {
+            ResultadoActualizacionNota::Actualizada(registro) => {
+                Ok((StatusCode::OK, respuesta_nota(StatusCode::OK, &registro)))
+            }
+            ResultadoActualizacionNota::NoEncontrada => Err(ErrorApi::no_encontrado()),
+            ResultadoActualizacionNota::EstadoNoAdmitido => {
                 registrar_evento_pendiente_nota(
+                    self.tipo,
                     &self.estado,
                     self.empresa_id,
                     self.usuario_id,
@@ -179,16 +181,15 @@ impl CasoPendienteNotaCredito {
                 )
                 .await?;
                 Err(ErrorApi::ConCodigo(
-                    CodigoError::CreditNoteStateChanged,
-                    DETALLE_ESTADO_CAMBIADO_NOTA,
+                    config.codigo_estado_cambiado,
+                    config.detalle_estado_cambiado,
                 ))
             }
         }
     }
 
     async fn anotar(&self, evento: &str, detalle: &str) -> Result<(), ErrorApi> {
-        self.estado
-            .notas_credito
+        RepositorioNota::nuevo(&self.estado, self.tipo)
             .registrar_evento(
                 self.empresa_id,
                 self.usuario_id,
@@ -206,10 +207,7 @@ impl CasoPendienteNotaCredito {
         detalle: &str,
     ) -> Result<(StatusCode, Response), ErrorApi> {
         self.anotar(evento, detalle).await?;
-        Ok((
-            StatusCode::OK,
-            respuesta_nota_credito(StatusCode::OK, &self.nota),
-        ))
+        Ok((StatusCode::OK, respuesta_nota(StatusCode::OK, &self.nota)))
     }
 
     fn hay_indicio_de_registro(&self) -> bool {
@@ -242,7 +240,7 @@ impl CasoPendienteNotaCredito {
     }
 }
 
-fn detalle_evento_pendiente_nota(actualizacion: &ActualizacionEmision) -> String {
+pub(super) fn detalle_evento_pendiente_nota(actualizacion: &ActualizacionEmision) -> String {
     let mut partes = vec![actualizacion.detalle.clone()];
     if let Some(cude) = actualizacion.clave_documento_dian.as_deref() {
         partes.push(format!("cude={cude}"));
@@ -253,20 +251,21 @@ fn detalle_evento_pendiente_nota(actualizacion: &ActualizacionEmision) -> String
     partes.join("; ")
 }
 
-pub async fn registrar_evento_pendiente_nota(
+pub(super) async fn registrar_evento_pendiente_nota(
+    tipo: TipoNota,
     estado: &AppState,
     empresa_id: Uuid,
     usuario_id: Uuid,
-    nota_credito_id: Uuid,
+    nota_id: Uuid,
     actualizacion: &ActualizacionEmision,
 ) -> Result<(), ErrorApi> {
+    let config = ConfigNota::para(tipo);
     let detalle = detalle_evento_pendiente_nota(actualizacion);
-    estado
-        .notas_credito
+    RepositorioNota::nuevo(estado, tipo)
         .registrar_evento(
             empresa_id,
             usuario_id,
-            nota_credito_id,
+            nota_id,
             &actualizacion.evento,
             &detalle,
         )
@@ -274,30 +273,34 @@ pub async fn registrar_evento_pendiente_nota(
         .map_err(|_| ErrorApi::Interno)?;
     if actualizacion.estado == EstadoFactura::Authorized {
         tracing::error!(
-            operacion = "autorizacion_nota_credito_no_aplicada",
+            operacion = config.operacion_autorizacion_no_aplicada,
+            tipo_nota = tipo.sufijo_operacion(),
             empresa_id = %empresa_id,
-            nota_credito_id = %nota_credito_id,
-            "el proveedor autorizo un envio que la nota credito ya no admite; revisar a mano"
+            nota_id = %nota_id,
+            "el proveedor autorizo un envio que la nota ya no admite; revisar a mano"
         );
     }
     tracing::warn!(
-        operacion = "resultado_emision_nota_credito_pendiente",
+        operacion = config.operacion_resultado_pendiente,
+        tipo_nota = tipo.sufijo_operacion(),
         empresa_id = %empresa_id,
-        nota_credito_id = %nota_credito_id,
+        nota_id = %nota_id,
         evento = actualizacion.evento.as_str(),
-        "resultado del proveedor no aplicado por estado de nota credito"
+        "resultado del proveedor no aplicado por estado de nota"
     );
     Ok(())
 }
 
-async fn conciliar(caso: CasoPendienteNotaCredito) -> Result<(StatusCode, Response), ErrorApi> {
+async fn conciliar(caso: CasoPendienteNota) -> Result<(StatusCode, Response), ErrorApi> {
+    let config = ConfigNota::para(caso.tipo);
     tracing::info!(
-        operacion = "conciliar_nota_credito",
+        operacion = config.operacion_conciliar,
+        tipo_nota = caso.tipo.sufijo_operacion(),
         empresa_id = %caso.empresa_id,
-        nota_credito_id = %caso.nota.id,
+        nota_id = %caso.nota.id,
         estado = caso.nota.estado.as_str(),
         antiguedad_segundos = caso.intento.antiguedad.as_secs(),
-        "consultando estado de nota credito al proveedor"
+        "consultando estado de nota al proveedor"
     );
     let (proveedor, remoto) = match caso.consultar_proveedor().await {
         Ok(consulta) => consulta,
@@ -336,7 +339,7 @@ async fn conciliar(caso: CasoPendienteNotaCredito) -> Result<(StatusCode, Respon
 }
 
 async fn esperar_confirmacion(
-    caso: &CasoPendienteNotaCredito,
+    caso: &CasoPendienteNota,
 ) -> Result<(StatusCode, Response), ErrorApi> {
     if caso.nota.estado != EstadoFactura::Unknown {
         return caso
@@ -356,9 +359,10 @@ async fn esperar_confirmacion(
 }
 
 async fn sin_registro<P: ConsultasProveedor + ?Sized>(
-    caso: &CasoPendienteNotaCredito,
+    caso: &CasoPendienteNota,
     proveedor: Arc<P>,
 ) -> Result<(StatusCode, Response), ErrorApi> {
+    let config = ConfigNota::para(caso.tipo);
     if caso.nota.esta_liberada() {
         return caso
             .sin_cambios("conciliacion_sin_registro", "sin registro remoto")
@@ -372,7 +376,7 @@ async fn sin_registro<P: ConsultasProveedor + ?Sized>(
             .dejar_por_confirmar(
                 "conciliacion_contradictoria",
                 "record_expected",
-                MENSAJE_REGISTRO_ESPERADO,
+                config.mensaje_registro_esperado,
             )
             .await;
     }
@@ -380,9 +384,9 @@ async fn sin_registro<P: ConsultasProveedor + ?Sized>(
         return Err(sin_determinar(caso, ErrorProveedor::NoDisponible).await?);
     }
     let mensaje = if caso.nota.contenido_bloqueado {
-        MENSAJE_NO_REGISTRADA_BLOQUEADA
+        config.mensaje_no_registrada_bloqueada
     } else {
-        MENSAJE_NO_REGISTRADA
+        config.mensaje_no_registrada
     };
     caso.aplicar(ActualizacionEmision {
         mensaje_proveedor: Some(mensaje.to_owned()),
@@ -391,14 +395,14 @@ async fn sin_registro<P: ConsultasProveedor + ?Sized>(
         ..ActualizacionEmision::nueva(
             EstadoFactura::Draft,
             "conciliacion_no_registrada",
-            "el proveedor confirma que no registro la nota credito; vuelve a borrador",
+            config.detalle_evento_no_registrada,
         )
     })
     .await
 }
 
 async fn emisor_confiable(
-    caso: &CasoPendienteNotaCredito,
+    caso: &CasoPendienteNota,
     proveedor: &(impl ConsultasProveedor + ?Sized),
 ) -> Result<bool, ErrorApi> {
     let config = caso
@@ -417,49 +421,23 @@ async fn emisor_confiable(
 }
 
 async fn sin_determinar(
-    caso: &CasoPendienteNotaCredito,
+    caso: &CasoPendienteNota,
     error: ErrorProveedor,
 ) -> Result<ErrorApi, ErrorApi> {
+    let config = ConfigNota::para(caso.tipo);
     tracing::warn!(
-        operacion = "conciliar_nota_credito",
+        operacion = config.operacion_conciliar,
+        tipo_nota = caso.tipo.sufijo_operacion(),
         empresa_id = %caso.empresa_id,
-        nota_credito_id = %caso.nota.id,
+        nota_id = %caso.nota.id,
         error = %error,
-        "no fue posible determinar el estado de la nota credito en el proveedor"
+        "no fue posible determinar el estado de la nota en el proveedor"
     );
     caso.dejar_por_confirmar(
         "conciliacion_sin_respuesta",
         "provider_unavailable",
-        MENSAJE_SIN_CONSULTA,
+        config.mensaje_sin_consulta,
     )
     .await?;
     Ok(error_proveedor_consulta(error))
-}
-
-#[cfg(test)]
-mod tests {
-    use coral_domain::facturas::EstadoFactura;
-    use coral_infra::facturas::ActualizacionEmision;
-
-    use super::detalle_evento_pendiente_nota;
-
-    #[test]
-    fn detalle_evento_pendiente_nota_lee_clave_documento_dian_como_cude_y_no_envio_uuid() {
-        let actualizacion = ActualizacionEmision {
-            numero: Some("NC-10".to_owned()),
-            clave_documento_dian: Some("CUDE-NC-1".to_owned()),
-            envio_proveedor_uuid: Some("ENVIO-NC-2".to_owned()),
-            ..ActualizacionEmision::nueva(
-                EstadoFactura::Authorized,
-                "conciliacion_autorizada",
-                "conciliacion autorizada",
-            )
-        };
-        let detalle = detalle_evento_pendiente_nota(&actualizacion);
-        assert_eq!(
-            detalle,
-            "conciliacion autorizada; cude=CUDE-NC-1; numero=NC-10"
-        );
-        assert!(!detalle.contains("ENVIO-NC-2"));
-    }
 }
