@@ -1,4 +1,4 @@
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use coral_domain::facturas::{
@@ -14,12 +14,12 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::{DocumentoEnEmpresa, RutaDiferida};
 
-use super::super::acceso::{contexto_factura, membresia_escritura, membresia_lectura};
-use super::super::consulta::responder_error;
+use super::super::acceso::{membresia_escritura, membresia_lectura};
 use super::super::cuerpo::JsonCuerpo;
 use super::super::errores::ErrorApi;
-use super::super::solicitud::responder_resultado_ctx;
+use super::super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 use super::respuestas::{respuesta_lista_notas_debito, respuesta_nota_debito};
 
 const DETALLE_FACTURA_NO_AUTORIZADA: &str =
@@ -40,57 +40,39 @@ pub struct SolicitudNotaDebito {
 pub async fn listar_notas_debito(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, invoice_id)): Path<(String, String)>,
+    ruta: DocumentoEnEmpresa,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_factura(
-        "listar_notas_debito",
-        &company_id,
-        &invoice_id,
-        usuario.usuario_id,
-    ) else {
-        return responder_error(
-            "listar_notas_debito",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        );
-    };
-    let factura_id = ctx.factura_id.expect("factura_id presente");
+    let ctx = ContextoSolicitud::para_documento("listar_notas_debito", ruta, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
-        listar_interno(estado, ctx.empresa_id, usuario.usuario_id, factura_id).await,
+        listar_interno(
+            estado,
+            ruta.empresa_id,
+            usuario.usuario_id,
+            ruta.documento_id,
+        )
+        .await,
     )
 }
 
 pub async fn crear_nota_debito(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, invoice_id)): Path<(String, String)>,
+    RutaDiferida(ruta): RutaDiferida<DocumentoEnEmpresa>,
     JsonCuerpo(solicitud): JsonCuerpo<SolicitudNotaDebito>,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_factura(
-        "crear_nota_debito",
-        &company_id,
-        &invoice_id,
-        usuario.usuario_id,
-    ) else {
-        return responder_error(
-            "crear_nota_debito",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        );
+    let ruta = match ruta {
+        Ok(valor) => valor,
+        Err(rechazo) => return rechazo.into_response(),
     };
-    let factura_id = ctx.factura_id.expect("factura_id presente");
+    let ctx = ContextoSolicitud::para_documento("crear_nota_debito", ruta, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
         crear_interno(
             estado,
-            ctx.empresa_id,
+            ruta.empresa_id,
             usuario.usuario_id,
-            factura_id,
+            ruta.documento_id,
             solicitud,
         )
         .await,
@@ -100,57 +82,39 @@ pub async fn crear_nota_debito(
 pub async fn obtener_nota_debito(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, debit_note_id)): Path<(String, String)>,
+    ruta: DocumentoEnEmpresa,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_factura(
-        "obtener_nota_debito",
-        &company_id,
-        &debit_note_id,
-        usuario.usuario_id,
-    ) else {
-        return responder_error(
-            "obtener_nota_debito",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        );
-    };
-    let nota_debito_id = ctx.factura_id.expect("nota_debito_id presente");
+    let ctx = ContextoSolicitud::para_documento("obtener_nota_debito", ruta, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
-        obtener_interno(estado, ctx.empresa_id, usuario.usuario_id, nota_debito_id).await,
+        obtener_interno(
+            estado,
+            ruta.empresa_id,
+            usuario.usuario_id,
+            ruta.documento_id,
+        )
+        .await,
     )
 }
 
 pub async fn actualizar_nota_debito(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, debit_note_id)): Path<(String, String)>,
+    RutaDiferida(ruta): RutaDiferida<DocumentoEnEmpresa>,
     JsonCuerpo(solicitud): JsonCuerpo<SolicitudNotaDebito>,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_factura(
-        "actualizar_nota_debito",
-        &company_id,
-        &debit_note_id,
-        usuario.usuario_id,
-    ) else {
-        return responder_error(
-            "actualizar_nota_debito",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        );
+    let ruta = match ruta {
+        Ok(valor) => valor,
+        Err(rechazo) => return rechazo.into_response(),
     };
-    let nota_debito_id = ctx.factura_id.expect("nota_debito_id presente");
+    let ctx = ContextoSolicitud::para_documento("actualizar_nota_debito", ruta, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
         actualizar_interno(
             estado,
-            ctx.empresa_id,
+            ruta.empresa_id,
             usuario.usuario_id,
-            nota_debito_id,
+            ruta.documento_id,
             solicitud,
         )
         .await,

@@ -1,4 +1,4 @@
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
@@ -13,9 +13,10 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::DocumentoEnEmpresa;
 use crate::titular::verificar_titular;
 
-use super::acceso::{contexto_factura, membresia_escritura, parsear_uuid_segmento};
+use super::acceso::membresia_escritura;
 use super::conciliacion::DETALLE_ESTADO_CAMBIADO;
 use super::config_emision::exigir_config_emision;
 use super::errores::ErrorApi;
@@ -24,7 +25,7 @@ use super::idempotencia::leer_clave_idempotencia;
 use super::proveedor_api::{error_proveedor_emision, error_titular_emision};
 use super::respuesta_factura::respuesta_factura;
 use super::resultado_emision::mapear_resultado_emision;
-use super::solicitud::responder_resultado_ctx;
+use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 
 const DETALLE_ESTADO_EMISION: &str = "La factura no se puede emitir en su estado actual.";
 const DETALLE_CLAVE_DISTINTA: &str = "La factura ya tiene una emisión con otra clave.";
@@ -36,53 +37,31 @@ const DETALLE_FACTURA_DESACTUALIZADA: &str =
 pub async fn emitir_factura(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, invoice_id)): Path<(String, String)>,
+    ruta: DocumentoEnEmpresa,
     cabeceras: HeaderMap,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_factura(
-        "emitir_factura",
-        &company_id,
-        &invoice_id,
-        usuario.usuario_id,
-    ) else {
-        return super::consulta::responder_error(
-            "emitir_factura",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        )
-        .into_response();
-    };
+    let ctx = ContextoSolicitud::para_documento("emitir_factura", ruta, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
-        emitir_factura_interno(
-            estado,
-            usuario.usuario_id,
-            &company_id,
-            &invoice_id,
-            &cabeceras,
-        )
-        .await,
+        emitir_factura_interno(estado, usuario.usuario_id, ruta, &cabeceras).await,
     )
 }
 
 async fn emitir_factura_interno(
     estado: AppState,
     usuario_id: Uuid,
-    company_id: &str,
-    invoice_id: &str,
+    ruta: DocumentoEnEmpresa,
     cabeceras: &HeaderMap,
 ) -> Result<(StatusCode, Response), ErrorApi> {
     let clave = leer_clave_idempotencia(cabeceras)?;
-    let (empresa_id, factura_id) = parsear_ids(company_id, invoice_id)?;
-    ejecutar_emision(estado, empresa_id, usuario_id, factura_id, clave).await
-}
-
-fn parsear_ids(company_id: &str, invoice_id: &str) -> Result<(Uuid, Uuid), ErrorApi> {
-    let empresa_id = parsear_uuid_segmento(company_id)?;
-    let factura_id = parsear_uuid_segmento(invoice_id)?;
-    Ok((empresa_id, factura_id))
+    ejecutar_emision(
+        estado,
+        ruta.empresa_id,
+        usuario_id,
+        ruta.documento_id,
+        clave,
+    )
+    .await
 }
 
 async fn ejecutar_emision(

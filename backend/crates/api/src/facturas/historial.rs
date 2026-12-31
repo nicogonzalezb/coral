@@ -1,4 +1,4 @@
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::NaiveDate;
@@ -12,13 +12,14 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::{EmpresaId, RutaDiferida};
 
-use super::acceso::{contexto_empresa, membresia_lectura, parsear_uuid_segmento};
+use super::acceso::membresia_lectura;
 use super::config_emision::exigir_token_historial;
-use super::consulta::{parsear_u32_query, responder_error};
+use super::consulta::parsear_u32_query;
 use super::errores::ErrorApi;
 use super::proveedor_api::error_proveedor_consulta;
-use super::solicitud::responder_resultado_ctx;
+use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 
 #[derive(Deserialize)]
 pub struct ParametrosHistorial {
@@ -60,33 +61,19 @@ pub struct PaginaHistorialRespuesta {
 pub async fn historial_proveedor(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path(company_id): Path<String>,
+    RutaDiferida(empresa): RutaDiferida<EmpresaId>,
     Query(params): Query<ParametrosHistorial>,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_empresa("historial_proveedor", &company_id, usuario.usuario_id) else {
-        return responder_error(
-            "historial_proveedor",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        )
-        .into_response();
+    let EmpresaId(empresa_id) = match empresa {
+        Ok(valor) => valor,
+        Err(rechazo) => return rechazo.into_response(),
     };
+    let ctx =
+        ContextoSolicitud::para_empresa("historial_proveedor", empresa_id, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
-        historial_proveedor_interno(estado, usuario.usuario_id, &company_id, params).await,
+        ejecutar_historial(estado, empresa_id, usuario.usuario_id, params).await,
     )
-}
-
-async fn historial_proveedor_interno(
-    estado: AppState,
-    usuario_id: Uuid,
-    company_id: &str,
-    params: ParametrosHistorial,
-) -> Result<(StatusCode, Response), ErrorApi> {
-    let empresa_id = parsear_uuid_segmento(company_id)?;
-    ejecutar_historial(estado, empresa_id, usuario_id, params).await
 }
 
 async fn ejecutar_historial(

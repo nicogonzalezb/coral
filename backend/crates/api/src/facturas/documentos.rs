@@ -13,15 +13,20 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::DocumentoEnEmpresa;
 
-use super::acceso::{contexto_factura, membresia_lectura, parsear_uuid_segmento};
-use super::consulta::responder_error;
+use super::acceso::membresia_lectura;
 use super::errores::ErrorApi;
 use super::proveedor_api::{
     error_proveedor_consulta, referencia_desde_factura, sanitizar_nombre_archivo,
     tipo_documento_desde_kind,
 };
-use super::solicitud::responder_resultado_ctx;
+use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
+
+#[derive(Deserialize)]
+pub struct RutaTipoDocumento {
+    kind: String,
+}
 
 #[derive(Deserialize)]
 pub struct ParametrosDescargaDocumento {
@@ -31,60 +36,35 @@ pub struct ParametrosDescargaDocumento {
 pub async fn descargar_documento(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, invoice_id, kind)): Path<(String, String, String)>,
+    ruta: DocumentoEnEmpresa,
+    Path(RutaTipoDocumento { kind }): Path<RutaTipoDocumento>,
     query: Result<Query<ParametrosDescargaDocumento>, QueryRejection>,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_factura(
-        "descargar_documento",
-        &company_id,
-        &invoice_id,
-        usuario.usuario_id,
-    ) else {
-        return responder_error(
-            "descargar_documento",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        )
-        .into_response();
-    };
+    let ctx = ContextoSolicitud::para_documento("descargar_documento", ruta, usuario.usuario_id);
     let params = query.ok().map(|Query(p)| p);
     responder_resultado_ctx(
         &ctx,
-        descargar_documento_interno(
-            estado,
-            usuario.usuario_id,
-            &company_id,
-            &invoice_id,
-            &kind,
-            params,
-        )
-        .await,
+        descargar_documento_interno(estado, usuario.usuario_id, ruta, &kind, params).await,
     )
 }
 
 async fn descargar_documento_interno(
     estado: AppState,
     usuario_id: Uuid,
-    company_id: &str,
-    invoice_id: &str,
+    ruta: DocumentoEnEmpresa,
     kind: &str,
     params: Option<ParametrosDescargaDocumento>,
 ) -> Result<(StatusCode, Response), ErrorApi> {
-    let (empresa_id, factura_id, tipo) = parsear_descarga(company_id, invoice_id, kind)?;
-    ejecutar_descarga(estado, empresa_id, usuario_id, factura_id, tipo, params).await
-}
-
-fn parsear_descarga(
-    company_id: &str,
-    invoice_id: &str,
-    kind: &str,
-) -> Result<(Uuid, Uuid, TipoDocumento), ErrorApi> {
-    let empresa_id = parsear_uuid_segmento(company_id)?;
-    let factura_id = parsear_uuid_segmento(invoice_id)?;
     let tipo = tipo_documento_desde_kind(kind)?;
-    Ok((empresa_id, factura_id, tipo))
+    ejecutar_descarga(
+        estado,
+        ruta.empresa_id,
+        usuario_id,
+        ruta.documento_id,
+        tipo,
+        params,
+    )
+    .await
 }
 
 async fn ejecutar_descarga(

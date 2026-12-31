@@ -9,19 +9,24 @@ use coral_infra::configuracion_emision::ConfiguracionEmision;
 use coral_infra::facturacion::{
     normalizar_track_id, EstadoDianDocumento, EstadoRemoto, ProveedorFacturacion,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::EmpresaId;
 
-use super::acceso::{contexto_empresa, membresia_lectura, parsear_uuid_segmento};
+use super::acceso::membresia_lectura;
 use super::config_emision::exigir_token_historial;
-use super::consulta::responder_error;
 use super::errores::ErrorApi;
 use super::proveedor_api::error_proveedor_consulta;
-use super::solicitud::responder_resultado_ctx;
+use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
+
+#[derive(Deserialize)]
+pub struct RutaTrackId {
+    track_id: String,
+}
 
 #[derive(Serialize)]
 pub struct EstadoDianRespuesta {
@@ -41,31 +46,22 @@ pub struct EstadoDianRespuesta {
 pub async fn estado_dian(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, track_id)): Path<(String, String)>,
+    EmpresaId(empresa_id): EmpresaId,
+    Path(RutaTrackId { track_id }): Path<RutaTrackId>,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_empresa("estado_dian", &company_id, usuario.usuario_id) else {
-        return responder_error(
-            "estado_dian",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        )
-        .into_response();
-    };
+    let ctx = ContextoSolicitud::para_empresa("estado_dian", empresa_id, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
-        estado_dian_interno(estado, usuario.usuario_id, &company_id, &track_id).await,
+        estado_dian_interno(estado, usuario.usuario_id, empresa_id, &track_id).await,
     )
 }
 
 async fn estado_dian_interno(
     estado: AppState,
     usuario_id: Uuid,
-    company_id: &str,
+    empresa_id: Uuid,
     track_id: &str,
 ) -> Result<(StatusCode, Response), ErrorApi> {
-    let empresa_id = parsear_uuid_segmento(company_id)?;
     membresia_lectura(&estado, usuario_id, empresa_id).await?;
     let config = cargar_config(&estado, empresa_id, usuario_id).await?;
     if config.ambiente != Ambiente::Produccion {

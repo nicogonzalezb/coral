@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use coral_domain::facturas::{ErrorCampo, EstadoFactura};
@@ -16,14 +16,14 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::DocumentoEnEmpresa;
 
-use super::acceso::{contexto_factura, membresia_escritura};
+use super::acceso::membresia_escritura;
 use super::config_emision::exigir_token_historial;
-use super::consulta::responder_error;
 use super::cuerpo::deserializar_cuerpo;
 use super::errores::ErrorApi;
 use super::proveedor_api::error_proveedor_consulta;
-use super::solicitud::responder_resultado_ctx;
+use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 
 const MAX_BYTES_CUERPO_CORREO: usize = 16 * 1024;
 
@@ -41,28 +41,20 @@ struct RespuestaReenvioCorreo {
 pub async fn reenviar_correo(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, invoice_id)): Path<(String, String)>,
+    ruta: DocumentoEnEmpresa,
     body: Body,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_factura(
-        "reenviar_correo",
-        &company_id,
-        &invoice_id,
-        usuario.usuario_id,
-    ) else {
-        return responder_error(
-            "reenviar_correo",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        )
-        .into_response();
-    };
-    let factura_id = ctx.factura_id.unwrap_or(Uuid::nil());
+    let ctx = ContextoSolicitud::para_documento("reenviar_correo", ruta, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
-        ejecutar_reenvio_correo(estado, ctx.empresa_id, usuario.usuario_id, factura_id, body).await,
+        ejecutar_reenvio_correo(
+            estado,
+            ruta.empresa_id,
+            usuario.usuario_id,
+            ruta.documento_id,
+            body,
+        )
+        .await,
     )
 }
 

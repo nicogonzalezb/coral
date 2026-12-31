@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use coral_domain::facturas::EstadoFactura;
@@ -13,15 +13,16 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::DocumentoEnEmpresa;
 use crate::titular::verificar_titular;
 
-use super::acceso::{contexto_factura, membresia_escritura, parsear_uuid_segmento};
+use super::acceso::membresia_escritura;
 use super::errores::ErrorApi;
 use super::evento_pendiente::registrar_evento_pendiente;
 use super::proveedor_api::{error_proveedor_consulta, referencia_desde_factura};
 use super::respuesta_factura::respuesta_factura;
 use super::resultado_emision::{mapear_autorizacion_conciliacion, mapear_rechazo_conciliacion};
-use super::solicitud::responder_resultado_ctx;
+use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 
 const DETALLE_ESTADO_CONCILIACION: &str = "La factura no se puede conciliar en su estado actual.";
 pub const DETALLE_ESTADO_CAMBIADO: &str =
@@ -42,39 +43,23 @@ const MENSAJE_NO_REGISTRADA_BLOQUEADA: &str =
 pub async fn conciliar_factura(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, invoice_id)): Path<(String, String)>,
+    ruta: DocumentoEnEmpresa,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_factura(
-        "conciliar_factura",
-        &company_id,
-        &invoice_id,
-        usuario.usuario_id,
-    ) else {
-        return super::consulta::responder_error(
-            "conciliar_factura",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        )
-        .into_response();
-    };
+    let ctx = ContextoSolicitud::para_documento("conciliar_factura", ruta, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
-        conciliar_factura_interno(estado, usuario.usuario_id, &company_id, &invoice_id).await,
+        conciliar_factura_interno(estado, usuario.usuario_id, ruta).await,
     )
 }
 
 async fn conciliar_factura_interno(
     estado: AppState,
     usuario_id: Uuid,
-    company_id: &str,
-    invoice_id: &str,
+    ruta: DocumentoEnEmpresa,
 ) -> Result<(StatusCode, Response), ErrorApi> {
-    let empresa_id = parsear_uuid_segmento(company_id)?;
-    let factura_id = parsear_uuid_segmento(invoice_id)?;
-    membresia_escritura(&estado, usuario_id, empresa_id).await?;
-    let caso = CasoPendiente::cargar(estado, empresa_id, usuario_id, factura_id).await?;
+    membresia_escritura(&estado, usuario_id, ruta.empresa_id).await?;
+    let caso =
+        CasoPendiente::cargar(estado, ruta.empresa_id, usuario_id, ruta.documento_id).await?;
     conciliar(caso).await
 }
 

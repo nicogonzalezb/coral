@@ -1781,4 +1781,191 @@ mod tests {
             .unwrap();
         assert_eq!(respuesta.status(), StatusCode::NOT_FOUND);
     }
+
+    fn app_con_token_valido() -> (Router, String) {
+        let (verificador, clave) = crear_verificador_y_clave();
+        let app = construir_router(
+            estado_prueba(
+                verificador,
+                RepositorioMembresiasFalso::con_datos(HashMap::new()),
+                ConfiguracionEmisionFalsa::sin_configuracion(),
+            ),
+            Vec::new(),
+        );
+        let token = firmar_token(&clave, Uuid::new_v4(), None, ahora_unix() + 300);
+        (app, token)
+    }
+
+    #[tokio::test]
+    async fn rutas_facturas_y_notas_priorizan_422_sobre_404_con_cuerpo_vacio() {
+        let (app, token) = app_con_token_valido();
+        let rutas = [
+            (Method::POST, "/companies/no-es-uuid/invoices"),
+            (Method::POST, "/companies/no-es-uuid/invoices/calculate"),
+            (Method::PATCH, "/companies/no-es-uuid/invoices/no-es-uuid"),
+            (
+                Method::POST,
+                "/companies/no-es-uuid/invoices/no-es-uuid/release",
+            ),
+            (
+                Method::POST,
+                "/companies/no-es-uuid/invoices/no-es-uuid/credit-notes",
+            ),
+            (
+                Method::PATCH,
+                "/companies/no-es-uuid/credit-notes/no-es-uuid",
+            ),
+            (
+                Method::POST,
+                "/companies/no-es-uuid/credit-notes/no-es-uuid/release",
+            ),
+            (
+                Method::POST,
+                "/companies/no-es-uuid/invoices/no-es-uuid/debit-notes",
+            ),
+            (
+                Method::PATCH,
+                "/companies/no-es-uuid/debit-notes/no-es-uuid",
+            ),
+            (
+                Method::POST,
+                "/companies/no-es-uuid/debit-notes/no-es-uuid/release",
+            ),
+        ];
+
+        for (method, uri) in rutas {
+            let respuesta = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method.clone())
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                respuesta.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{method} {uri} debio devolver 422"
+            );
+            let cuerpo = leer_json(respuesta).await;
+            assert_eq!(
+                cuerpo["code"],
+                json!("validation_failed"),
+                "{method} {uri} debio devolver validation_failed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rutas_facturas_priorizan_400_sobre_404_con_query_invalida() {
+        let (app, token) = app_con_token_valido();
+        let rutas = [
+            "/companies/no-es-uuid/invoices?limit=1&limit=2",
+            "/companies/no-es-uuid/invoices/provider-history?page=1&page=2",
+            "/companies/no-es-uuid/invoices/provider-status?number=1&number=2",
+            "/companies/no-es-uuid/invoices/provider-last?prefix=A&prefix=B",
+        ];
+
+        for uri in rutas {
+            let respuesta = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                respuesta.status(),
+                StatusCode::BAD_REQUEST,
+                "GET {uri} debio devolver 400"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rutas_facturas_devuelven_404_con_uuid_invalido_y_entrada_valida() {
+        let (app, token) = app_con_token_valido();
+
+        let respuesta_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/companies/no-es-uuid/invoices")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(respuesta_get.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            leer_json(respuesta_get).await,
+            json!({ "code": "not_found", "detail": "No encontrado." })
+        );
+
+        let respuesta_post = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/companies/no-es-uuid/invoices/no-es-uuid/release")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"reason":"motivo suficientemente largo"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(respuesta_post.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            leer_json(respuesta_post).await,
+            json!({ "code": "not_found", "detail": "No encontrado." })
+        );
+    }
+
+    #[tokio::test]
+    async fn rutas_facturas_preservan_400_de_path_con_utf8_invalido() {
+        let (app, token) = app_con_token_valido();
+        let empresa_id = Uuid::new_v4();
+        let documento_id = Uuid::new_v4();
+        let casos = [
+            (Method::GET, "/companies/%FF/invoices".to_owned()),
+            (
+                Method::GET,
+                format!("/companies/{empresa_id}/invoices/{documento_id}/documents/%FF"),
+            ),
+            (Method::POST, "/companies/%FF/invoices".to_owned()),
+            (
+                Method::PATCH,
+                format!("/companies/%FF/invoices/{documento_id}"),
+            ),
+        ];
+
+        for (method, uri) in casos {
+            let respuesta = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method.clone())
+                        .uri(&uri)
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                respuesta.status(),
+                StatusCode::BAD_REQUEST,
+                "{method} {uri} debio devolver 400"
+            );
+        }
+    }
 }

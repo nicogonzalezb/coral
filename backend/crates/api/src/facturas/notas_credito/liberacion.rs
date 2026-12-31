@@ -1,4 +1,4 @@
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use coral_domain::facturas::{ErrorCampo, EstadoFactura};
@@ -11,15 +11,15 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::{DocumentoEnEmpresa, RutaDiferida};
 
-use super::super::acceso::{contexto_factura, membresia_lectura, parsear_uuid_segmento};
-use super::super::consulta::responder_error;
+use super::super::acceso::membresia_lectura;
 use super::super::cuerpo::JsonCuerpo;
 use super::super::errores::ErrorApi;
 use super::super::resultado_emision::{
     mapear_autorizacion_conciliacion, mapear_rechazo_conciliacion,
 };
-use super::super::solicitud::responder_resultado_ctx;
+use super::super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 use super::conciliacion::CasoPendienteNotaCredito;
 
 const MOTIVO_MINIMO: usize = 10;
@@ -38,30 +38,21 @@ pub struct SolicitudLiberacionNotaCredito {
 pub async fn liberar_nota_credito(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, credit_note_id)): Path<(String, String)>,
+    RutaDiferida(ruta): RutaDiferida<DocumentoEnEmpresa>,
     JsonCuerpo(solicitud): JsonCuerpo<SolicitudLiberacionNotaCredito>,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_factura(
-        "liberar_nota_credito",
-        &company_id,
-        &credit_note_id,
-        usuario.usuario_id,
-    ) else {
-        return responder_error(
-            "liberar_nota_credito",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        );
+    let ruta = match ruta {
+        Ok(valor) => valor,
+        Err(rechazo) => return rechazo.into_response(),
     };
+    let ctx = ContextoSolicitud::para_documento("liberar_nota_credito", ruta, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
         liberar_interno(
             estado,
             usuario.usuario_id,
-            &company_id,
-            &credit_note_id,
+            ruta.empresa_id,
+            ruta.documento_id,
             solicitud,
         )
         .await,
@@ -71,12 +62,10 @@ pub async fn liberar_nota_credito(
 async fn liberar_interno(
     estado: AppState,
     usuario_id: Uuid,
-    company_id: &str,
-    credit_note_id: &str,
+    empresa_id: Uuid,
+    nota_credito_id: Uuid,
     solicitud: SolicitudLiberacionNotaCredito,
 ) -> Result<(StatusCode, Response), ErrorApi> {
-    let empresa_id = parsear_uuid_segmento(company_id)?;
-    let nota_credito_id = parsear_uuid_segmento(credit_note_id)?;
     if membresia_lectura(&estado, usuario_id, empresa_id).await? != RolEmpresa::Admin {
         return Err(ErrorApi::Prohibido);
     }

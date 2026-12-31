@@ -1,4 +1,4 @@
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use coral_domain::facturas::{ErrorCampo, EstadoFactura};
@@ -11,14 +11,14 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::{DocumentoEnEmpresa, RutaDiferida};
 
-use super::acceso::{contexto_factura, membresia_lectura, parsear_uuid_segmento};
+use super::acceso::membresia_lectura;
 use super::conciliacion::CasoPendiente;
-use super::consulta::responder_error;
 use super::cuerpo::JsonCuerpo;
 use super::errores::ErrorApi;
 use super::resultado_emision::{mapear_autorizacion_conciliacion, mapear_rechazo_conciliacion};
-use super::solicitud::responder_resultado_ctx;
+use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 
 const MOTIVO_MINIMO: usize = 10;
 const MOTIVO_MAXIMO: usize = 500;
@@ -36,51 +36,32 @@ pub struct SolicitudLiberacion {
 pub async fn liberar_factura(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, invoice_id)): Path<(String, String)>,
+    RutaDiferida(ruta): RutaDiferida<DocumentoEnEmpresa>,
     JsonCuerpo(solicitud): JsonCuerpo<SolicitudLiberacion>,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_factura(
-        "liberar_factura",
-        &company_id,
-        &invoice_id,
-        usuario.usuario_id,
-    ) else {
-        return responder_error(
-            "liberar_factura",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        )
-        .into_response();
+    let ruta = match ruta {
+        Ok(valor) => valor,
+        Err(rechazo) => return rechazo.into_response(),
     };
+    let ctx = ContextoSolicitud::para_documento("liberar_factura", ruta, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
-        liberar_interno(
-            estado,
-            usuario.usuario_id,
-            &company_id,
-            &invoice_id,
-            solicitud,
-        )
-        .await,
+        liberar_interno(estado, usuario.usuario_id, ruta, solicitud).await,
     )
 }
 
 async fn liberar_interno(
     estado: AppState,
     usuario_id: Uuid,
-    company_id: &str,
-    invoice_id: &str,
+    ruta: DocumentoEnEmpresa,
     solicitud: SolicitudLiberacion,
 ) -> Result<(StatusCode, Response), ErrorApi> {
-    let empresa_id = parsear_uuid_segmento(company_id)?;
-    let factura_id = parsear_uuid_segmento(invoice_id)?;
-    if membresia_lectura(&estado, usuario_id, empresa_id).await? != RolEmpresa::Admin {
+    if membresia_lectura(&estado, usuario_id, ruta.empresa_id).await? != RolEmpresa::Admin {
         return Err(ErrorApi::Prohibido);
     }
     let motivo = validar_motivo(&solicitud.reason)?;
-    let caso = CasoPendiente::cargar(estado, empresa_id, usuario_id, factura_id).await?;
+    let caso =
+        CasoPendiente::cargar(estado, ruta.empresa_id, usuario_id, ruta.documento_id).await?;
     exigir_envio_liberable(&caso)?;
     liberar_o_aplicar_respuesta(caso, &motivo).await
 }

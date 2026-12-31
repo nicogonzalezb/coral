@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use coral_domain::facturas::ErrorCampo;
@@ -13,13 +13,13 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::EmpresaId;
 
-use super::acceso::{contexto_empresa, membresia_lectura, parsear_uuid_segmento};
+use super::acceso::membresia_lectura;
 use super::config_emision::exigir_token_historial;
-use super::consulta::responder_error;
 use super::errores::ErrorApi;
 use super::proveedor_api::error_proveedor_consulta;
-use super::solicitud::responder_resultado_ctx;
+use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 
 #[derive(Deserialize)]
 pub struct ParametrosMotivosCorreccion {
@@ -43,37 +43,27 @@ pub struct MotivosCorreccionRespuesta {
 pub async fn motivos_correccion(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path(company_id): Path<String>,
+    EmpresaId(empresa_id): EmpresaId,
     query: Result<Query<ParametrosMotivosCorreccion>, QueryRejection>,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_empresa(
+    let ctx = ContextoSolicitud::para_empresa(
         "motivos_correccion_catalogo",
-        &company_id,
+        empresa_id,
         usuario.usuario_id,
-    ) else {
-        return responder_error(
-            "motivos_correccion_catalogo",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        )
-        .into_response();
-    };
+    );
     let params = query.ok().map(|Query(p)| p);
     responder_resultado_ctx(
         &ctx,
-        motivos_correccion_interno(estado, usuario.usuario_id, &company_id, params).await,
+        motivos_correccion_interno(estado, usuario.usuario_id, empresa_id, params).await,
     )
 }
 
 async fn motivos_correccion_interno(
     estado: AppState,
     usuario_id: Uuid,
-    company_id: &str,
+    empresa_id: Uuid,
     params: Option<ParametrosMotivosCorreccion>,
 ) -> Result<(StatusCode, Response), ErrorApi> {
-    let empresa_id = parsear_uuid_segmento(company_id)?;
     membresia_lectura(&estado, usuario_id, empresa_id).await?;
     let Some(params) = params else {
         return Err(error_document_id());

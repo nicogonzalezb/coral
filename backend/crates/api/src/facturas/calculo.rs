@@ -1,49 +1,44 @@
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use coral_domain::facturas::{
     calcular_totales_documento, totales_a_front, validar_borrador, Borrador, TotalesFront,
 };
+use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::{EmpresaId, RutaDiferida};
 
-use super::acceso::{contexto_empresa, membresia_lectura, parsear_uuid_segmento};
-use super::consulta::responder_error;
+use super::acceso::membresia_lectura;
 use super::cuerpo::JsonCuerpo;
 use super::errores::ErrorApi;
-use super::solicitud::responder_resultado_ctx;
+use super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 
 pub async fn calcular_totales(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path(company_id): Path<String>,
+    RutaDiferida(empresa): RutaDiferida<EmpresaId>,
     JsonCuerpo(borrador): JsonCuerpo<Borrador>,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_empresa("calcular_factura", &company_id, usuario.usuario_id) else {
-        return responder_error(
-            "calcular_factura",
-            uuid::Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        )
-        .into_response();
+    let EmpresaId(empresa_id) = match empresa {
+        Ok(valor) => valor,
+        Err(rechazo) => return rechazo.into_response(),
     };
+    let ctx = ContextoSolicitud::para_empresa("calcular_factura", empresa_id, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
-        calcular_totales_interno(estado, usuario.usuario_id, &company_id, borrador).await,
+        calcular_totales_interno(estado, usuario.usuario_id, empresa_id, borrador).await,
     )
 }
 
 async fn calcular_totales_interno(
     estado: AppState,
-    usuario_id: uuid::Uuid,
-    company_id: &str,
+    usuario_id: Uuid,
+    empresa_id: Uuid,
     borrador: Borrador,
 ) -> Result<(StatusCode, Response), ErrorApi> {
-    let empresa_id = parsear_uuid_segmento(company_id)?;
     membresia_lectura(&estado, usuario_id, empresa_id).await?;
     calcular_borrador(borrador).await
 }

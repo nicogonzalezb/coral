@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
@@ -22,16 +22,16 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::ExtractorUsuario;
+use crate::extractores::DocumentoEnEmpresa;
 use crate::titular::verificar_titular;
 
-use super::super::acceso::{contexto_factura, membresia_escritura, parsear_uuid_segmento};
+use super::super::acceso::membresia_escritura;
 use super::super::config_emision::exigir_config_emision_nota_credito;
-use super::super::consulta::responder_error;
 use super::super::errores::ErrorApi;
 use super::super::idempotencia::leer_clave_idempotencia;
 use super::super::proveedor_api::{error_proveedor_emision, error_titular_emision};
 use super::super::resultado_emision::mapear_resultado_emision;
-use super::super::solicitud::responder_resultado_ctx;
+use super::super::solicitud::{responder_resultado_ctx, ContextoSolicitud};
 use super::conciliacion::{registrar_evento_pendiente_nota, DETALLE_ESTADO_CAMBIADO_NOTA};
 use super::respuestas::respuesta_nota_credito;
 
@@ -51,30 +51,17 @@ const DETALLE_EXCEDE_SALDO: &str =
 pub async fn emitir_nota_credito(
     State(estado): State<AppState>,
     ExtractorUsuario(usuario): ExtractorUsuario,
-    Path((company_id, credit_note_id)): Path<(String, String)>,
+    ruta: DocumentoEnEmpresa,
     cabeceras: HeaderMap,
 ) -> impl IntoResponse {
-    let Some(ctx) = contexto_factura(
-        "emitir_nota_credito",
-        &company_id,
-        &credit_note_id,
-        usuario.usuario_id,
-    ) else {
-        return responder_error(
-            "emitir_nota_credito",
-            Uuid::nil(),
-            None,
-            usuario.usuario_id,
-            ErrorApi::no_encontrado(),
-        );
-    };
+    let ctx = ContextoSolicitud::para_documento("emitir_nota_credito", ruta, usuario.usuario_id);
     responder_resultado_ctx(
         &ctx,
         emitir_nota_credito_interno(
             estado,
             usuario.usuario_id,
-            &company_id,
-            &credit_note_id,
+            ruta.empresa_id,
+            ruta.documento_id,
             &cabeceras,
         )
         .await,
@@ -84,13 +71,11 @@ pub async fn emitir_nota_credito(
 async fn emitir_nota_credito_interno(
     estado: AppState,
     usuario_id: Uuid,
-    company_id: &str,
-    credit_note_id: &str,
+    empresa_id: Uuid,
+    nota_credito_id: Uuid,
     cabeceras: &HeaderMap,
 ) -> Result<(StatusCode, Response), ErrorApi> {
     let clave = leer_clave_idempotencia(cabeceras)?;
-    let empresa_id = parsear_uuid_segmento(company_id)?;
-    let nota_credito_id = parsear_uuid_segmento(credit_note_id)?;
     ejecutar_emision(estado, empresa_id, usuario_id, nota_credito_id, clave).await
 }
 
