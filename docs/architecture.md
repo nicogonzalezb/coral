@@ -28,6 +28,8 @@ Varios usuarios por empresa, con roles.
 
 El certificado, su clave y las credenciales del proveedor se guardan cifrados en la base de datos. La llave de cifrado viene del entorno y nunca se guarda en la base.
 
+La excepción es el token de Casa de Software de Matías: es un secreto de la instalación, no de una empresa, y vive solo en las variables de entorno del servidor, una por ambiente. No se copia a la base, al repositorio ni a la imagen. Ver [modelos de conexión](modelos-conexion-matias.md).
+
 ## Proveedor de facturación
 
 El proveedor va detrás de un adaptador en `crates/infra`. Matías es el primero, no el único.

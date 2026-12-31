@@ -6,6 +6,7 @@ use super::super::ErrorProveedor;
 
 const REDACTADO: &str = "[REDACTADO]";
 
+#[derive(Clone)]
 struct ValorSecreto(String);
 
 impl ValorSecreto {
@@ -26,7 +27,7 @@ impl Drop for ValorSecreto {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TokenMatias(ValorSecreto);
 
 impl TokenMatias {

@@ -1,7 +1,9 @@
 mod cache_catalogo;
+mod casa_software;
 mod catalogos;
 mod cliente;
 mod correo;
+mod credenciales_plataforma;
 mod documentos;
 mod estado_dian;
 mod estado_interno;
@@ -16,6 +18,8 @@ mod token;
 mod transporte;
 mod ultimo_documento;
 
+pub use casa_software::AdaptadorCasaSoftware;
+pub use credenciales_plataforma::CredencialesCasaSoftware;
 pub use fabrica::FabricaProveedorMatias;
 
 #[cfg(any(test, feature = "pruebas"))]

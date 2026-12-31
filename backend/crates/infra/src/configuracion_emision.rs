@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::db::iniciar_tx_tenant;
 use crate::error::InfraError;
+use crate::facturacion::DisponibilidadCasaSoftware;
 
 #[async_trait]
 pub trait RepositorioConfiguracionEmision: Send + Sync {
@@ -19,11 +20,20 @@ pub trait RepositorioConfiguracionEmision: Send + Sync {
 #[derive(Clone)]
 pub struct PostgresRepositorioConfiguracionEmision {
     pool: PgPool,
+    casa_software: DisponibilidadCasaSoftware,
 }
 
 impl PostgresRepositorioConfiguracionEmision {
     pub fn nuevo(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            casa_software: DisponibilidadCasaSoftware::default(),
+        }
+    }
+
+    pub fn con_casa_software(mut self, casa_software: DisponibilidadCasaSoftware) -> Self {
+        self.casa_software = casa_software;
+        self
     }
 }
 
@@ -34,7 +44,8 @@ impl RepositorioConfiguracionEmision for PostgresRepositorioConfiguracionEmision
         empresa_id: Uuid,
         usuario_id: Uuid,
     ) -> Result<Option<ConfiguracionEmision>, InfraError> {
-        cargar_configuracion_emision(&self.pool, empresa_id, usuario_id).await
+        let config = cargar_configuracion_emision(&self.pool, empresa_id, usuario_id).await?;
+        Ok(config.map(|config| config.con_casa_software(self.casa_software)))
     }
 }
 
@@ -60,6 +71,25 @@ pub struct ConfiguracionEmision {
     pub resolucion_nota_credito: Option<ResolucionEmpresa>,
     pub resolucion_nota_debito: Option<ResolucionEmpresa>,
     pub tiene_token_matias: bool,
+    pub modo_casa_software: bool,
+    pub casa_software_disponible: bool,
+}
+
+impl ConfiguracionEmision {
+    pub fn con_casa_software(mut self, disponibilidad: DisponibilidadCasaSoftware) -> Self {
+        self.casa_software_disponible = disponibilidad.para(self.ambiente);
+        self
+    }
+
+    pub fn casa_software_conectada(&self) -> bool {
+        self.modo_casa_software
+            && self.casa_software_disponible
+            && self.matias_client_uuid.is_some()
+    }
+
+    pub fn tiene_conexion_matias(&self) -> bool {
+        self.tiene_token_matias || self.casa_software_conectada()
+    }
 }
 
 pub async fn cargar_configuracion_emision(
@@ -85,7 +115,8 @@ async fn consultar_empresa_emision(
     empresa_id: Uuid,
 ) -> Result<Option<sqlx::postgres::PgRow>, InfraError> {
     sqlx::query(
-        "SELECT e.nit, e.dv, e.razon_social, e.ambiente, e.matias_client_uuid,
+        "SELECT e.nit, e.dv, e.razon_social, e.ambiente, e.matias_client_uuid, e.matias_conexion_modo,
+                e.matias_aprovisionamiento_estado,
                 e.resolucion_numero, e.resolucion_prefijo,
                 e.resolucion_rango_desde, e.resolucion_rango_hasta,
                 e.resolucion_fecha_desde, e.resolucion_fecha_hasta,
@@ -159,6 +190,9 @@ fn mapear_configuracion(
         resolucion_nota_credito,
         resolucion_nota_debito,
         tiene_token_matias: fila.try_get("tiene_token_matias")?,
+        modo_casa_software: fila.try_get::<String, _>("matias_conexion_modo")? == "casa_software"
+            && fila.try_get::<String, _>("matias_aprovisionamiento_estado")? == "conectado",
+        casa_software_disponible: false,
     })
 }
 

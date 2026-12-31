@@ -1,3 +1,4 @@
+mod aprovisionamiento;
 mod auditoria;
 pub(crate) use auditoria::registrar_liberacion_en_auditoria;
 mod emisiones;
@@ -13,8 +14,10 @@ use uuid::Uuid;
 
 use crate::db::{bloquear_emisiones_de_empresa, iniciar_tx_tenant};
 use crate::error::InfraError;
+use crate::facturacion::DisponibilidadCasaSoftware;
 use crate::secretos::AlmacenSecretosPostgres;
 
+pub use aprovisionamiento::{InicioAprovisionamiento, Intento, ResultadoAprovisionamiento};
 pub use auditoria::{AccionAuditada, TipoActor};
 
 #[derive(Debug, Error)]
@@ -43,6 +46,10 @@ pub enum ErrorAdministracion {
     TokenPresente,
     #[error("el ambiente del token no coincide con el de la empresa")]
     AmbienteTokenDistinto,
+    #[error("Casa de Software no esta configurada para el ambiente de la empresa")]
+    CasaSoftwareNoDisponible,
+    #[error("la operacion se interrumpio antes de terminar")]
+    TareaInterrumpida,
     #[error(transparent)]
     Infra(#[from] InfraError),
 }
@@ -69,11 +76,21 @@ impl From<sqlx::Error> for ErrorAdministracion {
 pub struct RepositorioAdministracion {
     pool: PgPool,
     almacen: AlmacenSecretosPostgres,
+    casa_software: DisponibilidadCasaSoftware,
 }
 
 impl RepositorioAdministracion {
     pub fn nuevo(pool: PgPool, almacen: AlmacenSecretosPostgres) -> Self {
-        Self { pool, almacen }
+        Self {
+            pool,
+            almacen,
+            casa_software: DisponibilidadCasaSoftware::default(),
+        }
+    }
+
+    pub fn con_casa_software(mut self, casa_software: DisponibilidadCasaSoftware) -> Self {
+        self.casa_software = casa_software;
+        self
     }
 
     async fn iniciar_como_admin(

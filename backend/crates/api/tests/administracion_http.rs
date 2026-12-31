@@ -104,6 +104,7 @@ impl Instalacion {
                 almacen_pruebas(&bases),
             )),
             bootstrap_admin_id: Some(inicial),
+            casa_software: None,
         });
         estado.espera_liberacion = espera;
         let (base, _servidor) = servir(estado, Vec::new()).await;
@@ -538,7 +539,16 @@ async fn el_token_se_guarda_cifrado_y_nunca_se_devuelve_ni_se_registra() {
     let (_, vacio) = instalacion.pedir(inicial, Method::GET, &ruta, None).await;
     assert_eq!(
         vacio,
-        json!({ "configured": false, "environment": null, "updated_at": null })
+        json!({
+            "configured": false,
+            "environment": null,
+            "updated_at": null,
+            "connection_mode": "manual",
+            "casa_software_available": false,
+            "provisioning_status": "no_aplica",
+            "provisioning_error_code": null,
+            "has_client_uuid": false
+        })
     );
 
     let (estado, cuerpo) = instalacion

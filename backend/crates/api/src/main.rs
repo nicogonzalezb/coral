@@ -1,14 +1,14 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use coral_api::administracion::Administracion;
+use coral_api::administracion::{Administracion, ServicioCasaSoftware};
 use coral_api::app::{construir_router_con_estaticos, AppState, ESPERA_LIBERACION};
 use coral_api::auth::VerificadorJwt;
 use coral_api::config::Configuracion;
 use coral_infra::administracion::RepositorioAdministracion;
 use coral_infra::configuracion_emision::PostgresRepositorioConfiguracionEmision;
 use coral_infra::db::crear_pool;
-use coral_infra::facturacion::FabricaProveedorMatias;
+use coral_infra::facturacion::{CredencialesCasaSoftware, FabricaProveedorMatias};
 use coral_infra::facturas::{
     RepositorioFacturasPostgres, RepositorioNotasCreditoPostgres, RepositorioNotasDebitoPostgres,
 };
@@ -58,15 +58,23 @@ async fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
     let facturas = Arc::new(RepositorioFacturasPostgres::nuevo(pool.clone()));
     let notas_credito = Arc::new(RepositorioNotasCreditoPostgres::nuevo(pool.clone()));
     let notas_debito = Arc::new(RepositorioNotasDebitoPostgres::nuevo(pool.clone()));
-    let fabrica_proveedor = Arc::new(FabricaProveedorMatias::nuevo(pool.clone(), almacen));
-    let configuracion_emision =
-        Arc::new(PostgresRepositorioConfiguracionEmision::nuevo(pool.clone()));
+    let credenciales = CredencialesCasaSoftware::desde_entorno();
+    let casa_software = credenciales.disponibilidad();
+    let fabrica =
+        FabricaProveedorMatias::nuevo(pool.clone(), almacen).con_casa_software(credenciales);
+    let servicio_casa_software = ServicioCasaSoftware::nuevo(Arc::new(fabrica.aprovisionador()));
+    let fabrica_proveedor = Arc::new(fabrica);
+    let configuracion_emision = Arc::new(
+        PostgresRepositorioConfiguracionEmision::nuevo(pool.clone())
+            .con_casa_software(casa_software),
+    );
     let administracion = Administracion {
-        repositorio: Arc::new(RepositorioAdministracion::nuevo(
-            pool,
-            almacen_administracion,
-        )),
+        repositorio: Arc::new(
+            RepositorioAdministracion::nuevo(pool, almacen_administracion)
+                .con_casa_software(casa_software),
+        ),
         bootstrap_admin_id: config.bootstrap_admin_id,
+        casa_software: Some(servicio_casa_software),
     };
 
     let estado = AppState {

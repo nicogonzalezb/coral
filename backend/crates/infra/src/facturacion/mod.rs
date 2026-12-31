@@ -1,7 +1,12 @@
+mod aprovisionamiento;
 mod errores;
 
 pub mod matias;
 
+pub use aprovisionamiento::{
+    AprovisionadorMatias, DisponibilidadCasaSoftware, ErrorCasaSoftware, SolicitudSubcuenta,
+    Subcuenta,
+};
 pub use errores::ErrorProveedor;
 
 use std::collections::HashSet;
@@ -758,4 +763,6 @@ pub trait FabricaProveedor: Send + Sync {
     ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor>;
 }
 
-pub use matias::{parece_secreto, FabricaProveedorMatias};
+pub use matias::{
+    parece_secreto, AdaptadorCasaSoftware, CredencialesCasaSoftware, FabricaProveedorMatias,
+};

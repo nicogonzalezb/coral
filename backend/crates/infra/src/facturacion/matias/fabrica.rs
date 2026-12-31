@@ -1,40 +1,121 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use coral_domain::TipoSecreto;
+use coral_domain::{Ambiente, TipoSecreto};
 use sqlx::PgPool;
 use uuid::Uuid;
 use zeroize::Zeroize;
 
-use crate::configuracion_emision::cargar_configuracion_emision;
+use crate::configuracion_emision::{cargar_configuracion_emision, ConfiguracionEmision};
 use crate::secretos::AlmacenSecretosPostgres;
 
 use super::super::{ErrorProveedor, FabricaProveedor, ProveedorFacturacion, TokenCandidato};
 use super::cache_catalogo::CacheCatalogosMatias;
 use super::cliente::ClienteMatias;
 
-const ENV_URL_PRODUCCION: &str = "CORAL_MATIAS_URL_PRODUCCION";
+use super::casa_software::AdaptadorCasaSoftware;
+use super::credenciales_plataforma::CredencialesCasaSoftware;
 use super::limite::LimitadorMatias;
 use super::token::TokenMatias;
+
+const ENV_URL_PRODUCCION: &str = "CORAL_MATIAS_URL_PRODUCCION";
+
+#[derive(Clone)]
+pub(super) struct ConexionMatias {
+    limitador: LimitadorMatias,
+    catalogos: Arc<tokio::sync::Mutex<CacheCatalogosMatias>>,
+    url_produccion: Option<String>,
+    #[cfg(any(test, feature = "pruebas"))]
+    pruebas: Option<(String, std::time::Duration)>,
+}
+
+impl ConexionMatias {
+    pub(super) fn cliente(
+        &self,
+        ambiente: Ambiente,
+        empresa_id: Uuid,
+        token: TokenMatias,
+        client_uuid: Option<String>,
+    ) -> Result<ClienteMatias, ErrorProveedor> {
+        #[cfg(any(test, feature = "pruebas"))]
+        if let Some((url, timeout)) = &self.pruebas {
+            return ClienteMatias::nuevo(
+                Ambiente::Habilitacion,
+                empresa_id,
+                token,
+                client_uuid,
+                self.limitador.clone(),
+                Arc::clone(&self.catalogos),
+                None,
+            )?
+            .con_base_para_pruebas(url, *timeout)
+            .map(|cliente| cliente.con_ambiente_para_pruebas(ambiente));
+        }
+        ClienteMatias::nuevo(
+            ambiente,
+            empresa_id,
+            token,
+            client_uuid,
+            self.limitador.clone(),
+            Arc::clone(&self.catalogos),
+            self.url_produccion.as_deref(),
+        )
+    }
+}
 
 pub struct FabricaProveedorMatias {
     pool: PgPool,
     almacen: AlmacenSecretosPostgres,
-    limitador: LimitadorMatias,
-    catalogos: Arc<tokio::sync::Mutex<CacheCatalogosMatias>>,
-    url_produccion: Option<String>,
+    conexion: ConexionMatias,
+    casa_software: Arc<CredencialesCasaSoftware>,
 }
 
 impl FabricaProveedorMatias {
     pub fn nuevo(pool: PgPool, almacen: AlmacenSecretosPostgres) -> Self {
-        let url_produccion = std::env::var(ENV_URL_PRODUCCION).ok();
         Self {
             pool,
             almacen,
-            limitador: LimitadorMatias::nuevo(),
-            catalogos: Arc::new(tokio::sync::Mutex::new(CacheCatalogosMatias::default())),
-            url_produccion,
+            conexion: ConexionMatias {
+                limitador: LimitadorMatias::nuevo(),
+                catalogos: Arc::new(tokio::sync::Mutex::new(CacheCatalogosMatias::default())),
+                url_produccion: std::env::var(ENV_URL_PRODUCCION).ok(),
+                #[cfg(any(test, feature = "pruebas"))]
+                pruebas: None,
+            },
+            casa_software: Arc::new(CredencialesCasaSoftware::default()),
         }
+    }
+
+    pub fn con_casa_software(mut self, credenciales: CredencialesCasaSoftware) -> Self {
+        self.casa_software = Arc::new(credenciales);
+        self
+    }
+
+    #[cfg(any(test, feature = "pruebas"))]
+    pub fn con_url_para_pruebas(mut self, url: &str, timeout: std::time::Duration) -> Self {
+        self.conexion.pruebas = Some((url.to_owned(), timeout));
+        self
+    }
+
+    pub fn aprovisionador(&self) -> AdaptadorCasaSoftware {
+        AdaptadorCasaSoftware::nuevo(Arc::clone(&self.casa_software), self.conexion.clone())
+    }
+
+    async fn token_para(
+        &self,
+        empresa_id: Uuid,
+        config: &ConfiguracionEmision,
+    ) -> Result<TokenMatias, ErrorProveedor> {
+        if config.tiene_token_matias {
+            return leer_token(&self.almacen, empresa_id).await;
+        }
+        if !config.casa_software_conectada() {
+            return Err(ErrorProveedor::TokenFaltante);
+        }
+        self.casa_software
+            .para(config.ambiente)
+            .map(|credencial| credencial.token.clone())
+            .ok_or(ErrorProveedor::TokenFaltante)
     }
 }
 
@@ -45,10 +126,16 @@ impl FabricaProveedor for FabricaProveedorMatias {
         empresa_id: Uuid,
         usuario_id: Uuid,
     ) -> Result<Arc<dyn ProveedorFacturacion>, ErrorProveedor> {
-        let config = config_empresa(&self.pool, empresa_id, usuario_id).await?;
-        exigir_token_matias(&config)?;
-        let token = leer_token(&self.almacen, empresa_id).await?;
-        let cliente = armar_cliente(self, empresa_id, &config, token)?;
+        let config = config_empresa(&self.pool, empresa_id, usuario_id)
+            .await?
+            .con_casa_software(self.casa_software.disponibilidad());
+        let token = self.token_para(empresa_id, &config).await?;
+        let cliente = self.conexion.cliente(
+            config.ambiente,
+            empresa_id,
+            token,
+            config.matias_client_uuid.clone(),
+        )?;
         log_proveedor_listo(empresa_id, &config);
         Ok(Arc::new(cliente))
     }
@@ -60,14 +147,11 @@ impl FabricaProveedor for FabricaProveedorMatias {
         let token = std::str::from_utf8(candidato.token)
             .map_err(|_| ErrorProveedor::TokenInvalido)
             .and_then(TokenMatias::nuevo)?;
-        let cliente = ClienteMatias::nuevo(
+        let cliente = self.conexion.cliente(
             candidato.ambiente,
             candidato.empresa_id,
             token,
             candidato.client_uuid,
-            self.limitador.clone(),
-            Arc::clone(&self.catalogos),
-            self.url_produccion.as_deref(),
         )?;
         Ok(Arc::new(cliente))
     }
@@ -77,7 +161,7 @@ async fn config_empresa(
     pool: &PgPool,
     empresa_id: Uuid,
     usuario_id: Uuid,
-) -> Result<crate::configuracion_emision::ConfiguracionEmision, ErrorProveedor> {
+) -> Result<ConfiguracionEmision, ErrorProveedor> {
     cargar_configuracion_emision(pool, empresa_id, usuario_id)
         .await
         .map_err(|_| ErrorProveedor::NoDisponible)?
@@ -86,41 +170,12 @@ async fn config_empresa(
         ))
 }
 
-fn exigir_token_matias(
-    config: &crate::configuracion_emision::ConfiguracionEmision,
-) -> Result<(), ErrorProveedor> {
-    if config.tiene_token_matias {
-        Ok(())
-    } else {
-        Err(ErrorProveedor::TokenFaltante)
-    }
-}
-
-fn armar_cliente(
-    fabrica: &FabricaProveedorMatias,
-    empresa_id: Uuid,
-    config: &crate::configuracion_emision::ConfiguracionEmision,
-    token: TokenMatias,
-) -> Result<ClienteMatias, ErrorProveedor> {
-    ClienteMatias::nuevo(
-        config.ambiente,
-        empresa_id,
-        token,
-        config.matias_client_uuid.clone(),
-        fabrica.limitador.clone(),
-        Arc::clone(&fabrica.catalogos),
-        fabrica.url_produccion.as_deref(),
-    )
-}
-
-fn log_proveedor_listo(
-    empresa_id: Uuid,
-    config: &crate::configuracion_emision::ConfiguracionEmision,
-) {
+fn log_proveedor_listo(empresa_id: Uuid, config: &ConfiguracionEmision) {
     tracing::info!(
         operacion = "fabrica_proveedor_matias",
         empresa_id = %empresa_id,
         ambiente = config.ambiente.como_db(),
+        casa_software = !config.tiene_token_matias,
         "proveedor de facturación listo para empresa"
     );
 }

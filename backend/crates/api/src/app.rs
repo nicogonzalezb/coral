@@ -96,7 +96,7 @@ async fn banderas_configuracion_emision(
         .cargar(empresa_id, usuario_id)
         .await?
     {
-        Some(config) => Ok((config.tiene_token_matias, config.resolucion.is_some())),
+        Some(config) => Ok((config.tiene_conexion_matias(), config.resolucion.is_some())),
         None => Ok((false, false)),
     }
 }
@@ -801,6 +801,8 @@ mod tests {
             resolucion_nota_credito: None,
             resolucion_nota_debito: None,
             tiene_token_matias: true,
+            modo_casa_software: false,
+            casa_software_disponible: false,
         }
     }
 
@@ -816,6 +818,8 @@ mod tests {
             resolucion_nota_credito: None,
             resolucion_nota_debito: None,
             tiene_token_matias: true,
+            modo_casa_software: false,
+            casa_software_disponible: false,
         }
     }
 

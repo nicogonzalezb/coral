@@ -8,7 +8,7 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 - `company_id` y `user_id` son UUID. El servidor valida membresía y rol en cada llamada.
 - Enums: `environment` = `sandbox` | `production`; `role` = `admin` | `facturador`; `tax_percent` = `"0"` | `"5"` | `"19"`; estado de factura = `draft` | `queued` | `submitting` | `authorized` | `rejected` | `unknown` | `validation_error` (ver «Estados de factura»).
 - Errores de administración: `{"code": "...", "detail": "..."}`. En `validation_failed`, `detail` es una lista `{loc, msg, allowed?}`.
-- Códigos: `unauthenticated`, `auth_unavailable`, `forbidden`, `not_found`, `validation_failed`, `bootstrap_not_allowed`, `company_already_exists`, `nit_in_use`, `nit_locked`, `environment_locked`, `token_must_be_removed`, `token_environment_mismatch`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `invoices_in_flight`, `user_already_member`, `last_active_admin`, `internal_error`.
+- Códigos: `unauthenticated`, `auth_unavailable`, `forbidden`, `not_found`, `validation_failed`, `bootstrap_not_allowed`, `company_already_exists`, `nit_in_use`, `nit_locked`, `environment_locked`, `token_must_be_removed`, `token_environment_mismatch`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `casa_software_unavailable`, `invoices_in_flight`, `user_already_member`, `last_active_admin`, `internal_error`.
 - Las rutas de facturas responden igual: `{"code": "...", "detail": "..."}`; en `validation_failed`, `detail` es la lista de campos.
 - Códigos de facturas: `not_found`, `forbidden`, `validation_failed`, `invalid_state`, `invoice_not_editable`, `content_locked`, `invoice_not_issuable`, `invoice_outdated`, `invoice_state_changed`, `emission_in_progress`, `idempotency_key_required`, `idempotency_key_invalid`, `idempotency_key_reused`, `provider_token_missing`, `provider_config_incomplete`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `internal_error`.
 
@@ -24,8 +24,9 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 | `listar_usuarios` | `GET /companies/{company_id}/users` | — | `{items: [Usuario]}` | admin | no |
 | `agregar_usuario` | `POST /companies/{company_id}/users` | `{user_id, role, email?, name?}` | Usuario | admin | sí |
 | `cambiar_usuario` | `PATCH /companies/{company_id}/users/{user_id}` | `{role?, active?}` (al menos uno) | Usuario | admin | sí |
-| `estado_token` | `GET /companies/{company_id}/matias-token` | — | `{configured, environment, updated_at}` | admin | no |
-| `borrar_token` | `DELETE /companies/{company_id}/matias-token` | — | `{configured: false, ...}` | admin | sí |
+| `estado_token` | `GET /companies/{company_id}/matias-token` | — | Estado de conexión (ver «Conexión con Matías») | admin | no |
+| `reintentar_conexion_matias` | `POST /companies/{company_id}/matias-connection/retry` | — | Estado de conexión | admin | sí |
+| `borrar_token` | `DELETE /companies/{company_id}/matias-token` | — | Estado de conexión | admin | sí |
 | `plataforma_empresas` | `GET /platform/companies` | — | `{items: [{id, nit, dv, legal_name, environment}]}` | super-admin | no, queda auditado |
 | `plataforma_empresa` | `GET /platform/companies/{company_id}` | — | empresa, usuarios, estado del token, conteo de facturas y auditoría | super-admin | no, queda auditado |
 
@@ -34,6 +35,31 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 **Usuario:** `{user_id, role, active, email, name}`.
 
 `PUT /companies/{company_id}/matias-token` (`{token, environment}`) **no se expone como herramienta**: el token pasaría por el contexto del agente. Lo escribe una persona en la interfaz.
+
+## Conexión con Matías
+
+Coral usa el modelo **Casa de Software**: si el servidor tiene el token de plataforma del ambiente de la empresa, `POST /companies` crea la subcuenta y la empresa opera con ese token y `?client_uuid=`. El token propio cifrado sigue funcionando y tiene prioridad. Detalle en [modelos de conexión](modelos-conexion-matias.md).
+
+| Variable del servidor | Uso |
+|---|---|
+| `CORAL_MATIAS_CASA_SOFTWARE_TOKEN_SANDBOX` / `_PRODUCCION` | Activa el aprovisionamiento en ese ambiente |
+| `CORAL_MATIAS_CASA_SOFTWARE_COMPANY_UUID_SANDBOX` / `_PRODUCCION` | Opcional; evita consultar `GET /company` |
+
+Estado de conexión, sin ningún token ni el `uuid` de la subcuenta:
+
+| Campo | Valores |
+|---|---|
+| `configured` | Hay token propio, o la subcuenta está conectada y la plataforma disponible |
+| `environment`, `updated_at` | `null` si `configured` es `false` |
+| `connection_mode` | `manual`, `casa_software` |
+| `casa_software_available` | `true` si el servidor tiene token de plataforma para el ambiente |
+| `provisioning_status` | `no_aplica`, `pendiente`, `conectado`, `error_reintentable`, `error_requiere_revision` |
+| `provisioning_error_code` | `null` o un código estable `matias_*` |
+| `has_client_uuid` | booleano |
+
+- Un fallo de Matías no deshace la creación de la empresa: queda en `error_reintentable` o `pendiente`.
+- El reintento es idempotente. Con la empresa conectada o con token propio devuelve el estado sin llamar a Matías; sin plataforma para el ambiente responde 409 `casa_software_unavailable`.
+- El MCP nunca ve el token de plataforma: vive en el entorno del servidor y ninguna respuesta lo incluye.
 
 ## Token del proveedor
 

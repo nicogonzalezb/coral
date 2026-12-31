@@ -163,6 +163,9 @@ Agrega también el dominio público donde despliegues la aplicación (por ejempl
 | `CORAL_SECRETS_KEY` | Sí | Clave de 32 bytes en base64 para cifrar los secretos (AES-256-GCM). Nunca se guarda en la base. |
 | `CORAL_BOOTSTRAP_ADMIN_ID` | Para crear la empresa | UUID del único usuario que puede crear la empresa de la instalación. |
 | `CORAL_MATIAS_URL_PRODUCCION` | Para producción | URL HTTPS de Matías en producción. En habilitación se usa el sandbox. |
+| `CORAL_MATIAS_CASA_SOFTWARE_TOKEN_SANDBOX` | No | Token de la cuenta Casa de Software en sandbox. Crea la subcuenta de Matías al crear la empresa. Secreto de la instalación: no lo compartas. |
+| `CORAL_MATIAS_CASA_SOFTWARE_TOKEN_PRODUCCION` | No | Lo mismo para producción. |
+| `CORAL_MATIAS_CASA_SOFTWARE_COMPANY_UUID_SANDBOX`, `..._PRODUCCION` | No | `uuid` de la empresa principal. Si falta, se consulta a Matías. |
 | `CORAL_CORS_ORIGIN` | No | Orígenes permitidos, separados por coma. |
 | `CORAL_BIND_ADDR` | No | Dirección de escucha. Tiene prioridad sobre `PORT`. Por defecto `127.0.0.1:8000`. |
 | `PORT` | No | Puerto de escucha en `0.0.0.0:PORT` cuando `CORAL_BIND_ADDR` no está definida. |

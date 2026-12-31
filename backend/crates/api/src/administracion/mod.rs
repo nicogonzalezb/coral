@@ -1,3 +1,4 @@
+mod aprovisionamiento;
 mod empresas;
 mod errores;
 mod extractores;
@@ -14,10 +15,13 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 
+pub use aprovisionamiento::ServicioCasaSoftware;
+
 #[derive(Clone)]
 pub struct Administracion {
     pub repositorio: Arc<RepositorioAdministracion>,
     pub bootstrap_admin_id: Option<Uuid>,
+    pub casa_software: Option<ServicioCasaSoftware>,
 }
 
 pub fn rutas_administracion(administracion: Administracion) -> Router<AppState> {
@@ -41,6 +45,10 @@ pub fn rutas_administracion(administracion: Administracion) -> Router<AppState> 
             get(token::estado_token)
                 .put(token::guardar_token)
                 .delete(token::eliminar_token),
+        )
+        .route(
+            "/companies/{company_id}/matias-connection/retry",
+            post(token::reintentar_conexion),
         )
         .route("/platform/companies", get(plataforma::listar_empresas))
         .route(

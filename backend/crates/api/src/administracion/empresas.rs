@@ -1,8 +1,13 @@
+use std::sync::Arc;
+
 use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use coral_domain::administracion::{DatosEmpresa, EmpresaDetalle};
+use coral_domain::UsuarioAutenticado;
+use coral_infra::administracion::ErrorAdministracion;
 use serde::Serialize;
+use uuid::Uuid;
 
 use super::errores::{CodigoError, ErrorAdmin};
 use super::extractores::{identificador, Actor, Cuerpo};
@@ -36,7 +41,35 @@ pub async fn crear_empresa(
         .repositorio
         .crear_empresa(actor.usuario_id, actor.email.as_deref(), datos)
         .await?;
+    conectar_con_casa_software(&admin, empresa.id, &actor).await;
     Ok((StatusCode::CREATED, Json(empresa)))
+}
+
+async fn conectar_con_casa_software(
+    admin: &Administracion,
+    empresa_id: Uuid,
+    actor: &UsuarioAutenticado,
+) {
+    let Some(servicio) = &admin.casa_software else {
+        return;
+    };
+    let resultado = servicio
+        .aprovisionar(
+            Arc::clone(&admin.repositorio),
+            empresa_id,
+            actor.usuario_id,
+            actor.email.clone(),
+        )
+        .await;
+    match resultado {
+        Ok(_) | Err(ErrorAdministracion::CasaSoftwareNoDisponible) => {}
+        Err(error) => tracing::error!(
+            operacion = "aprovisionar_matias",
+            empresa_id = %empresa_id,
+            error = %error,
+            "la empresa se creo y la conexion con Matias quedo pendiente"
+        ),
+    }
 }
 
 pub async fn obtener_empresa(

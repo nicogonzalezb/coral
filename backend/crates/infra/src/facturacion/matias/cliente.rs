@@ -138,6 +138,18 @@ impl ClienteMatias {
     }
 
     #[cfg(any(test, feature = "pruebas"))]
+    pub(super) fn con_base_para_pruebas(
+        mut self,
+        url: &str,
+        timeout: Duration,
+    ) -> Result<Self, ErrorProveedor> {
+        validar_url_local(url)?;
+        self.base_url = url.trim_end_matches('/').to_owned();
+        self.http = construir_http(timeout)?;
+        Ok(self)
+    }
+
+    #[cfg(any(test, feature = "pruebas"))]
     #[allow(dead_code)]
     pub fn con_ambiente_para_pruebas(mut self, ambiente: Ambiente) -> Self {
         self.ambiente = ambiente;

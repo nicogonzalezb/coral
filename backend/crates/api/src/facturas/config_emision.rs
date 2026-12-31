@@ -5,7 +5,7 @@ use coral_infra::configuracion_emision::{ConfiguracionEmision, ResolucionEmpresa
 use super::errores::ErrorApi;
 
 pub fn exigir_config_emision(config: &ConfiguracionEmision) -> Result<ResolucionEmpresa, ErrorApi> {
-    if !config.tiene_token_matias {
+    if !config.tiene_conexion_matias() {
         return Err(ErrorApi::ConCodigo(
             StatusCode::CONFLICT,
             "provider_token_missing",
@@ -22,7 +22,7 @@ pub fn exigir_config_emision(config: &ConfiguracionEmision) -> Result<Resolucion
 pub fn exigir_config_emision_nota_credito(
     config: &ConfiguracionEmision,
 ) -> Result<ResolucionEmpresa, ErrorApi> {
-    if !config.tiene_token_matias {
+    if !config.tiene_conexion_matias() {
         return Err(ErrorApi::ConCodigo(
             StatusCode::CONFLICT,
             "provider_token_missing",
@@ -64,7 +64,7 @@ pub fn exigir_config_emision_nota_credito(
 pub fn exigir_config_emision_nota_debito(
     config: &ConfiguracionEmision,
 ) -> Result<ResolucionEmpresa, ErrorApi> {
-    if !config.tiene_token_matias {
+    if !config.tiene_conexion_matias() {
         return Err(ErrorApi::ConCodigo(
             StatusCode::CONFLICT,
             "provider_token_missing",
@@ -104,7 +104,7 @@ pub fn exigir_config_emision_nota_debito(
 }
 
 pub fn exigir_token_historial(config: &ConfiguracionEmision) -> Result<(), ErrorApi> {
-    if !config.tiene_token_matias {
+    if !config.tiene_conexion_matias() {
         return Err(ErrorApi::ConCodigo(
             StatusCode::CONFLICT,
             "provider_token_missing",
@@ -144,6 +144,8 @@ mod tests {
             resolucion_nota_credito: None,
             resolucion_nota_debito: None,
             tiene_token_matias: true,
+            modo_casa_software: false,
+            casa_software_disponible: false,
         }
     }
 

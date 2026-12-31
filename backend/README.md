@@ -28,6 +28,7 @@ Opcionales y cifrado de secretos:
 - `CORAL_CORS_ORIGIN` — orígenes CORS permitidos, separados por coma.
 - `CORAL_SECRETS_KEY` — clave en base64 de 32 bytes para cifrado AES-256-GCM en `infra`; nunca se guarda en la base de datos.
 - `CORAL_MATIAS_URL_PRODUCCION` — URL base HTTPS del proveedor Matías en producción. Sin ella, una empresa en producción no puede guardar el token (se verifica contra su NIT) ni emitir; en habilitación se usa el endpoint de sandbox.
+- `CORAL_MATIAS_CASA_SOFTWARE_TOKEN_SANDBOX` y `CORAL_MATIAS_CASA_SOFTWARE_TOKEN_PRODUCCION` — token de la cuenta Casa de Software de cada ambiente; con él, crear la empresa crea su subcuenta en Matías. Opcionales `CORAL_MATIAS_CASA_SOFTWARE_COMPANY_UUID_SANDBOX` y `_PRODUCCION`. Ver [modelos de conexión](../docs/modelos-conexion-matias.md).
 
 ## Rol de PostgreSQL (`coral_app`) y RLS
 
@@ -63,7 +64,7 @@ Endpoints disponibles:
 
 - `GET /health` — verificación de estado (`status` y `version`).
 - `GET /me` — requiere `Authorization: Bearer <token>` y devuelve `user_id`, `email` y las empresas asociadas (`companies`); `can_issue` y campos relacionados se calculan por empresa con el rol, la existencia del token del proveedor y la resolución fiscal completa (sin descifrar secretos).
-- `GET /setup`, `POST /companies`, `GET|PUT /companies/{company_id}`, `GET|POST /companies/{company_id}/users`, `PATCH …/users/{user_id}`, `GET|PUT|DELETE …/matias-token`, `GET /platform/companies[/{company_id}]`. Entradas, permisos y códigos de error en [docs/arquitectura-mcp.md](../docs/arquitectura-mcp.md).
+- `GET /setup`, `POST /companies`, `GET|PUT /companies/{company_id}`, `GET|POST /companies/{company_id}/users`, `PATCH …/users/{user_id}`, `GET|PUT|DELETE …/matias-token`, `POST …/matias-connection/retry`, `GET /platform/companies[/{company_id}]`. Entradas, permisos y códigos de error en [docs/arquitectura-mcp.md](../docs/arquitectura-mcp.md).
 - Facturas bajo `/companies/{company_id}/invoices`: listar, crear, detalle, `PATCH`, `POST …/calculate`, `POST …/{invoice_id}/issue` (cabecera obligatoria `Idempotency-Key`, 1–128 caracteres ASCII visibles), `POST …/{invoice_id}/reconcile`, `POST …/{invoice_id}/release` (solo admin), `GET …/{invoice_id}/documents/{pdf|xml}`, `GET …/provider-history` (paginación y filtros por query).
 
 Emisión:

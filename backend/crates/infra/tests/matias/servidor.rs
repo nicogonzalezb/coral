@@ -197,6 +197,11 @@ impl MockMatias {
         .con_ambiente_para_pruebas(ambiente)
     }
 
+    #[allow(dead_code)]
+    pub fn url_base(&self) -> String {
+        self.url_base.clone()
+    }
+
     pub fn responder(&self, metodo: &str, ruta: &str, respuesta: Respuesta) {
         let mut interior = self.compartido.lock().expect("bloqueo del mock");
         interior

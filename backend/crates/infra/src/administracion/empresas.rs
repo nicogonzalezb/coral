@@ -10,9 +10,10 @@ use uuid::Uuid;
 use crate::db::iniciar_tx_tenant;
 use crate::error::InfraError;
 
+use super::aprovisionamiento::correo_subcuenta;
 use super::auditoria::{registrar, AccionAuditada, Registro, TipoActor};
 use super::emisiones::invalidar_emisiones_en_preparacion;
-use super::token::leer_estado_token;
+use super::token::tiene_token_propio;
 use super::{ErrorAdministracion, RepositorioAdministracion};
 
 impl RepositorioAdministracion {
@@ -35,6 +36,9 @@ impl RepositorioAdministracion {
         let contexto = ContextoTenant::empresa_y_usuario(empresa_id, actor_id);
         let mut tx = iniciar_tx_tenant(&self.pool, contexto).await?;
         insertar_empresa(&mut tx, empresa_id, &datos).await?;
+        if self.casa_software.para(Ambiente::from(datos.environment)) {
+            marcar_pendiente(&mut tx, empresa_id, &datos, email).await?;
+        }
         sqlx::query("INSERT INTO instalacion (empresa_id) VALUES ($1)")
             .bind(empresa_id)
             .execute(&mut *tx)
@@ -85,6 +89,7 @@ impl RepositorioAdministracion {
         let anterior = leer_empresa(&mut tx, empresa_id).await?.datos;
         exigir_identidad_editable(&mut tx, empresa_id, &anterior, &datos).await?;
         reemplazar_empresa(&mut tx, empresa_id, &datos).await?;
+        reiniciar_conexion_si_cambia_identidad(&mut tx, empresa_id, &anterior, &datos).await?;
         let registro = Registro {
             empresa_id,
             actor_id,
@@ -122,7 +127,7 @@ async fn exigir_identidad_editable(
 ) -> Result<(), ErrorAdministracion> {
     let cambia_nit = anterior.nit != nuevo.nit || anterior.dv != nuevo.dv;
     let cambia_ambiente = anterior.environment != nuevo.environment;
-    if cambia_ambiente && leer_estado_token(tx, empresa_id).await?.configured {
+    if cambia_ambiente && tiene_token_propio(tx, empresa_id).await? {
         return Err(ErrorAdministracion::TokenPresente);
     }
     if !cambia_nit && !cambia_ambiente {
@@ -145,9 +150,66 @@ async fn exigir_identidad_editable(
     }
     let nit_ligado_al_token =
         anterior.nit != nuevo.nit && anterior.environment == AmbientePublico::Production;
-    if nit_ligado_al_token && leer_estado_token(tx, empresa_id).await?.configured {
+    if nit_ligado_al_token && tiene_token_propio(tx, empresa_id).await? {
         return Err(ErrorAdministracion::TokenPresente);
     }
+    Ok(())
+}
+
+async fn marcar_pendiente(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+    datos: &DatosEmpresa,
+    email: Option<&str>,
+) -> Result<(), ErrorAdministracion> {
+    sqlx::query(
+        "UPDATE empresas SET matias_conexion_modo = 'casa_software',
+             matias_aprovisionamiento_estado = 'pendiente',
+             matias_aprovisionamiento_correo = $2,
+             matias_aprovisionamiento_actualizado_en = now()
+         WHERE id = $1",
+    )
+    .bind(empresa_id)
+    .bind(correo_subcuenta(
+        datos.contact_email.as_deref(),
+        email,
+        &datos.nit,
+    ))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn reiniciar_conexion_si_cambia_identidad(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Uuid,
+    anterior: &DatosEmpresa,
+    nuevo: &DatosEmpresa,
+) -> Result<(), ErrorAdministracion> {
+    let cambia_nit = anterior.nit != nuevo.nit;
+    let cambia_ambiente = anterior.environment != nuevo.environment;
+    if !cambia_nit && !cambia_ambiente {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE empresas SET matias_client_uuid = NULL,
+             matias_aprovisionamiento_estado =
+                 CASE matias_conexion_modo WHEN 'casa_software' THEN 'pendiente'
+                 ELSE 'no_aplica' END,
+             matias_aprovisionamiento_codigo_error = NULL,
+             matias_aprovisionamiento_correo =
+                 CASE WHEN $2 THEN NULL ELSE matias_aprovisionamiento_correo END,
+             matias_aprovisionamiento_alta_enviada_en = NULL,
+             matias_aprovisionamiento_alta_nit = NULL,
+             matias_aprovisionamiento_alta_ambiente = NULL,
+             matias_aprovisionamiento_alta_correo = NULL,
+             matias_aprovisionamiento_actualizado_en = now()
+         WHERE id = $1",
+    )
+    .bind(empresa_id)
+    .bind(cambia_nit)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 

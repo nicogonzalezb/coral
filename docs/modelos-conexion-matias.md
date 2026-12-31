@@ -1,6 +1,6 @@
 # Modelos de conexión con Matías para empresas nuevas
 
-Issue #93, parte del épico #92. Estado: **decidido** el 30 dic 2026 (ver [la decisión](#decisión-tomada-por-nicolas-30-dic-2026)). Este documento no cambia código; la implementación corresponde a #94 y #95.
+Issue #93, parte del épico #92. Estado: **decidido** el 30 dic 2026 (ver [la decisión](#decisión-tomada-por-nicolas-30-dic-2026)). El backend se implementó en #94; la interfaz corresponde a #95.
 
 ## Fuentes y marcas
 
@@ -22,7 +22,7 @@ Las notas de `docs/matias/` usan además **S** (verificado en pruebas previas) y
 
 ## Flujo actual
 
-Este es el comportamiento del código antes de implementar la decisión.
+Este es el comportamiento del código antes de implementar la decisión en #94.
 
 1. Se crea la empresa en coral sin ninguna credencial de Matías.
 2. Un administrador obtiene un token en su propia cuenta de Matías y lo pega en la pantalla «Token Matías».
@@ -105,7 +105,7 @@ Las rutas `/tokens/*` aceptan `client_uuid` para listar, crear y revocar tokens 
 
 ## Alternativa C: combinación
 
-Casa de Software por defecto cuando la instalación configura `CORAL_MATIAS_CASA_SOFTWARE_TOKEN`; token propio como respaldo para instalaciones self-hosted y para empresas que ya lo tenían guardado. Todo lo de esta sección es diseño de coral (I).
+Casa de Software por defecto cuando la instalación configura el token de plataforma del ambiente (`CORAL_MATIAS_CASA_SOFTWARE_TOKEN_SANDBOX` o `_PRODUCCION`); token propio como respaldo para instalaciones self-hosted y para empresas que ya lo tenían guardado. Todo lo de esta sección es diseño de coral (I).
 
 | Situación de la empresa | Credencial | `client_uuid` |
 |-------------------------|------------|---------------|
@@ -154,7 +154,7 @@ Sin cuota asignada, una sola empresa puede agotar la bolsa de todas (I). La pol�
 - El sandbox usa `https://sandbox-api.matias-api.com/api/ubl2.1`; la URL de producción se entrega al contratar (O). Coral la toma de `CORAL_MATIAS_URL_PRODUCCION`.
 - El contenido del token no identifica el ambiente (I).
 - El token de plataforma y cada `matias_client_uuid` pertenecen a un solo ambiente (I). Pasar una empresa de habilitación a producción exige otra subcuenta, creada con la credencial de producción.
-- Una sola variable de token sirve a un solo ambiente por despliegue (I). #94 debe declarar cuál es y rechazar el aprovisionamiento de empresas del otro.
+- Cada ambiente tiene su propia variable de token, así que una credencial de sandbox nunca se usa en producción ni al revés (I).
 
 ### Vencimiento y revocación de tokens
 
@@ -172,7 +172,7 @@ En Casa de Software, el vencimiento o la revocación del token de plataforma det
 
 - Hay un certificado activo por empresa y el titular del `.p12` debe coincidir con su NIT (O). Se administra por subcuenta con `?client_uuid=` (O).
 - El sandbox asigna un certificado de prueba al registrar una cuenta; producción lo bloquea (O). Si las subcuentas lo reciben igual: no documentado (N).
-- **MATICERTS** es una API aparte, con token propio; comprar un cupo allí no registra el certificado en la facturación ni da suscripción documental.
+- **MATICERTS** es una API aparte, con token propio; comprar un cupo allí no registra el certificado en la facturación ni da suscripción documental (I y S, ver [MATICERTS](matias/maticerts/README.md#qué-es-maticerts-vs-certificado-en-matías)).
 - Los cupos de certificado incluidos en planes no aplican en sandbox ni a subcuentas; la Casa de Software pagada desde 10.000 documentos recibe 1, solo en la primera compra pagada (O). Para cada empresa hay que prever su propio certificado (I).
 
 ### Baja y reactivación de clientes
@@ -228,53 +228,42 @@ Registrada a las 23:06 COT: coral adopta el modelo **Casa de Software**, 100 % a
 
 | Variable | Uso | Obligatoria |
 |----------|-----|-------------|
-| `CORAL_MATIAS_CASA_SOFTWARE_TOKEN` | Token de la cuenta Casa de Software. Activa el aprovisionamiento automático | Solo para este modelo |
-| `CORAL_MATIAS_CASA_SOFTWARE_COMPANY_UUID` | `uuid` de la empresa principal. Si falta, se obtiene con `GET /company` y se cachea en memoria | No |
+| `CORAL_MATIAS_CASA_SOFTWARE_TOKEN_SANDBOX` | Token de la cuenta Casa de Software en sandbox. Activa el aprovisionamiento automático de empresas en habilitación | Solo para este modelo |
+| `CORAL_MATIAS_CASA_SOFTWARE_TOKEN_PRODUCCION` | Lo mismo para empresas en producción (además de `CORAL_MATIAS_URL_PRODUCCION`) | Solo para este modelo |
+| `CORAL_MATIAS_CASA_SOFTWARE_COMPANY_UUID_SANDBOX` | `uuid` de la empresa principal en sandbox. Si falta, se obtiene con `GET /company` y se cachea en memoria | No |
+| `CORAL_MATIAS_CASA_SOFTWARE_COMPANY_UUID_PRODUCCION` | Lo mismo en producción | No |
 
-[docs/architecture.md](architecture.md) dice que las credenciales del proveedor se guardan cifradas en la base. La credencial de plataforma es un secreto de instalación y no de empresa, así que vive en el entorno. #94 debe dejar esa excepción escrita en la arquitectura.
+La credencial de plataforma es un secreto de instalación y no de empresa, así que vive en el entorno. La excepción está escrita en [la arquitectura](architecture.md#secretos).
 
 ### Creación idempotente y segura ante caídas
 
-Diseño propuesto para #94 (I). La llamada a Matías y la base de coral no comparten transacción, así que la intención se guarda **antes** y el resultado **después**.
+La llamada a Matías y la base de coral no comparten transacción: la intención se guarda **antes** y el resultado **después**, en columnas de `empresas` protegidas por RLS. No se guarda el token ni la contraseña de la subcuenta.
 
-Se guarda un registro de aprovisionamiento único por `empresa_id` y ambiente, con RLS: estado, NIT y correo enviados, `client_uuid`, número de intentos, `reference` y fechas. No guarda el token ni la contraseña.
-
-| Estado | Significado |
+| `matias_aprovisionamiento_estado` | Significado |
 |--------|-------------|
-| `pendiente` | La empresa existe en coral; no se ha llamado a Matías |
-| `en_curso` | Se confirmó en la base antes de llamar |
-| `incierto` | No se sabe si Matías creó la subcuenta |
-| `creado` | `matias_client_uuid` guardado |
-| `rechazado` | Matías confirmó que no creó nada |
-| `revision_manual` | La reconciliación no puede decidir sola |
+| `no_aplica` | La empresa usa token propio o la plataforma no está configurada |
+| `pendiente` | Hay que aprovisionar, o un intento quedó a medias |
+| `conectado` | `matias_client_uuid` guardado |
+| `error_reintentable` | No se completó; el administrador puede reintentar |
+| `error_requiere_revision` | Existe una subcuenta con ese NIT que coral no puede adoptar |
 
-1. Crear la empresa y el registro `pendiente` en la misma transacción.
-2. Tomar el registro de forma exclusiva, pasar a `en_curso` y **confirmar** la transacción. No se mantiene una transacción abierta durante la llamada HTTP.
-3. Llamar a `POST /company/{uuid}/customer` con una contraseña aleatoria que no se conserva.
-4. Con 200 y `uuid`: en una sola transacción, guardar `matias_client_uuid` y marcar `creado`.
-5. Con 400, 401, 403, 404, 422 o 429: marcar `rechazado` con el motivo. Se puede reintentar tras corregir; con 429, tras la espera indicada.
-6. Con timeout, error de red, 500 u otro 5xx, redirección o respuesta ilegible: marcar `incierto`. **No repetir el POST.**
-7. Al reiniciar, todo registro `en_curso` abandonado se trata como `incierto`.
+1. Al crear la empresa se guarda `pendiente` y el correo de la subcuenta en la misma transacción: el de contacto, si no el del administrador, y si no `facturacion-<NIT>@example.com`.
+2. Cada intento, el de la creación y los de `POST /companies/{company_id}/matias-connection/retry`, empieza por **reconciliar**: `GET /company/customers?search=<NIT>` con `is_active=1` y `is_active=0`, todas las páginas, sin `client_uuid` ni `companyId`.
+3. Solo se adopta una subcuenta única, activa, con `dni` igual al NIT y el correo guardado. Con otro correo, varias coincidencias o la relación deshabilitada queda `error_requiere_revision`.
+4. Si no existe, `POST /company/{uuid}/customer` con una contraseña aleatoria que no se conserva.
+5. Con 400, 401, 403, 404 o 422 queda `error_reintentable` con un código estable. **Excepción:** un 422 que indica NIT o correo ya registrados se reconcilia antes de darlo por fallido.
+6. Con timeout, error de red, 429, 5xx, redirección o respuesta ilegible se reconcilia una vez; si no aparece, queda `error_reintentable`. El `POST` no se repite dentro del mismo intento.
+7. Un resultado no se guarda si mientras tanto cambiaron el NIT, el ambiente o el modo de conexión. Cambiar NIT o ambiente descarta el `matias_client_uuid`.
 
-**Reconciliación** de un registro `incierto` o de un 422 «El NIT ya existe»:
+El control de «El NIT ya existe» de Matías es una segunda barrera contra duplicados (O, CM). Los intentos se ordenan con un candado en memoria, suficiente para una instancia por instalación.
 
-1. `GET /company/customers?search=<NIT>` con `is_active=1` y después con `is_active=0`, recorriendo todas las páginas, sin `client_uuid` ni `companyId`. `search` hace coincidencia parcial (O, CM).
-2. Aceptar solo un resultado cuyo `dni` sea exactamente el NIT **y** cuyo `email` sea el guardado antes del intento.
-3. Si hay una coincidencia exacta y activa: guardar su `uuid` y marcar `creado`.
-4. Si el NIT coincide pero el correo no, la relación está deshabilitada o hay varias: `revision_manual`. No se adopta ni se reactiva automáticamente.
-5. Si la consulta falla: seguir en `incierto`.
-6. Si la consulta completa no encuentra nada: volver a `pendiente` y permitir un nuevo intento, tras un tiempo de espera y con un máximo de intentos. Cuánto tarda una subcuenta nueva en aparecer no está documentado (N).
+### Cambio de modo
 
-El control de «El NIT ya existe» de Matías es una segunda barrera contra duplicados (O, CM), no un sustituto de este estado.
+Guardar un token propio en una empresa conectada por Casa de Software la pasa a `manual` y descarta su `matias_client_uuid`; se bloquea con facturas en `submitting` o `unknown`. Los documentos emitidos con la subcuenta no se consultan con el token propio. Para volver, se elimina el token propio y se reintenta la conexión, que recupera la subcuenta por NIT y correo.
 
-Mientras el registro no esté en `creado`, la empresa existe en coral pero no puede emitir, y la interfaz informa el estado sin detalles internos.
+### Pendientes
 
-### Pendientes para #94 y #95
-
-- Declarar el ambiente del token de plataforma (por ejemplo, con una variable adicional).
-- Definir el correo de la subcuenta. Si el del administrador ya tiene cuenta en Matías, el alta devuelve 422.
-- Definir nombre y apellido del usuario de la subcuenta a partir de datos que coral tenga.
 - Definir la política de cuotas por empresa (#49).
 - Definir qué hace coral con la subcuenta al dar de baja una empresa (#41).
-- Verificar en sandbox, con datos ficticios y autorización, el alta, la reconciliación y la asignación de certificado y resoluciones de una subcuenta.
+- Verificar en sandbox, con datos ficticios y autorización, el alta, la reconciliación, si Matías acepta el correo `@example.com` y la asignación de certificado y resoluciones de una subcuenta.
 - Confirmar con Matías precios, límite de subcuentas y URL de producción.

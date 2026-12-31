@@ -41,7 +41,7 @@ impl RepositorioAdministracion {
         let vista = EmpresaPlataforma {
             company,
             users: leer_usuarios(&mut tx, empresa_id).await?,
-            matias_token: leer_estado_token(&mut tx, empresa_id).await?,
+            matias_token: leer_estado_token(&mut tx, empresa_id, self.casa_software).await?,
             invoices_by_status: contar_facturas(&mut tx, empresa_id).await?,
             audit: leer_auditoria(&mut tx, empresa_id).await?,
         };

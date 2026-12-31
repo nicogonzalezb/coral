@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::extract::{Path, State};
 use axum::{Extension, Json};
 use coral_domain::administracion::{AmbientePublico, EstadoToken, NuevoToken};
@@ -74,13 +76,40 @@ async fn titular_en_produccion(
         .para_token(TokenCandidato {
             empresa_id,
             ambiente: config.ambiente,
-            client_uuid: config.matias_client_uuid,
+            client_uuid: config
+                .matias_client_uuid
+                .filter(|_| !config.modo_casa_software),
             token: nuevo.token.exponer(),
         })
         .await
         .map_err(|error| FalloTitular::desde_proveedor(empresa_id, error))?;
     let nit = verificar_titular(&proveedor, empresa_id, &config.nit).await?;
     Ok(Some(nit))
+}
+
+pub async fn reintentar_conexion(
+    Actor(actor): Actor,
+    Extension(admin): Extension<Administracion>,
+    Path(company_id): Path<String>,
+) -> Result<Json<EstadoToken>, ErrorAdmin> {
+    let empresa_id = identificador(&company_id)?;
+    admin
+        .repositorio
+        .estado_token(empresa_id, actor.usuario_id)
+        .await?;
+    let servicio = admin
+        .casa_software
+        .as_ref()
+        .ok_or(CodigoError::CasaSoftwareUnavailable)?;
+    let estado = servicio
+        .aprovisionar(
+            Arc::clone(&admin.repositorio),
+            empresa_id,
+            actor.usuario_id,
+            actor.email,
+        )
+        .await?;
+    Ok(Json(estado))
 }
 
 pub async fn eliminar_token(

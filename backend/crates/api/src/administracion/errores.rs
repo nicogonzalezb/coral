@@ -28,6 +28,7 @@ pub enum CodigoError {
     TokenEnvironmentMismatch,
     TokenInvalid,
     TokenNitMismatch,
+    CasaSoftwareUnavailable,
     ProviderUnavailable,
     InternalError,
 }
@@ -75,6 +76,8 @@ impl From<ErrorAdministracion> for ErrorAdmin {
             ErrorAdministracion::TokenPresente => CodigoError::TokenMustBeRemoved,
             ErrorAdministracion::AmbienteTokenDistinto => CodigoError::TokenEnvironmentMismatch,
             ErrorAdministracion::NitTokenDistinto => CodigoError::TokenNitMismatch,
+            ErrorAdministracion::CasaSoftwareNoDisponible => CodigoError::CasaSoftwareUnavailable,
+            ErrorAdministracion::TareaInterrumpida => CodigoError::InternalError,
             ErrorAdministracion::Infra(error) => {
                 tracing::error!(error = %error, "fallo interno en administracion");
                 CodigoError::InternalError
@@ -139,6 +142,10 @@ impl CodigoError {
             Self::TokenNitMismatch => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "El token pertenece a un NIT distinto al de la empresa. No se guardó.",
+            ),
+            Self::CasaSoftwareUnavailable => (
+                StatusCode::CONFLICT,
+                "La conexión automática con Matías no está disponible en este ambiente.",
             ),
             Self::ProviderUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,

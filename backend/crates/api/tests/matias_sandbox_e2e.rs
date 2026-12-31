@@ -196,6 +196,7 @@ async fn iniciar_entorno_e2e(database_url: &str) -> (ContextoE2e, RecursosE2e) {
                 almacen_admin,
             )),
             bootstrap_admin_id: Some(admin_id),
+            casa_software: None,
         }),
         espera_liberacion: ESPERA_LIBERACION,
     };

@@ -165,29 +165,64 @@ impl NuevoToken {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModoConexion {
+    Manual,
+    CasaSoftware,
+}
+
+impl ModoConexion {
+    pub fn desde_db(valor: &str) -> Self {
+        match valor {
+            "casa_software" => Self::CasaSoftware,
+            _ => Self::Manual,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstadoAprovisionamiento {
+    NoAplica,
+    Pendiente,
+    Conectado,
+    ErrorReintentable,
+    ErrorRequiereRevision,
+}
+
+impl EstadoAprovisionamiento {
+    pub fn como_db(self) -> &'static str {
+        match self {
+            Self::NoAplica => "no_aplica",
+            Self::Pendiente => "pendiente",
+            Self::Conectado => "conectado",
+            Self::ErrorReintentable => "error_reintentable",
+            Self::ErrorRequiereRevision => "error_requiere_revision",
+        }
+    }
+
+    pub fn desde_db(valor: &str) -> Self {
+        match valor {
+            "pendiente" => Self::Pendiente,
+            "conectado" => Self::Conectado,
+            "error_reintentable" => Self::ErrorReintentable,
+            "error_requiere_revision" => Self::ErrorRequiereRevision,
+            _ => Self::NoAplica,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EstadoToken {
     pub configured: bool,
     pub environment: Option<AmbientePublico>,
     pub updated_at: Option<DateTime<Utc>>,
-}
-
-impl EstadoToken {
-    pub fn sin_token() -> Self {
-        Self {
-            configured: false,
-            environment: None,
-            updated_at: None,
-        }
-    }
-
-    pub fn configurado(environment: AmbientePublico, updated_at: DateTime<Utc>) -> Self {
-        Self {
-            configured: true,
-            environment: Some(environment),
-            updated_at: Some(updated_at),
-        }
-    }
+    pub connection_mode: ModoConexion,
+    pub casa_software_available: bool,
+    pub provisioning_status: EstadoAprovisionamiento,
+    pub provisioning_error_code: Option<String>,
+    pub has_client_uuid: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
