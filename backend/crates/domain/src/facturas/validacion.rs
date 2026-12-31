@@ -532,3 +532,365 @@ fn decimales_permitidos(raw: &str, max: u32) -> bool {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facturas::{MetodoPago, TipoOrganizacion};
+
+    fn item_borrador() -> ItemBorrador {
+        ItemBorrador {
+            description: "Servicio".to_owned(),
+            quantity: "1".to_owned(),
+            unit_price: "10".to_owned(),
+            discount_percent: "0".to_owned(),
+            tax_percent: "19".into(),
+        }
+    }
+
+    fn borrador() -> Borrador {
+        Borrador {
+            issue_date: "2026-10-27".to_owned(),
+            due_date: None,
+            currency: "COP".to_owned(),
+            payment_form: FormaPago::Cash,
+            payment_method: MetodoPago::Cash,
+            customer: ClienteBorrador {
+                document_type: "NIT".to_owned(),
+                document_number: "900111222".to_owned(),
+                name: "Cliente".to_owned(),
+                email: "cliente@example.com".to_owned(),
+                address: "Calle 10".to_owned(),
+                city: "149".to_owned(),
+                phone: "3001234567".to_owned(),
+                dv: "7".to_owned(),
+                type_organization: TipoOrganizacion::Company,
+            },
+            items: vec![item_borrador()],
+            notes: String::new(),
+        }
+    }
+
+    fn errores_de(borrador: &Borrador) -> Vec<ErrorCampo> {
+        validar_borrador(borrador).err().unwrap_or_default()
+    }
+
+    fn error_en_body(segmentos: &[&str], msg: &str) -> ErrorCampo {
+        ErrorCampo::nuevo(
+            prefijo_body(segmentos.iter().map(|s| json!(s)).collect()),
+            msg,
+        )
+    }
+
+    #[test]
+    fn notas_admiten_el_maximo_y_rechazan_uno_mas() {
+        let mut b = borrador();
+        b.notes = "ñ".repeat(MAX_NOTAS);
+        assert_eq!(errores_de(&b), vec![]);
+        b.notes.push('ñ');
+        assert_eq!(
+            errores_de(&b),
+            vec![error_en_body(
+                &["notes"],
+                "Las notas superan la longitud máxima."
+            )]
+        );
+    }
+
+    #[test]
+    fn vencimiento_igual_a_emision_es_valido_y_el_dia_anterior_no() {
+        for forma in [FormaPago::Cash, FormaPago::Credit] {
+            let mut b = borrador();
+            b.payment_form = forma;
+            b.due_date = Some(b.issue_date.clone());
+            assert_eq!(errores_de(&b), vec![]);
+            b.due_date = Some("2026-10-26".to_owned());
+            assert_eq!(
+                errores_de(&b),
+                vec![error_en_body(
+                    &["due_date"],
+                    "La fecha de vencimiento no puede ser anterior a la emisión."
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn largo_de_campo_cuenta_caracteres_con_limite_inclusivo() {
+        for (largo, esperado) in [(2, 0), (3, 0), (4, 1), (5, 1)] {
+            let mut errores = Vec::new();
+            validar_largo_campo(
+                &"é".repeat(largo),
+                vec![json!("campo")],
+                3,
+                "largo",
+                &mut errores,
+            );
+            assert_eq!(errores.len(), esperado, "largo {largo}");
+        }
+    }
+
+    #[test]
+    fn loc_de_cliente_incluye_body_customer_y_campo() {
+        assert_eq!(
+            loc_cliente("email"),
+            vec![json!("body"), json!("customer"), json!("email")]
+        );
+    }
+
+    type EditorCliente = fn(&mut ClienteBorrador, String);
+
+    #[test]
+    fn cada_campo_del_cliente_tiene_limite_de_longitud() {
+        let opcional = "El campo del cliente supera la longitud máxima.";
+        let campos: [(&str, &str, EditorCliente); 8] = [
+            (
+                "name",
+                "El nombre del cliente supera la longitud máxima.",
+                |c, v| c.name = v,
+            ),
+            (
+                "document_number",
+                "El documento del cliente supera la longitud máxima.",
+                |c, v| c.document_number = v,
+            ),
+            ("email", opcional, |c, v| c.email = v),
+            ("address", opcional, |c, v| c.address = v),
+            ("city", opcional, |c, v| c.city = v),
+            ("phone", opcional, |c, v| c.phone = v),
+            ("dv", opcional, |c, v| c.dv = v),
+            ("document_type", opcional, |c, v| c.document_type = v),
+        ];
+        for (campo, mensaje, editar) in campos {
+            let mut b = borrador();
+            editar(&mut b.customer, "1".repeat(MAX_CAMPO_CLIENTE));
+            assert_eq!(errores_de(&b), vec![], "{campo}");
+            editar(&mut b.customer, "1".repeat(MAX_CAMPO_CLIENTE + 1));
+            assert_eq!(
+                errores_de(&b),
+                vec![error_en_body(&["customer", campo], mensaje)]
+            );
+        }
+    }
+
+    #[test]
+    fn cantidad_de_items_admite_el_maximo_exacto() {
+        let mut b = borrador();
+        b.items = vec![item_borrador(); MAX_ITEMS];
+        let validado = validar_borrador(&b).expect("maximo de items");
+        assert_eq!(validado.items.len(), MAX_ITEMS);
+        b.items.push(item_borrador());
+        assert_eq!(
+            errores_de(&b),
+            vec![error_en_body(
+                &["items"],
+                "El documento supera el número máximo de ítems."
+            )]
+        );
+    }
+
+    #[test]
+    fn descripcion_admite_el_maximo_exacto() {
+        let mut item = item_borrador();
+        item.description = "á".repeat(MAX_DESC_ITEM);
+        let mut errores = Vec::new();
+        assert!(validar_descripcion(&item, 0, &mut errores));
+        assert_eq!(errores, vec![]);
+        item.description.push('á');
+        assert!(!validar_descripcion(&item, 0, &mut errores));
+        assert_eq!(errores.len(), 1);
+        assert_eq!(errores[0].loc, loc_item(0, "description"));
+    }
+
+    #[test]
+    fn item_con_descripcion_invalida_y_decimales_validos_se_descarta() {
+        let mut item = item_borrador();
+        item.description = "  ".to_owned();
+        let mut errores = Vec::new();
+        assert_eq!(validar_item(&item, 0, &mut errores), None);
+        assert_eq!(errores.len(), 1);
+    }
+
+    #[test]
+    fn item_valido_conserva_sus_valores() {
+        let mut errores = Vec::new();
+        assert_eq!(
+            validar_item(&item_borrador(), 0, &mut errores),
+            Some(ItemValidado {
+                description: "Servicio".to_owned(),
+                quantity: Decimal::ONE,
+                unit_price: Decimal::TEN,
+                discount_percent: Decimal::ZERO,
+                tax_percent: TarifaIva::Diecinueve,
+            })
+        );
+        assert_eq!(errores, vec![]);
+    }
+
+    #[test]
+    fn con_errores_previos_no_se_revisa_el_tope_de_totales() {
+        let mut b = borrador();
+        b.items[0].quantity = MAX_CANTIDAD.to_string();
+        b.items[0].unit_price = MAX_PRECIO_UNITARIO.to_string();
+        b.currency = "USD".to_owned();
+        assert_eq!(
+            errores_de(&b),
+            vec![error_en_body(&["currency"], "La moneda debe ser COP.")]
+        );
+    }
+
+    fn errores_de_tope(precio: i64, descuento: i64, tarifa: TarifaIva) -> Vec<ErrorCampo> {
+        let borrador = BorradorValidado {
+            items: vec![ItemValidado {
+                description: "Servicio".to_owned(),
+                quantity: Decimal::ONE,
+                unit_price: Decimal::from(precio),
+                discount_percent: Decimal::from(descuento),
+                tax_percent: tarifa,
+            }],
+        };
+        let mut errores = Vec::new();
+        validar_totales_con_tope(&borrador, &mut errores);
+        errores
+    }
+
+    fn excedido() -> Vec<ErrorCampo> {
+        vec![error_en_body(
+            &["items"],
+            "El total excede el máximo permitido.",
+        )]
+    }
+
+    #[test]
+    fn tope_se_aplica_cuando_solo_el_subtotal_lo_supera() {
+        assert_eq!(
+            errores_de_tope(12_000_000_000_000_000, 50, TarifaIva::Cero),
+            excedido()
+        );
+    }
+
+    #[test]
+    fn tope_se_aplica_cuando_solo_el_descuento_lo_supera() {
+        assert_eq!(
+            errores_de_tope(4_000_000_000_000_000, 300, TarifaIva::Cero),
+            excedido()
+        );
+    }
+
+    #[test]
+    fn tope_se_aplica_cuando_solo_el_impuesto_lo_supera() {
+        let item = |precio: i64, tarifa: TarifaIva| ItemValidado {
+            description: "Servicio".to_owned(),
+            quantity: Decimal::ONE,
+            unit_price: Decimal::from(precio),
+            discount_percent: Decimal::ZERO,
+            tax_percent: tarifa,
+        };
+        let borrador = BorradorValidado {
+            items: vec![
+                item(60_000_000_000_000_000, TarifaIva::Diecinueve),
+                item(-65_000_000_000_000_000, TarifaIva::Cero),
+            ],
+        };
+        let max = Decimal::new(999_999_999_999_999_999, 2);
+        let totales = calcular_totales_documento(&borrador);
+        assert!(!valor_supera_tope(&totales.subtotal, &max));
+        assert!(!valor_supera_tope(&totales.descuento, &max));
+        assert!(!valor_supera_tope(&totales.total, &max));
+        assert!(valor_supera_tope(&totales.impuesto, &max));
+
+        let mut errores = Vec::new();
+        validar_totales_con_tope(&borrador, &mut errores);
+        assert_eq!(errores, excedido());
+    }
+
+    #[test]
+    fn tope_se_aplica_cuando_solo_el_total_lo_supera() {
+        assert_eq!(
+            errores_de_tope(9_000_000_000_000_000, 0, TarifaIva::Diecinueve),
+            excedido()
+        );
+    }
+
+    #[test]
+    fn tope_no_se_aplica_por_debajo_del_maximo() {
+        assert_eq!(
+            errores_de_tope(8_000_000_000_000_000, 0, TarifaIva::Diecinueve),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn valor_igual_al_tope_no_lo_supera() {
+        let max = Decimal::new(100, 2);
+        assert!(!valor_supera_tope(&max, &max));
+        assert!(!valor_supera_tope(&-max, &max));
+        assert!(valor_supera_tope(&Decimal::new(101, 2), &max));
+        assert!(valor_supera_tope(&Decimal::new(-101, 2), &max));
+    }
+
+    #[test]
+    fn rango_porcentaje_es_de_cero_a_cien_inclusive() {
+        assert!(rango_porcentaje(Decimal::ZERO));
+        assert!(rango_porcentaje(Decimal::ONE_HUNDRED));
+        assert!(!rango_porcentaje(Decimal::new(-1, 2)));
+        assert!(!rango_porcentaje(Decimal::new(10001, 2)));
+    }
+
+    #[test]
+    fn parsear_fecha_acepta_solo_iso_estricto() {
+        assert_eq!(
+            parsear_fecha("2024-02-29"),
+            NaiveDate::from_ymd_opt(2024, 2, 29)
+        );
+        for fecha in [
+            "",
+            "2026",
+            "2026-10-2",
+            "2026-10-270",
+            "2026/10-27",
+            "2026-10/27",
+            "2026/10/27",
+            "202é10-27",
+            "+026-10-27",
+            "-026-10-27",
+            "2026-\u{b}1-27",
+            "2026-10-\u{b}7",
+            "2026-13-01",
+            "2026-00-01",
+            "2026-01-00",
+            "2025-02-29",
+            "2026-aa-01",
+        ] {
+            assert_eq!(parsear_fecha(fecha), None, "{fecha:?}");
+        }
+    }
+
+    #[test]
+    fn segmento_de_fecha_exige_largo_y_solo_digitos() {
+        assert!(es_segmento_fecha("2026", 4));
+        assert!(!es_segmento_fecha("26", 4));
+        assert!(!es_segmento_fecha("20a6", 4));
+        assert!(!es_segmento_fecha("+026", 4));
+    }
+
+    #[test]
+    fn cadena_decimal_plana_rechaza_formatos_ajenos() {
+        for raw in ["0", "12.50", "-3", ".5", "5."] {
+            assert!(es_cadena_decimal_plana(raw), "{raw:?}");
+        }
+        for raw in [
+            "", " ", "1 ", "\u{a0}1", "-", ".", "--1", "1e5", "1E5", "+1", "1,5", "1.2.3", "abc",
+        ] {
+            assert!(!es_cadena_decimal_plana(raw), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn cuerpo_decimal_exige_digitos_en_entero_y_fraccion() {
+        assert!(es_cadena_decimal_plana_cuerpo("10.25"));
+        for cuerpo in ["", ".", "a", "a.1", "1.a", "-1"] {
+            assert!(!es_cadena_decimal_plana_cuerpo(cuerpo), "{cuerpo:?}");
+        }
+    }
+}

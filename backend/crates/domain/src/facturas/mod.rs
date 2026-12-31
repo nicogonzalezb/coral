@@ -8,6 +8,8 @@ mod totales;
 mod validacion;
 
 #[cfg(test)]
+mod propiedades;
+#[cfg(test)]
 mod tests;
 
 pub use borrador::{

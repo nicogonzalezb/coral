@@ -114,4 +114,17 @@ mod tests {
         let valor: IvaSolicitado = serde_json::from_str("19").expect("deserializa");
         assert_eq!(valor.tarifa(), None);
     }
+
+    #[test]
+    fn cada_tarifa_expone_su_texto_y_porcentaje() {
+        for (tarifa, texto, porcentaje) in [
+            (TarifaIva::Cero, "0", 0),
+            (TarifaIva::Cinco, "5", 5),
+            (TarifaIva::Diecinueve, "19", 19),
+        ] {
+            assert_eq!(tarifa.como_str(), texto);
+            assert_eq!(tarifa.porcentaje(), Decimal::from(porcentaje));
+        }
+        assert_eq!(TarifaIva::valores_permitidos(), vec!["0", "5", "19"]);
+    }
 }

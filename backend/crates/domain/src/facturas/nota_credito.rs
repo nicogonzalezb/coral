@@ -144,9 +144,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        validar_motivo_correccion, validar_observaciones_nota_credito, validar_referencia_factura,
-        validar_total_nota_credito, ErrorReferenciaFactura, ErrorSaldoNotaCredito,
-        ReferenciaFacturaAutorizada,
+        es_digitos, es_fecha_iso_valida, validar_motivo_correccion,
+        validar_observaciones_nota_credito, validar_referencia_factura, validar_total_nota_credito,
+        ErrorReferenciaFactura, ErrorSaldoNotaCredito, ReferenciaFacturaAutorizada,
     };
 
     fn referencia_valida() -> ReferenciaFacturaAutorizada {
@@ -272,5 +272,37 @@ mod tests {
             validar_referencia_factura(&sin_cufe),
             Err(ErrorReferenciaFactura::CufeVacio)
         );
+    }
+
+    #[test]
+    fn fecha_iso_acepta_solo_formato_estricto() {
+        assert!(es_fecha_iso_valida("2024-02-29"));
+        for fecha in [
+            "",
+            "2026-10-2",
+            "2026-10-270",
+            "2026/10-27",
+            "2026-10/27",
+            "202é10-27",
+            "+026-10-27",
+            "2026-\u{b}1-27",
+            "2026-10-\u{b}7",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-10-32",
+            "2025-02-29",
+            "2026-1a-01",
+        ] {
+            assert!(!es_fecha_iso_valida(fecha), "{fecha:?}");
+        }
+    }
+
+    #[test]
+    fn digitos_exige_largo_exacto_y_solo_digitos() {
+        assert!(es_digitos("07", 2));
+        assert!(!es_digitos("7", 2));
+        assert!(!es_digitos("007", 2));
+        assert!(!es_digitos("a7", 2));
+        assert!(!es_digitos("+7", 2));
     }
 }

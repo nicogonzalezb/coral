@@ -8,7 +8,7 @@ use super::emitibilidad::{motivo_no_emitible, MotivoNoEmitible};
 use super::estado::EstadoFactura;
 use super::totales::{calcular_totales_documento, redondear_a_centavos, totales_a_front};
 use super::validacion::{validar_borrador, ErrorCampo};
-use crate::RolEmpresa;
+use crate::{DomainError, RolEmpresa};
 
 fn cliente_base() -> ClienteBorrador {
     ClienteBorrador {
@@ -333,5 +333,55 @@ fn emision_exige_correo_documento_total_y_vigencia() {
         let mut b = base.clone();
         b.issue_date = fecha.to_owned();
         assert_eq!(motivo_de(&b), Some(MotivoNoEmitible::FueraDeVigencia));
+    }
+}
+
+#[test]
+fn cada_motivo_no_emitible_tiene_su_detalle() {
+    for (motivo, detalle) in [
+        (
+            MotivoNoEmitible::CorreoInvalido,
+            "Para emitir complete un correo válido del cliente.",
+        ),
+        (
+            MotivoNoEmitible::DocumentoNoNumerico,
+            "El documento del cliente debe tener solo dígitos, sin puntos ni dígito de verificación.",
+        ),
+        (
+            MotivoNoEmitible::TotalEnCero,
+            "El total de la factura debe ser mayor que cero para emitir.",
+        ),
+        (
+            MotivoNoEmitible::FueraDeVigencia,
+            "La fecha de emisión está fuera de la vigencia de la resolución de numeración.",
+        ),
+        (
+            MotivoNoEmitible::IvaNoPermitido,
+            "Para emitir, cada línea debe tener IVA 0, 5 o 19.",
+        ),
+    ] {
+        assert_eq!(motivo.detalle(), detalle);
+    }
+}
+
+#[test]
+fn estado_factura_convierte_ida_y_vuelta() {
+    for (estado, texto) in [
+        (EstadoFactura::Draft, "draft"),
+        (EstadoFactura::Queued, "queued"),
+        (EstadoFactura::Submitting, "submitting"),
+        (EstadoFactura::Authorized, "authorized"),
+        (EstadoFactura::Rejected, "rejected"),
+        (EstadoFactura::Unknown, "unknown"),
+        (EstadoFactura::ValidationError, "validation_error"),
+    ] {
+        assert_eq!(estado.as_str(), texto);
+        assert_eq!(texto.parse::<EstadoFactura>(), Ok(estado));
+    }
+    for texto in ["", "Draft", " draft", "xyzzy"] {
+        assert_eq!(
+            texto.parse::<EstadoFactura>(),
+            Err(DomainError::EstadoFacturaInvalido(texto.to_owned()))
+        );
     }
 }
