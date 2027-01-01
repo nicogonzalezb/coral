@@ -2,7 +2,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use coral_app::administracion as casos;
-use coral_domain::administracion::{DatosEmpresa, EmpresaDetalle, NuevaEmpresa};
+use coral_domain::administracion::{CambiosEmpresa, EmpresaDetalle, NuevaEmpresa};
 use serde::Serialize;
 
 use crate::app::AppState;
@@ -55,10 +55,10 @@ pub async fn actualizar_empresa(
     Actor(actor): Actor,
     Extension(admin): Extension<Administracion>,
     Path(company_id): Path<String>,
-    Cuerpo(datos): Cuerpo<DatosEmpresa>,
+    Cuerpo(cambios): Cuerpo<CambiosEmpresa>,
 ) -> Result<Json<EmpresaDetalle>, ErrorAdmin> {
     let empresa_id = identificador(&company_id)?;
     let deps = admin.dependencias(&estado);
-    let empresa = casos::actualizar_empresa(&deps, empresa_id, actor.usuario_id, datos).await?;
+    let empresa = casos::actualizar_empresa(&deps, empresa_id, actor.usuario_id, cambios).await?;
     Ok(Json(empresa))
 }

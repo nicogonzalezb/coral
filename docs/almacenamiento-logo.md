@@ -54,7 +54,9 @@ Se eligió `zune-jpeg` y no `jpeg-decoder` porque este último completa con cero
 - Archivo de hasta 1 MiB y lados de 1 a 4096 píxeles, comprobados antes de decodificar.
 - PNG: se lee fila por fila, con un límite de 1 MiB para las reservas del decodificador. Los textos y perfiles de color comprimidos no se descomprimen.
 - JPEG: hasta 4 × 4096 × 4096 muestras (64 MiB) de salida y 32 barridos. Un progresivo necesita además hasta 128 MiB de coeficientes.
-- Se decodifica un logo a la vez por proceso, fuera de los hilos que atienden peticiones; los demás esperan su turno.
+- El servidor comprueba la empresa y el rol de administrador antes de recibir el archivo, y otra vez en la transacción que lo guarda.
+- Se recibe y decodifica un logo a la vez por proceso, fuera de los hilos que atienden peticiones. Si hay otro en curso, responde 429 `logo_busy` sin leer el archivo.
+- El archivo tiene 30 segundos para llegar; después se libera el turno y se responde 408 `logo_upload_timeout`.
 
 La lectura (`GET`) solo repite la revisión de estructura, porque el contenido ya se decodificó al guardarlo.
 

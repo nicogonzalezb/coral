@@ -105,6 +105,16 @@ impl RepositorioAdministracion {
         self
     }
 
+    pub async fn exigir_administrador(
+        &self,
+        empresa_id: Uuid,
+        actor_id: Uuid,
+    ) -> Result<(), ErrorAdministracion> {
+        let tx = self.iniciar_como_admin(empresa_id, actor_id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn iniciar_como_admin(
         &self,
         empresa_id: Uuid,

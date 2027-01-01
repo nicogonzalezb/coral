@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, Request};
 use axum::http::{header, StatusCode};
@@ -7,14 +10,15 @@ use chrono::{DateTime, Utc};
 use coral_domain::logo::Logo;
 use coral_infra::administracion::LogoGuardado;
 use serde::Serialize;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::spawn_blocking;
+use tokio::time::timeout;
 
 use super::errores::{CodigoError, ErrorAdmin};
 use super::extractores::{identificador, Actor};
 use super::Administracion;
 
-static TURNO_DE_DECODIFICACION: Semaphore = Semaphore::const_new(1);
+const LIMITE_DE_LECTURA: Duration = Duration::from_secs(30);
 
 #[derive(Serialize)]
 pub struct RespuestaLogo {
@@ -33,31 +37,43 @@ impl From<LogoGuardado> for RespuestaLogo {
     }
 }
 
-pub struct CuerpoLogo(Logo);
+#[derive(Clone)]
+pub struct DecodificadorLogo {
+    turno: Arc<Semaphore>,
+    limite_de_lectura: Duration,
+}
 
-impl<S> FromRequest<S> for CuerpoLogo
-where
-    S: Send + Sync,
-{
-    type Rejection = ErrorAdmin;
-
-    async fn from_request(solicitud: Request, estado: &S) -> Result<Self, Self::Rejection> {
-        let bytes =
-            Bytes::from_request(solicitud, estado)
-                .await
-                .map_err(|rechazo| match rechazo.status() {
-                    StatusCode::PAYLOAD_TOO_LARGE => CodigoError::LogoTooLarge,
-                    _ => CodigoError::ValidationFailed,
-                })?;
-        validar_logo(bytes.into()).await.map(Self)
+impl Default for DecodificadorLogo {
+    fn default() -> Self {
+        Self::con_limite_de_lectura(LIMITE_DE_LECTURA)
     }
 }
 
-async fn validar_logo(contenido: Vec<u8>) -> Result<Logo, ErrorAdmin> {
-    let turno = TURNO_DE_DECODIFICACION.acquire().await.map_err(|error| {
-        tracing::error!(operacion = "validar_logo", %error, "turno de decodificacion no disponible");
-        CodigoError::InternalError
-    })?;
+impl DecodificadorLogo {
+    pub fn con_limite_de_lectura(limite_de_lectura: Duration) -> Self {
+        Self {
+            turno: Arc::new(Semaphore::new(1)),
+            limite_de_lectura,
+        }
+    }
+
+    pub fn reservar(&self) -> Option<OwnedSemaphorePermit> {
+        self.turno.clone().try_acquire_owned().ok()
+    }
+}
+
+async fn leer_contenido(solicitud: Request, limite: Duration) -> Result<Vec<u8>, ErrorAdmin> {
+    let bytes = timeout(limite, Bytes::from_request(solicitud, &()))
+        .await
+        .map_err(|_| CodigoError::LogoUploadTimeout)?
+        .map_err(|rechazo| match rechazo.status() {
+            StatusCode::PAYLOAD_TOO_LARGE => CodigoError::LogoTooLarge,
+            _ => CodigoError::ValidationFailed,
+        })?;
+    Ok(bytes.into())
+}
+
+async fn validar_logo(contenido: Vec<u8>, turno: OwnedSemaphorePermit) -> Result<Logo, ErrorAdmin> {
     let resultado = spawn_blocking(move || {
         let _turno = turno;
         Logo::validar(contenido)
@@ -74,9 +90,17 @@ pub async fn guardar_logo(
     Actor(actor): Actor,
     Extension(admin): Extension<Administracion>,
     Path(company_id): Path<String>,
-    CuerpoLogo(logo): CuerpoLogo,
+    solicitud: Request,
 ) -> Result<Json<RespuestaLogo>, ErrorAdmin> {
     let empresa_id = identificador(&company_id)?;
+    admin
+        .repositorio
+        .exigir_administrador(empresa_id, actor.usuario_id)
+        .await?;
+    let decodificador = &admin.decodificador_logo;
+    let turno = decodificador.reservar().ok_or(CodigoError::LogoBusy)?;
+    let contenido = leer_contenido(solicitud, decodificador.limite_de_lectura).await?;
+    let logo = validar_logo(contenido, turno).await?;
     let guardado = admin
         .repositorio
         .guardar_logo(empresa_id, actor.usuario_id, &logo)

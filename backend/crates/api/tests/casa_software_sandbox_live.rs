@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use coral_api::administracion::{Administracion, ServicioCasaSoftware};
+use coral_api::administracion::{Administracion, DecodificadorLogo, ServicioCasaSoftware};
 use coral_api::app::{AppState, ESPERA_LIBERACION};
 use coral_infra::administracion::RepositorioAdministracion;
 use coral_infra::configuracion_emision::PostgresRepositorioConfiguracionEmision;
@@ -345,6 +345,7 @@ async fn iniciar(entorno: Entorno) -> (App, BaseAislada, tokio::task::JoinHandle
             ),
             bootstrap_admin_id: Some(admin_id),
             casa_software: Some(servicio),
+            decodificador_logo: DecodificadorLogo::default(),
         }),
         espera_liberacion: ESPERA_LIBERACION,
     };

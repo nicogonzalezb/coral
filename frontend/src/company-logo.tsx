@@ -1,16 +1,17 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError } from "./api";
 import { deleteCompanyLogo, getCompanyLogo, uploadCompanyLogo } from "./admin-api";
+import { hasImageSignature, readImageSize } from "./image-header";
+import type { ImageSize } from "./image-header";
 
 const maxLogoBytes = 1024 * 1024;
 const maxLogoSide = 4096;
-const logoSignatures: Record<string, number[]> = {
-  "image/png": [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
-  "image/jpeg": [0xff, 0xd8, 0xff],
-};
-const allowedTypes = Object.keys(logoSignatures);
+const allowedTypes = ["image/png", "image/jpeg"];
+const oversizedMessage =
+  "La imagen mide más de 4096 píxeles por lado. Elige una más pequeña.";
+const unreadableMessage = "No pudimos abrir la imagen. Puede estar dañada; elige otra.";
 
-type LogoChange = { kind: "upload"; file: File } | { kind: "remove" };
+export type LogoChange = { kind: "upload"; file: File } | { kind: "remove" };
 
 export interface LogoFailure {
   companyId: string;
@@ -22,28 +23,52 @@ type StoredLogo =
   | { status: "loading" | "absent" | "failed" }
   | { status: "present"; image: Blob };
 
-async function hasAllowedSignature(file: File) {
-  const start = new Uint8Array(await file.slice(0, 8).arrayBuffer());
-  return Object.values(logoSignatures).some((signature) =>
-    signature.every((byte, index) => start[index] === byte),
-  );
-}
+const exceedsMaxSide = ({ width, height }: ImageSize) =>
+  width > maxLogoSide || height > maxLogoSide;
 
 async function findLogoProblem(file: File): Promise<string> {
   if (file.size === 0) return "El archivo está vacío. Elige otra imagen.";
   if (file.size > maxLogoBytes) return "La imagen pesa más de 1 MiB. Elige una más liviana.";
-  if (!allowedTypes.includes(file.type) || !(await hasAllowedSignature(file)))
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!allowedTypes.includes(file.type) || !hasImageSignature(bytes))
     return "El archivo no es una imagen PNG o JPEG. Elige otro.";
+  const declaredSize = readImageSize(bytes);
+  if (!declaredSize) return unreadableMessage;
+  if (exceedsMaxSide(declaredSize)) return oversizedMessage;
   const bitmap = await createImageBitmap(file);
-  const { width, height } = bitmap;
+  const decodedSize = { width: bitmap.width, height: bitmap.height };
   bitmap.close();
-  return width > maxLogoSide || height > maxLogoSide
-    ? "La imagen mide más de 4096 píxeles por lado. Elige una más pequeña."
-    : "";
+  return exceedsMaxSide(decodedSize) ? oversizedMessage : "";
 }
 
-const checkLogo = (file: File) =>
-  findLogoProblem(file).catch(() => "No pudimos abrir la imagen. Puede estar dañada; elige otra.");
+const checkLogo = (file: File) => findLogoProblem(file).catch(() => unreadableMessage);
+
+interface LogoMutation {
+  companyId: string | null;
+}
+
+export function useLogoMutations() {
+  const [inFlight, setInFlight] = useState<LogoMutation[]>([]);
+  const [failures, setFailures] = useState<Record<string, LogoFailure | null>>({});
+  return {
+    isInFlight: (companyId: string | null) =>
+      inFlight.some((mutation) => mutation.companyId === companyId),
+    failureOf: (companyId: string) => failures[companyId] ?? null,
+    setFailure: (companyId: string, failure: LogoFailure | null) =>
+      setFailures((current) => ({ ...current, [companyId]: failure })),
+    async track<T>(companyId: string | null, write: () => Promise<T>): Promise<T> {
+      const mutation = { companyId };
+      setInFlight((current) => [...current, mutation]);
+      try {
+        return await write();
+      } finally {
+        setInFlight((current) => current.filter((other) => other !== mutation));
+      }
+    },
+  };
+}
+
+export type LogoMutations = ReturnType<typeof useLogoMutations>;
 
 function useObjectUrl(blob: Blob | null) {
   const [url, setUrl] = useState("");
@@ -97,7 +122,8 @@ function useStoredLogo(companyId: string | null) {
 
 export function useCompanyLogo(companyId: string | null, failure: LogoFailure | null) {
   const { stored, replaceStored, reload } = useStoredLogo(companyId);
-  const [change, setChange] = useState<LogoChange | null>(failure?.change ?? null);
+  const [chosenChange, setChosenChange] = useState<LogoChange | null>(null);
+  const change = chosenChange ?? failure?.change ?? null;
   const [problem, setProblem] = useState("");
   const [checking, setChecking] = useState(false);
   const latestCheck = useRef(0);
@@ -110,7 +136,7 @@ export function useCompanyLogo(companyId: string | null, failure: LogoFailure | 
     setChecking(false);
     setProblem(found);
     if (found) return false;
-    setChange({ kind: "upload", file });
+    setChosenChange({ kind: "upload", file });
     return true;
   }
 
@@ -118,12 +144,14 @@ export function useCompanyLogo(companyId: string | null, failure: LogoFailure | 
     latestCheck.current++;
     setChecking(false);
     setProblem("");
-    setChange(next);
+    setChosenChange(next);
   }
 
-  async function save(savedCompanyId: string): Promise<LogoFailure | null> {
+  async function save(
+    savedCompanyId: string,
+    change: LogoChange,
+  ): Promise<LogoFailure | null> {
     setProblem("");
-    if (!change) return null;
     try {
       if (change.kind === "upload") {
         await uploadCompanyLogo(savedCompanyId, change.file);
@@ -132,7 +160,7 @@ export function useCompanyLogo(companyId: string | null, failure: LogoFailure | 
         await deleteCompanyLogo(savedCompanyId);
         replaceStored({ status: "absent" });
       }
-      setChange(null);
+      setChosenChange(null);
       return null;
     } catch (e) {
       return { companyId: savedCompanyId, change, message: (e as Error).message };

@@ -35,6 +35,8 @@ pub enum CodigoError {
     LogoEmpty,
     LogoTooLarge,
     LogoFormatNotAllowed,
+    LogoBusy,
+    LogoUploadTimeout,
     ProviderUnavailable,
     ProviderRateLimited,
     InternalError,
@@ -215,6 +217,14 @@ impl CodigoError {
             Self::LogoFormatNotAllowed => (
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "El logo debe ser una imagen PNG o JPEG completa, de hasta 4096 píxeles por lado.",
+            ),
+            Self::LogoBusy => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Estamos procesando otro logo. Intenta de nuevo en unos momentos.",
+            ),
+            Self::LogoUploadTimeout => (
+                StatusCode::REQUEST_TIMEOUT,
+                "La subida del logo tardó demasiado. Revisa tu conexión e intenta de nuevo.",
             ),
             Self::ProviderUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,

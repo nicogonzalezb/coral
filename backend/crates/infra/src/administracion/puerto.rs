@@ -1,5 +1,7 @@
 use async_trait::async_trait;
-use coral_domain::administracion::{DatosEmpresa, EmpresaDetalle, EstadoToken, NuevoToken};
+use coral_domain::administracion::{
+    CambiosEmpresa, DatosEmpresa, EmpresaDetalle, EstadoToken, NuevoToken,
+};
 use uuid::Uuid;
 
 use super::{
@@ -22,7 +24,7 @@ pub trait OperacionesAdministracion: Send + Sync {
         &self,
         empresa_id: Uuid,
         actor_id: Uuid,
-        datos: DatosEmpresa,
+        cambios: CambiosEmpresa,
         validacion_regimen: ValidacionRegimen,
     ) -> Result<EmpresaDetalle, ErrorAdministracion>;
 
@@ -81,14 +83,14 @@ impl OperacionesAdministracion for RepositorioAdministracion {
         &self,
         empresa_id: Uuid,
         actor_id: Uuid,
-        datos: DatosEmpresa,
+        cambios: CambiosEmpresa,
         validacion_regimen: ValidacionRegimen,
     ) -> Result<EmpresaDetalle, ErrorAdministracion> {
         RepositorioAdministracion::actualizar_empresa(
             self,
             empresa_id,
             actor_id,
-            datos,
+            cambios,
             validacion_regimen,
         )
         .await

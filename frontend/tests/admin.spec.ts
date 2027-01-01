@@ -85,6 +85,50 @@ test("the first user creates the company and sees server field errors", async ({
   await expect(page.getByRole("button", { name: "Conexión Matías" })).toBeVisible();
 });
 
+for (const refreshFails of [false, true]) {
+  test(`the creation form stays disabled until the refresh ${refreshFails ? "fails" : "ends"}`, async ({
+    page,
+  }) => {
+    let created = false;
+    let refreshing = false;
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await signIn(page, async (route, path) => {
+      const request = route.request();
+      if (path === "/me") {
+        if (!created) return me(route, []);
+        refreshing = true;
+        await released;
+        return refreshFails
+          ? failure(route, 500, "internal_error", "Falla ficticia al actualizar.")
+          : me(route, [companySummary("admin")]);
+      }
+      if (path === "/setup") return route.fulfill({ json: { can_create_company: true } });
+      if (path === "/companies" && request.method() === "POST") {
+        created = true;
+        return route.fulfill({ status: 201, json: { id: companyId, ...request.postDataJSON() } });
+      }
+      return route.fulfill({ json: { items: [] } });
+    });
+    const legalName = page.getByRole("textbox", { name: "Razón social" });
+    await legalName.fill("Empresa Ficticia SAS");
+    await page.getByRole("textbox", { name: "NIT sin dígito de verificación" }).fill("900123456");
+    await page.getByRole("textbox", { name: "DV" }).fill("8");
+    await page.getByRole("button", { name: "Crear empresa" }).click();
+    await expect.poll(() => refreshing).toBe(true);
+    await expect(page.getByText("Empresa guardada.")).toBeVisible();
+    await expect(legalName).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Guardando…" })).toBeDisabled();
+    release();
+    if (refreshFails) {
+      await expect(page.getByText("Falla ficticia al actualizar.")).toBeVisible();
+      await expect(legalName).toBeEnabled();
+    } else {
+      await expect(page.getByRole("heading", { name: "Facturas de venta." })).toBeVisible();
+    }
+  });
+}
+
 test("a user without company sees the identifier to share and cannot create one", async ({ page }) => {
   await signIn(page, async (route, path) => {
     if (path === "/me") return me(route, []);
@@ -975,4 +1019,92 @@ test("a catalog failure still allows creating a company without regime", async (
   await expect(page.getByText(regimeLoadError)).toBeVisible();
   await expect(select.locator("option")).toHaveText(["Sin especificar"]);
   expect(await save()).toMatchObject({ regime: null });
+});
+
+const productionRegimes = {
+  items: [
+    { code: "48", description: "Opción común en producción" },
+    { code: "77", description: "Opción exclusiva de producción" },
+  ],
+};
+
+async function openCompanyWithCatalogs(page: Page) {
+  const requested: string[] = [];
+  let releaseProduction = () => {};
+  const productionReady = new Promise<void>((resolve) => (releaseProduction = resolve));
+  await signIn(page, async (route, path) => {
+    if (path === "/catalogs/accounting-regimes") {
+      const environment = new URL(route.request().url()).searchParams.get("environment") ?? "";
+      requested.push(environment);
+      if (environment !== "production") return route.fulfill({ json: regimeCatalog });
+      await productionReady;
+      return route.fulfill({ json: productionRegimes });
+    }
+    if (path === "/me") return me(route, [companySummary("admin")]);
+    if (path === `/companies/${companyId}`)
+      return route.fulfill({
+        json: {
+          id: companyId,
+          nit: "900123456",
+          dv: "8",
+          legal_name: "Empresa Ficticia SAS",
+          environment: "sandbox",
+          regime: null,
+          logo_url: null,
+          contact_email: null,
+          contact_phone: null,
+          contact_address: null,
+          maticerts_account_id: null,
+          resolution: null,
+          credit_note_resolution: null,
+          debit_note_resolution: null,
+        },
+      });
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.getByRole("button", { name: "Empresa", exact: true }).click();
+  return {
+    requested,
+    releaseProduction,
+    environment: page.getByRole("combobox", { name: "Ambiente" }),
+    regime: page.getByRole("combobox", { name: "Régimen" }),
+  };
+}
+
+const sandboxOptions = [
+  "Sin especificar",
+  ...regimeCatalog.items.map(({ description }) => description),
+];
+
+test("changing the environment loads its own regime options", async ({ page }) => {
+  const form = await openCompanyWithCatalogs(page);
+  await expect(form.regime.locator("option")).toHaveText(sandboxOptions);
+  await form.regime.selectOption("49");
+  await form.environment.selectOption("production");
+  await expect(form.regime.locator("option")).toHaveText(["Sin especificar", "Valor actual: 49"]);
+  form.releaseProduction();
+  await expect(form.regime.locator("option")).toHaveText([
+    "Sin especificar",
+    "No disponible en este ambiente: 49",
+    "Opción común en producción",
+    "Opción exclusiva de producción",
+  ]);
+  await expect(form.regime).toHaveValue("49");
+  await form.regime.selectOption("77");
+  await expect(form.regime.locator("option")).toHaveCount(3);
+  expect(form.requested.at(-1)).toBe("production");
+});
+
+test("a late catalog from another environment is discarded", async ({ page }) => {
+  const form = await openCompanyWithCatalogs(page);
+  await expect(form.regime.locator("option")).toHaveText(sandboxOptions);
+  await form.environment.selectOption("production");
+  await expect.poll(() => form.requested.at(-1)).toBe("production");
+  await form.environment.selectOption("sandbox");
+  await expect(form.regime.locator("option")).toHaveText(sandboxOptions);
+  const late = page.waitForResponse((response) => response.url().includes("environment=production"));
+  form.releaseProduction();
+  await (await late).finished();
+  await page.waitForLoadState("networkidle");
+  await expect(form.regime.locator("option")).toHaveText(sandboxOptions);
 });

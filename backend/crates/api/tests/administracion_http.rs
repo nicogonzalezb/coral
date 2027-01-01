@@ -4,7 +4,8 @@ mod support;
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use coral_api::administracion::Administracion;
+use coral_api::administracion::{Administracion, DecodificadorLogo};
+use coral_domain::Ambiente;
 use coral_domain::{ContextoTenant, TipoSecreto};
 use coral_infra::administracion::{ErrorAdministracion, RepositorioAdministracion};
 use coral_infra::db::iniciar_tx_tenant;
@@ -105,6 +106,7 @@ impl Instalacion {
             )),
             bootstrap_admin_id: Some(inicial),
             casa_software: None,
+            decodificador_logo: DecodificadorLogo::default(),
         });
         estado.espera_liberacion = espera;
         let (base, _servidor) = servir(estado, Vec::new()).await;
@@ -1537,6 +1539,42 @@ async fn catalogo_regimenes_contables_valida_permisos_y_errores_del_proveedor() 
 }
 
 #[tokio::test]
+async fn el_catalogo_de_regimenes_atiende_el_ambiente_pedido() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let ruta = instalacion.crear_empresa().await;
+    let facturador = instalacion.agregar(&ruta, "facturador").await;
+    let catalogo = |ambiente: &str| format!("/catalogs/accounting-regimes?environment={ambiente}");
+
+    for ambiente in ["production", "sandbox"] {
+        let (estado, cuerpo) = instalacion
+            .pedir(instalacion.inicial, Method::GET, &catalogo(ambiente), None)
+            .await;
+        assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    }
+    let (estado, cuerpo) = instalacion
+        .pedir(instalacion.inicial, Method::GET, &catalogo("otro"), None)
+        .await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(cuerpo["code"], "validation_failed");
+    let (estado, _) = instalacion
+        .pedir(facturador, Method::GET, &catalogo("production"), None)
+        .await;
+    assert_eq!(estado, StatusCode::FORBIDDEN);
+    assert_eq!(
+        *instalacion
+            .proveedor
+            .estado
+            .consultas_regimenes_contables
+            .lock()
+            .unwrap(),
+        [Ambiente::Produccion, Ambiente::Habilitacion]
+    );
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
 async fn crear_empresa_valida_regimen_contra_catalogo() {
     let Some(instalacion) = Instalacion::nueva().await else {
         return;
@@ -2063,5 +2101,169 @@ async fn la_cuenta_de_certificados_es_opcional_se_conserva_y_debe_ser_positiva()
     assert_eq!(estado, StatusCode::OK, "{cuerpo}");
     assert_eq!(cuerpo["maticerts_account_id"], 4321);
     assert_eq!(cuerpo["legal_name"], "Empresa Renombrada SAS");
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn cambiar_de_ambiente_valida_el_regimen_en_el_ambiente_de_destino() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let ruta = instalacion.crear_empresa().await;
+    instalacion.fijar_regimen("49").await;
+    let mut a_produccion = empresa_con_regimen("49");
+    a_produccion["environment"] = json!("production");
+
+    instalacion.encolar_regimenes(Ok(vec![RegimenContable {
+        code: "77".to_owned(),
+        description: "Opción exclusiva de producción".to_owned(),
+    }]));
+    instalacion.encolar_regimenes(Err(ErrorProveedor::NoDisponible));
+    for (estado_esperado, codigo) in [
+        (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
+        (StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable"),
+    ] {
+        let (estado, cuerpo) = instalacion
+            .pedir(
+                instalacion.inicial,
+                Method::PUT,
+                &ruta,
+                Some(a_produccion.clone()),
+            )
+            .await;
+        assert_eq!(estado, estado_esperado, "{cuerpo}");
+        assert_eq!(cuerpo["code"], codigo);
+        assert_eq!(instalacion.ambiente_guardado().await, "habilitacion");
+    }
+
+    let (estado, cuerpo) = instalacion
+        .pedir(instalacion.inicial, Method::PUT, &ruta, Some(a_produccion))
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(instalacion.ambiente_guardado().await, "produccion");
+
+    let mut a_pruebas_sin_regimen = empresa();
+    a_pruebas_sin_regimen["regime"] = Value::Null;
+    let (estado, cuerpo) = instalacion
+        .pedir(
+            instalacion.inicial,
+            Method::PUT,
+            &ruta,
+            Some(a_pruebas_sin_regimen),
+        )
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(
+        *instalacion
+            .proveedor
+            .estado
+            .consultas_regimenes_contables
+            .lock()
+            .unwrap(),
+        [Ambiente::Produccion; 3]
+    );
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn un_ambiente_bloqueado_se_informa_sin_consultar_el_catalogo() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let (ruta, _, factura_id) = instalacion.con_token_y_borrador().await;
+    let (estado, _) = instalacion.borrar_token(&ruta).await;
+    assert_eq!(estado, StatusCode::OK);
+    instalacion.marcar_estado(factura_id, "submitting").await;
+    instalacion.fijar_regimen("49").await;
+    let mut a_produccion = empresa_con_regimen("49");
+    a_produccion["environment"] = json!("production");
+    let (estado, cuerpo) = instalacion
+        .pedir(instalacion.inicial, Method::PUT, &ruta, Some(a_produccion))
+        .await;
+    assert_eq!(estado, StatusCode::CONFLICT, "{cuerpo}");
+    assert_eq!(cuerpo["code"], "environment_locked");
+    assert_eq!(instalacion.consultas_regimenes(), 0);
+    instalacion.bases.eliminar().await;
+}
+
+#[tokio::test]
+async fn put_conserva_las_resoluciones_de_notas_omitidas_y_las_borra_con_null() {
+    let Some(instalacion) = Instalacion::nueva().await else {
+        return;
+    };
+    let ruta = instalacion.crear_empresa().await;
+    let inicial = instalacion.inicial;
+    let desde: i64 = 9_007_199_254_740_993;
+    let resolucion = |prefijo: &str| {
+        json!({
+            "number": "18760000002",
+            "prefix": prefijo,
+            "range_from": desde,
+            "range_to": i64::MAX,
+            "valid_from": "2026-01-01",
+            "valid_to": "2027-12-31"
+        })
+    };
+    let campos = ["credit_note_resolution", "debit_note_resolution"];
+    let mut completa = empresa();
+    completa["logo_url"] = json!("https://logos.ejemplo.test/anterior.png");
+    completa[campos[0]] = resolucion("NC");
+    completa[campos[1]] = resolucion("ND");
+    let (estado, cuerpo) = instalacion
+        .pedir(inicial, Method::PUT, &ruta, Some(completa))
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+
+    let mut sin_notas = empresa();
+    sin_notas["legal_name"] = json!("Empresa Renombrada SAS");
+    sin_notas["logo_url"] = Value::Null;
+    let (estado, respuesta) = instalacion
+        .pedir(inicial, Method::PUT, &ruta, Some(sin_notas.clone()))
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{respuesta}");
+    let (_, leida) = instalacion.pedir(inicial, Method::GET, &ruta, None).await;
+    for vista in [&respuesta, &leida] {
+        assert_eq!(vista["legal_name"], "Empresa Renombrada SAS");
+        assert_eq!(vista["logo_url"], Value::Null);
+        assert_eq!(vista[campos[0]], resolucion("NC"));
+        assert_eq!(vista[campos[1]], resolucion("ND"));
+    }
+    let rangos: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT resolucion_nc_rango_desde, resolucion_nc_rango_hasta,
+                resolucion_nd_rango_desde, resolucion_nd_rango_hasta FROM empresas",
+    )
+    .fetch_one(&instalacion.bases.admin)
+    .await
+    .expect("rangos");
+    assert_eq!(rangos, (desde, i64::MAX, desde, i64::MAX));
+
+    let mut sin_nota_credito = sin_notas.clone();
+    sin_nota_credito[campos[0]] = Value::Null;
+    let (estado, cuerpo) = instalacion
+        .pedir(inicial, Method::PUT, &ruta, Some(sin_nota_credito))
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo[campos[0]], Value::Null);
+    assert_eq!(cuerpo[campos[1]], resolucion("ND"));
+
+    let mut sin_nota_debito = sin_notas.clone();
+    sin_nota_debito[campos[1]] = Value::Null;
+    let (estado, cuerpo) = instalacion
+        .pedir(inicial, Method::PUT, &ruta, Some(sin_nota_debito))
+        .await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    assert_eq!(cuerpo[campos[1]], Value::Null);
+
+    let mut invalida = sin_notas;
+    invalida[campos[0]] = resolucion("NC");
+    invalida[campos[0]]["range_from"] = json!("uno");
+    let (estado, cuerpo) = instalacion
+        .pedir(inicial, Method::PUT, &ruta, Some(invalida))
+        .await;
+    assert_eq!(estado, StatusCode::UNPROCESSABLE_ENTITY, "{cuerpo}");
+    assert_eq!(
+        campos_con_error(&cuerpo),
+        ["body.credit_note_resolution.range_from"]
+    );
     instalacion.bases.eliminar().await;
 }

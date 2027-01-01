@@ -7,15 +7,16 @@ mod support;
 use std::convert::Infallible;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::HttpBody;
 use axum::http::{HeaderValue, StatusCode};
-use coral_api::administracion::Administracion;
+use coral_api::administracion::{Administracion, DecodificadorLogo};
 use coral_domain::logo::TAMANO_MAXIMO_LOGO;
 use coral_infra::administracion::RepositorioAdministracion;
 use coral_infra::pruebas::{preparar_base_aislada, BaseAislada};
 use coral_infra::secretos::{AlmacenSecretosPostgres, CifradorSecretos};
-use futures_util::stream;
+use futures_util::{stream, StreamExt};
 use imagenes::{ilegibles, insertar, jpeg_de_tamano, png_con_texto, png_de_tamano, JPEG, PNG};
 use jsonwebtoken::EncodingKey;
 use reqwest::header::{
@@ -71,6 +72,11 @@ fn cuerpo_sin_longitud(contenido: &[u8]) -> reqwest::Body {
     cuerpo
 }
 
+fn cuerpo_que_no_termina() -> reqwest::Body {
+    let inicio = stream::iter([Ok::<_, Infallible>(PNG[..8].to_vec())]);
+    reqwest::Body::wrap_stream(inicio.chain(stream::pending()))
+}
+
 type CrearImagen = fn(usize) -> Vec<u8>;
 
 struct Escenario {
@@ -82,11 +88,13 @@ struct Escenario {
     facturador: Uuid,
     empresa_id: Uuid,
     bases: BaseAislada,
+    decodificador: DecodificadorLogo,
 }
 
 async fn levantar(
     bases: &BaseAislada,
     bootstrap_admin_id: Option<Uuid>,
+    decodificador_logo: DecodificadorLogo,
 ) -> (String, JoinHandle<()>, EncodingKey) {
     let (verificador, clave) = crear_verificador_y_clave();
     let mut estado = estado_con_postgres(
@@ -99,6 +107,7 @@ async fn levantar(
     estado.administracion = Some(Administracion {
         repositorio: Arc::new(RepositorioAdministracion::nuevo(bases.app.clone(), almacen)),
         bootstrap_admin_id,
+        decodificador_logo,
         casa_software: None,
     });
     let origenes = vec![HeaderValue::from_static(ORIGEN_PERMITIDO)];
@@ -108,6 +117,10 @@ async fn levantar(
 
 impl Escenario {
     async fn nuevo() -> Option<Self> {
+        Self::con_decodificador(DecodificadorLogo::default()).await
+    }
+
+    async fn con_decodificador(decodificador: DecodificadorLogo) -> Option<Self> {
         let bases = preparar_base_aislada(&url_base_de_pruebas()?).await;
         let (admin, facturador, empresa_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         insertar_empresa(&bases.app, empresa_id, "900123456", admin, "admin").await;
@@ -120,7 +133,7 @@ impl Escenario {
         .execute(&bases.admin)
         .await
         .expect("facturador");
-        let (base, servidor, clave) = levantar(&bases, None).await;
+        let (base, servidor, clave) = levantar(&bases, None, decodificador.clone()).await;
         Some(Self {
             base,
             servidor,
@@ -130,12 +143,14 @@ impl Escenario {
             facturador,
             empresa_id,
             bases,
+            decodificador,
         })
     }
 
     async fn reiniciar_backend(&mut self) {
         self.servidor.abort();
-        (self.base, self.servidor, self.clave) = levantar(&self.bases, None).await;
+        (self.base, self.servidor, self.clave) =
+            levantar(&self.bases, None, self.decodificador.clone()).await;
     }
 
     fn solicitud(&self, usuario: Uuid, metodo: Method, ruta: &str) -> RequestBuilder {
@@ -514,6 +529,93 @@ async fn solo_el_admin_de_la_empresa_accede_al_logo() {
     escenario.terminar().await;
 }
 
+impl Escenario {
+    async fn subir_sin_terminar(&self, usuario: Uuid, ruta: &str) -> (StatusCode, Value) {
+        let solicitud = self
+            .solicitud(usuario, Method::PUT, ruta)
+            .body(cuerpo_que_no_termina())
+            .send();
+        let respuesta = tokio::time::timeout(Duration::from_secs(10), solicitud)
+            .await
+            .expect("la respuesta no debe esperar el cuerpo")
+            .expect("subida sin terminar");
+        estado_y_json(respuesta).await
+    }
+}
+
+#[tokio::test]
+async fn la_empresa_y_el_permiso_se_validan_sin_leer_el_cuerpo_ni_pedir_turno() {
+    let Some(escenario) = Escenario::nuevo().await else {
+        return;
+    };
+    let turno = escenario.decodificador.reservar().expect("turno libre");
+    let ruta = escenario.ruta_logo();
+    for (usuario, ruta, esperado, codigo) in [
+        (
+            escenario.admin,
+            "/companies/no-es-uuid/logo",
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+        (
+            escenario.facturador,
+            ruta.as_str(),
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        ),
+        (
+            Uuid::new_v4(),
+            ruta.as_str(),
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+    ] {
+        let (estado, cuerpo) = escenario.subir_sin_terminar(usuario, ruta).await;
+        assert_eq!(estado, esperado, "{cuerpo}");
+        assert_eq!(cuerpo["code"], codigo);
+    }
+    drop(turno);
+    escenario.exigir_sin_logo().await;
+    assert!(escenario.auditoria().await.is_empty());
+    escenario.terminar().await;
+}
+
+#[tokio::test]
+async fn con_el_decodificador_ocupado_responde_429_sin_leer_el_cuerpo() {
+    let Some(escenario) = Escenario::nuevo().await else {
+        return;
+    };
+    let turno = escenario.decodificador.reservar().expect("turno libre");
+    let (estado, cuerpo) = escenario
+        .subir_sin_terminar(escenario.admin, &escenario.ruta_logo())
+        .await;
+    assert_eq!(estado, StatusCode::TOO_MANY_REQUESTS, "{cuerpo}");
+    assert_eq!(cuerpo["code"], "logo_busy");
+    escenario.exigir_sin_logo().await;
+    drop(turno);
+
+    let (estado, cuerpo) = escenario.subir(PNG, "image/png").await;
+    assert_eq!(estado, StatusCode::OK, "{cuerpo}");
+    escenario.exigir_logo(PNG, "image/png").await;
+    escenario.terminar().await;
+}
+
+#[tokio::test]
+async fn una_subida_que_no_termina_libera_el_turno() {
+    let decodificador = DecodificadorLogo::con_limite_de_lectura(Duration::from_millis(300));
+    let Some(escenario) = Escenario::con_decodificador(decodificador).await else {
+        return;
+    };
+    let (estado, cuerpo) = escenario
+        .subir_sin_terminar(escenario.admin, &escenario.ruta_logo())
+        .await;
+    assert_eq!(estado, StatusCode::REQUEST_TIMEOUT, "{cuerpo}");
+    assert_eq!(cuerpo["code"], "logo_upload_timeout");
+    assert!(escenario.decodificador.reservar().is_some());
+    escenario.exigir_sin_logo().await;
+    escenario.terminar().await;
+}
+
 #[tokio::test]
 async fn editar_la_empresa_conserva_el_logo_y_el_logo_no_toca_logo_url() {
     let Some(escenario) = Escenario::nuevo().await else {
@@ -621,7 +723,7 @@ async fn crear_la_empresa_y_luego_subir_el_logo_funciona_desde_otro_origen() {
     };
     let bases = preparar_base_aislada(&url_base).await;
     let admin = Uuid::new_v4();
-    let (base, servidor, clave) = levantar(&bases, Some(admin)).await;
+    let (base, servidor, clave) = levantar(&bases, Some(admin), DecodificadorLogo::default()).await;
     let cliente = reqwest::Client::new();
     let token = firmar_token(&clave, admin, None, ahora_unix() + 600);
     let solicitud = |metodo: Method, ruta: &str| {

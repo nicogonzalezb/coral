@@ -1,5 +1,5 @@
 use coral_domain::administracion::{
-    AmbientePublico, DatosEmpresa, DatosResolucion, EmpresaDetalle,
+    AmbientePublico, CambiosEmpresa, DatosEmpresa, DatosResolucion, EmpresaDetalle,
 };
 use coral_domain::{Ambiente, ContextoTenant};
 use serde_json::json;
@@ -89,19 +89,20 @@ impl RepositorioAdministracion {
         &self,
         empresa_id: Uuid,
         actor_id: Uuid,
-        mut datos: DatosEmpresa,
+        cambios: CambiosEmpresa,
         validacion_regimen: ValidacionRegimen,
     ) -> Result<EmpresaDetalle, ErrorAdministracion> {
         let mut tx = self.iniciar_cambio_como_admin(empresa_id, actor_id).await?;
         let anterior = leer_empresa(&mut tx, empresa_id).await?.datos;
+        let mut datos = cambios.aplicar_a(&anterior);
+        exigir_identidad_editable(&mut tx, empresa_id, &anterior, &datos).await?;
         if validacion_regimen == ValidacionRegimen::Pendiente && datos.regime.is_some() {
-            if !conserva_regimen(&anterior, &datos) {
+            if !conserva_regimen_y_ambiente(&anterior, &datos) {
                 tx.rollback().await?;
                 return Err(ErrorAdministracion::RegimenSinValidar);
             }
             datos.regime.clone_from(&anterior.regime);
         }
-        exigir_identidad_editable(&mut tx, empresa_id, &anterior, &datos).await?;
         reemplazar_empresa(&mut tx, empresa_id, &datos).await?;
         reiniciar_conexion_si_cambia_identidad(&mut tx, empresa_id, &anterior, &datos).await?;
         let registro = Registro {
@@ -121,8 +122,9 @@ impl RepositorioAdministracion {
     }
 }
 
-fn conserva_regimen(anterior: &DatosEmpresa, nuevo: &DatosEmpresa) -> bool {
-    anterior.regime.as_deref().map(str::trim) == nuevo.regime.as_deref().map(str::trim)
+fn conserva_regimen_y_ambiente(anterior: &DatosEmpresa, nuevo: &DatosEmpresa) -> bool {
+    anterior.environment == nuevo.environment
+        && anterior.regime.as_deref().map(str::trim) == nuevo.regime.as_deref().map(str::trim)
 }
 
 fn campos_cambiados(anterior: &DatosEmpresa, nuevo: &DatosEmpresa) -> Vec<String> {

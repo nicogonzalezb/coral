@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use coral_domain::administracion::{DatosEmpresa, EmpresaDetalle, NuevaEmpresa};
+use coral_domain::administracion::{CambiosEmpresa, DatosEmpresa, EmpresaDetalle, NuevaEmpresa};
 use coral_domain::{Ambiente, UsuarioAutenticado};
 use coral_infra::administracion::{ErrorAdministracion, ValidacionRegimen};
 use uuid::Uuid;
@@ -75,15 +75,15 @@ pub async fn actualizar_empresa(
     deps: &DependenciasAdministracion,
     empresa_id: Uuid,
     actor_id: Uuid,
-    datos: DatosEmpresa,
+    cambios: CambiosEmpresa,
 ) -> Result<EmpresaDetalle, ErrorCasoAdministracion> {
-    let datos = datos.validar()?;
+    let cambios = cambios.validar()?;
     let sin_consultar_catalogo = deps
         .repositorio
         .actualizar_empresa(
             empresa_id,
             actor_id,
-            datos.clone(),
+            cambios.clone(),
             ValidacionRegimen::Pendiente,
         )
         .await;
@@ -94,13 +94,13 @@ pub async fn actualizar_empresa(
     validar_regimen_en_catalogo(
         deps,
         actor_id,
-        Ambiente::from(datos.environment),
-        datos.regime.as_deref(),
+        Ambiente::from(cambios.datos.environment),
+        cambios.datos.regime.as_deref(),
     )
     .await?;
     let empresa = deps
         .repositorio
-        .actualizar_empresa(empresa_id, actor_id, datos, ValidacionRegimen::EnCatalogo)
+        .actualizar_empresa(empresa_id, actor_id, cambios, ValidacionRegimen::EnCatalogo)
         .await?;
     Ok(empresa)
 }

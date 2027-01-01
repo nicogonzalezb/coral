@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use coral_api::administracion::{Administracion, ServicioCasaSoftware};
+use coral_api::administracion::{Administracion, DecodificadorLogo, ServicioCasaSoftware};
 use coral_api::app::{construir_router_con_estaticos, AppState, ESPERA_LIBERACION};
 use coral_api::auth::VerificadorJwt;
 use coral_api::config::Configuracion;
@@ -75,6 +75,7 @@ async fn ejecutar() -> Result<(), Box<dyn std::error::Error>> {
         ),
         bootstrap_admin_id: config.bootstrap_admin_id,
         casa_software: Some(servicio_casa_software),
+        decodificador_logo: DecodificadorLogo::default(),
     };
 
     let estado = AppState {

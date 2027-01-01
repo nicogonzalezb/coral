@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::http::{header, StatusCode};
 use chrono::{Duration as ChronoDuration, Utc};
-use coral_api::administracion::Administracion;
+use coral_api::administracion::{Administracion, DecodificadorLogo};
 use coral_api::app::{AppState, ESPERA_LIBERACION};
 use coral_infra::administracion::RepositorioAdministracion;
 use coral_infra::configuracion_emision::PostgresRepositorioConfiguracionEmision;
@@ -197,6 +197,7 @@ async fn iniciar_entorno_e2e(database_url: &str) -> (ContextoE2e, RecursosE2e) {
             )),
             bootstrap_admin_id: Some(admin_id),
             casa_software: None,
+            decodificador_logo: DecodificadorLogo::default(),
         }),
         espera_liberacion: ESPERA_LIBERACION,
     };

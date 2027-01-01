@@ -7,7 +7,7 @@ import { InvoiceDetail } from "../invoices/detail/invoice-detail";
 import { InvoiceForm } from "../invoices/form/invoice-form";
 import { ProviderHistory } from "../invoices/history/provider-history";
 import { InvoiceListPage } from "../invoices/list/invoice-list-page";
-import type { LogoFailure } from "../company-logo";
+import type { LogoMutations } from "../company-logo";
 import type { InvoiceList } from "../invoices/use-invoice-list";
 import { MatiasNextStep } from "../matias-next-step";
 import type { Navigation } from "./use-navigation";
@@ -19,8 +19,7 @@ export function CompanyWorkspace({
   list,
   navigation,
   justCreated,
-  logoFailure,
-  onLogoFailureChange,
+  logoMutations,
   onConnectionOpened,
 }: {
   company: Company;
@@ -29,8 +28,7 @@ export function CompanyWorkspace({
   list: InvoiceList;
   navigation: Navigation;
   justCreated: boolean;
-  logoFailure: LogoFailure | null;
-  onLogoFailureChange: (failure: LogoFailure | null) => void;
+  logoMutations: LogoMutations;
   onConnectionOpened: () => void;
 }) {
   const { view, selected } = navigation;
@@ -53,8 +51,7 @@ export function CompanyWorkspace({
         <CompanyScreen
           key={company.id}
           companyId={company.id}
-          logoFailure={logoFailure}
-          onLogoFailureChange={onLogoFailureChange}
+          logoMutations={logoMutations}
           onSaved={() => void refreshMe()}
         />
       </>

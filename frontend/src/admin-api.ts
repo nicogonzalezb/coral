@@ -59,8 +59,8 @@ const send = <T,>(path: string, method: string, body?: unknown) =>
   api<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
 
 export const getSetup = () => api<{ can_create_company: boolean }>("/setup");
-export const getAccountingRegimes = () =>
-  api<{ items: AccountingRegime[] }>("/catalogs/accounting-regimes");
+export const getAccountingRegimes = (environment: Environment) =>
+  api<{ items: AccountingRegime[] }>(`/catalogs/accounting-regimes?environment=${environment}`);
 export const createCompany = (data: CompanyData) =>
   send<CompanySettings>("/companies", "POST", data);
 export const getCompany = (id: string) => api<CompanySettings>(companyPath(id));

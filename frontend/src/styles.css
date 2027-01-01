@@ -528,6 +528,9 @@ small {
   border: 1px solid var(--color-neutral-400);
   background: #fff;
 }
+.form-controls {
+  display: contents;
+}
 .logo-actions {
   position: relative;
   display: flex;

@@ -1,12 +1,12 @@
-use coral_domain::administracion::{AmbientePublico, DatosEmpresa};
+use coral_domain::administracion::AmbientePublico;
 use coral_domain::{Ambiente, RolEmpresa};
 use coral_infra::administracion::{ErrorAdministracion, ResultadoAprovisionamiento};
 use coral_infra::facturacion::{ErrorCasaSoftware, ErrorProveedor, SolicitudSubcuenta};
 use uuid::Uuid;
 
 use super::pruebas::{
-    estado_token, nueva_empresa, nuevo_token, subcuenta, Busqueda, CandidatoVisto, EscenarioAdmin,
-    Registro, RespuestaCatalogo, CORREO, REGIMEN, SECRETO,
+    cambios_empresa, estado_token, nueva_empresa, nuevo_token, subcuenta, Busqueda, CandidatoVisto,
+    EscenarioAdmin, Registro, RespuestaCatalogo, CORREO, REGIMEN, SECRETO,
 };
 use super::{
     actualizar_empresa, consultar_regimenes_contables, crear_empresa, guardar_token,
@@ -578,11 +578,17 @@ async fn actualizar_empresa_solo_consulta_el_catalogo_si_el_regimen_cambia() {
         let mut escenario = EscenarioAdmin::nuevo();
         escenario.regimen_sin_validar = regimen_sin_validar;
         let (e, deps) = escenario.activar();
-        let datos = DatosEmpresa::from(nueva_empresa());
-        actualizar_empresa(&deps, e.empresa_id, e.actor.usuario_id, datos)
+        let cambios = cambios_empresa(AmbientePublico::Production);
+        actualizar_empresa(&deps, e.empresa_id, e.actor.usuario_id, cambios)
             .await
             .expect("actualizada");
         assert_eq!(e.llamadas(), esperadas);
+        let ambientes_esperados: &[Ambiente] = if regimen_sin_validar {
+            &[Ambiente::Produccion]
+        } else {
+            &[]
+        };
+        assert_eq!(e.ambientes_de_catalogo(), ambientes_esperados);
     }
 }
 
@@ -592,8 +598,8 @@ async fn un_regimen_fuera_del_catalogo_no_se_guarda() {
     escenario.regimen_sin_validar = true;
     escenario.catalogo = || Ok(Vec::new());
     let (e, deps) = escenario.activar();
-    let datos = DatosEmpresa::from(nueva_empresa());
-    let error = actualizar_empresa(&deps, e.empresa_id, e.actor.usuario_id, datos)
+    let cambios = cambios_empresa(AmbientePublico::Sandbox);
+    let error = actualizar_empresa(&deps, e.empresa_id, e.actor.usuario_id, cambios)
         .await
         .expect_err("fuera de catalogo");
     assert!(matches!(
@@ -606,7 +612,7 @@ async fn un_regimen_fuera_del_catalogo_no_se_guarda() {
 #[tokio::test]
 async fn el_catalogo_usa_el_ambiente_del_administrador_o_el_de_instalacion() {
     let (e, deps) = EscenarioAdmin::en_produccion().activar();
-    let regimenes = consultar_regimenes_contables(&deps, e.actor.usuario_id)
+    let regimenes = consultar_regimenes_contables(&deps, e.actor.usuario_id, None)
         .await
         .expect("administrador");
     assert_eq!(regimenes[0].code, REGIMEN);
@@ -615,10 +621,24 @@ async fn el_catalogo_usa_el_ambiente_del_administrador_o_el_de_instalacion() {
     let mut inicial = EscenarioAdmin::nuevo();
     inicial.rol = None;
     let (e, deps) = inicial.activar();
-    consultar_regimenes_contables(&deps, e.actor.usuario_id)
+    consultar_regimenes_contables(&deps, e.actor.usuario_id, None)
         .await
         .expect("usuario inicial");
     assert_eq!(e.ambientes_de_catalogo(), [Ambiente::Habilitacion]);
+}
+
+#[tokio::test]
+async fn el_catalogo_usa_el_ambiente_solicitado_antes_que_el_guardado() {
+    let (e, deps) = EscenarioAdmin::nuevo().activar();
+    for ambiente in [Ambiente::Produccion, Ambiente::Habilitacion] {
+        consultar_regimenes_contables(&deps, e.actor.usuario_id, Some(ambiente))
+            .await
+            .expect("administrador");
+    }
+    assert_eq!(
+        e.ambientes_de_catalogo(),
+        [Ambiente::Produccion, Ambiente::Habilitacion]
+    );
 }
 
 #[tokio::test]
@@ -627,7 +647,7 @@ async fn el_catalogo_se_niega_a_quien_no_administra() {
     facturador.rol = Some(RolEmpresa::Facturador);
     facturador.empresa_instalada = true;
     let (e, deps) = facturador.activar();
-    let error = consultar_regimenes_contables(&deps, e.actor.usuario_id)
+    let error = consultar_regimenes_contables(&deps, e.actor.usuario_id, None)
         .await
         .expect_err("facturador");
     assert!(matches!(
@@ -652,7 +672,7 @@ async fn el_catalogo_distingue_limite_de_indisponibilidad() {
         let mut escenario = EscenarioAdmin::nuevo();
         escenario.catalogo = catalogo;
         let (e, deps) = escenario.activar();
-        let error = consultar_regimenes_contables(&deps, e.actor.usuario_id)
+        let error = consultar_regimenes_contables(&deps, e.actor.usuario_id, None)
             .await
             .expect_err("catalogo");
         match segundos {

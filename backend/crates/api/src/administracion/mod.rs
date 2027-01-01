@@ -20,12 +20,14 @@ use uuid::Uuid;
 use crate::app::AppState;
 
 pub use coral_app::administracion::ServicioCasaSoftware;
+pub use logo::DecodificadorLogo;
 
 #[derive(Clone)]
 pub struct Administracion {
     pub repositorio: Arc<RepositorioAdministracion>,
     pub bootstrap_admin_id: Option<Uuid>,
     pub casa_software: Option<ServicioCasaSoftware>,
+    pub decodificador_logo: DecodificadorLogo,
 }
 
 impl Administracion {

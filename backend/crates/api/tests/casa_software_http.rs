@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::extract::{Request, State};
 use axum::http::{header, StatusCode};
 use axum::response::Response;
-use coral_api::administracion::{Administracion, ServicioCasaSoftware};
+use coral_api::administracion::{Administracion, DecodificadorLogo, ServicioCasaSoftware};
 use coral_infra::administracion::RepositorioAdministracion;
 use coral_infra::configuracion_emision::PostgresRepositorioConfiguracionEmision;
 use coral_infra::facturacion::{
@@ -236,6 +236,7 @@ impl Instalacion {
                     .con_casa_software(disponibilidad),
             ),
             bootstrap_admin_id: Some(inicial),
+            decodificador_logo: DecodificadorLogo::default(),
             casa_software: Some(ServicioCasaSoftware::nuevo(Arc::new(
                 fabrica.aprovisionador(),
             ))),

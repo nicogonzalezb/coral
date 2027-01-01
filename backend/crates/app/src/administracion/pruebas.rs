@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use coral_domain::administracion::{
-    AmbientePublico, DatosEmpresa, EmpresaDetalle, EstadoAprovisionamiento, EstadoToken,
-    ModoConexion, NuevaEmpresa, NuevoToken,
+    AmbientePublico, CambiosEmpresa, DatosEmpresa, EmpresaDetalle, EstadoAprovisionamiento,
+    EstadoToken, ModoConexion, NuevaEmpresa, NuevoToken,
 };
 use coral_domain::{Ambiente, Empresa, MembresiaEmpresa, RolEmpresa, UsuarioAutenticado};
 use coral_infra::administracion::{
@@ -220,6 +220,17 @@ pub fn nueva_empresa() -> NuevaEmpresa {
     .expect("empresa")
 }
 
+pub fn cambios_empresa(ambiente: AmbientePublico) -> CambiosEmpresa {
+    serde_json::from_value(json!({
+        "nit": NIT,
+        "dv": "8",
+        "legal_name": "Empresa Demo SAS",
+        "environment": ambiente,
+        "regime": REGIMEN,
+    }))
+    .expect("cambios")
+}
+
 #[async_trait]
 impl OperacionesAdministracion for EscenarioAdmin {
     async fn existe_empresa_instalada(&self) -> Result<bool, ErrorAdministracion> {
@@ -243,7 +254,7 @@ impl OperacionesAdministracion for EscenarioAdmin {
         &self,
         empresa_id: Uuid,
         actor_id: Uuid,
-        datos: DatosEmpresa,
+        cambios: CambiosEmpresa,
         validacion_regimen: ValidacionRegimen,
     ) -> Result<EmpresaDetalle, ErrorAdministracion> {
         self.exigir_acceso(empresa_id, actor_id)?;
@@ -256,7 +267,7 @@ impl OperacionesAdministracion for EscenarioAdmin {
             }
             ValidacionRegimen::EnCatalogo => self.anotar("actualizar_en_catalogo"),
         }
-        Ok(self.detalle(datos))
+        Ok(self.detalle(cambios.datos))
     }
 
     async fn estado_token(

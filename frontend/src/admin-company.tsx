@@ -9,7 +9,7 @@ import type {
   Environment,
 } from "./admin-api";
 import { LogoFailureNotice, LogoField, useCompanyLogo } from "./company-logo";
-import type { LogoFailure } from "./company-logo";
+import type { LogoChange, LogoFailure, LogoMutations } from "./company-logo";
 import { ErrorBox } from "./ui";
 
 const resolutionFields = [
@@ -36,27 +36,43 @@ const certificateNoticeText =
 const regimeHelpText =
   "El régimen indica cómo está clasificada tu empresa ante la DIAN para efectos de impuestos, en particular si es o no responsable de IVA. Este dato aparece en el RUT o te lo puede confirmar tu contador. Es distinto de las demás responsabilidades fiscales del RUT, que detallan obligaciones específicas como retención en la fuente o facturación electrónica.";
 
-function useAccountingRegimes() {
-  const [regimes, setRegimes] = useState<AccountingRegime[] | null>(null);
-  const [failed, setFailed] = useState(false);
+interface RegimeCatalog {
+  environment: Environment;
+  regimes: AccountingRegime[] | null;
+}
+
+function useAccountingRegimes(environment: Environment) {
+  const [catalog, setCatalog] = useState<RegimeCatalog | null>(null);
   useEffect(() => {
     let cancelled = false;
-    getAccountingRegimes()
-      .then(({ items }) => !cancelled && setRegimes(items))
-      .catch(() => !cancelled && setFailed(true));
+    setCatalog(null);
+    getAccountingRegimes(environment)
+      .then(({ items }) => !cancelled && setCatalog({ environment, regimes: items }))
+      .catch(() => !cancelled && setCatalog({ environment, regimes: null }));
     return () => {
       cancelled = true;
     };
-  }, []);
-  return { regimes, failed };
+  }, [environment]);
+  const settled = catalog?.environment === environment;
+  const regimes = settled ? catalog.regimes : null;
+  return { regimes, failed: settled && !regimes };
+}
+
+function describeUnlistedRegime(code: string, savedValue: string, catalogLoaded: boolean) {
+  if (!catalogLoaded) return `Valor actual: ${code}`;
+  return code === savedValue
+    ? `Valor anterior: ${code}`
+    : `No disponible en este ambiente: ${code}`;
 }
 
 function RegimeField({
+  environment,
   value,
   savedValue,
   error,
   onChange,
 }: {
+  environment: Environment;
   value: string;
   savedValue: string;
   error?: string;
@@ -67,9 +83,10 @@ function RegimeField({
   const helpId = useId();
   const errorId = useId();
   const loadErrorId = useId();
-  const { regimes, failed } = useAccountingRegimes();
-  const savedOutsideOptions =
-    savedValue !== "" && !regimes?.some((regime) => regime.code === savedValue);
+  const { regimes, failed } = useAccountingRegimes(environment);
+  const unlistedCodes = [...new Set([savedValue, value])].filter(
+    (code) => code !== "" && !regimes?.some((regime) => regime.code === code),
+  );
   const buttonRef = useRef<HTMLButtonElement>(null);
   const helpRef = useRef<HTMLDivElement>(null);
 
@@ -132,11 +149,11 @@ function RegimeField({
         onChange={(e) => onChange(e.target.value)}
       >
         <option value="">Sin especificar</option>
-        {savedOutsideOptions && (
-          <option value={savedValue}>
-            {regimes ? "Valor anterior" : "Valor actual"}: {savedValue}
+        {unlistedCodes.map((code) => (
+          <option key={code} value={code}>
+            {describeUnlistedRegime(code, savedValue, regimes !== null)}
           </option>
-        )}
+        ))}
         {regimes?.map((regime) => (
           <option key={regime.code} value={regime.code}>
             {regime.description}
@@ -243,17 +260,27 @@ function dataFrom(values: Values, logoUrl: string | null): CompanyData {
   };
 }
 
+function matchesSaved(data: CompanyData, company: CompanySettings) {
+  const saved = dataFrom(valuesFrom(company), company.logo_url);
+  return JSON.stringify(data) === JSON.stringify(saved);
+}
+
+type SavedHandler = (
+  company: CompanySettings,
+  logoFailure: LogoFailure | null,
+) => void | Promise<void>;
+
 export function CompanyScreen({
   companyId,
-  logoFailure,
-  onLogoFailureChange,
+  logoMutations,
   onSaved,
 }: {
   companyId: string | null;
-  logoFailure: LogoFailure | null;
-  onLogoFailureChange: (failure: LogoFailure | null) => void;
-  onSaved: (company: CompanySettings, logoFailure: LogoFailure | null) => void;
+  logoMutations: LogoMutations;
+  onSaved: SavedHandler;
 }) {
+  const logoInFlight = logoMutations.isInFlight(companyId);
+  const [awaitingEarlierWrite, setAwaitingEarlierWrite] = useState(logoInFlight);
   const [company, setCompany] = useState<CompanySettings | null>(null);
   const [loading, setLoading] = useState(companyId !== null);
   const [loadError, setLoadError] = useState("");
@@ -271,6 +298,12 @@ export function CompanyScreen({
       cancelled = true;
     };
   }, [companyId, attempt]);
+  useEffect(() => {
+    if (!awaitingEarlierWrite || logoInFlight) return;
+    setAwaitingEarlierWrite(false);
+    setLoading(companyId !== null);
+    setAttempt((current) => current + 1);
+  }, [awaitingEarlierWrite, logoInFlight, companyId]);
   if (loading)
     return (
       <div role="status" className="empty">
@@ -289,8 +322,8 @@ export function CompanyScreen({
   return (
     <CompanyForm
       company={company}
-      logoFailure={logoFailure}
-      onLogoFailureChange={onLogoFailureChange}
+      logoMutations={logoMutations}
+      awaitingEarlierWrite={awaitingEarlierWrite}
       onSaved={onSaved}
     />
   );
@@ -298,24 +331,24 @@ export function CompanyScreen({
 
 function CompanyForm({
   company,
-  logoFailure,
-  onLogoFailureChange,
+  logoMutations,
+  awaitingEarlierWrite,
   onSaved,
 }: {
   company: CompanySettings | null;
-  logoFailure: LogoFailure | null;
-  onLogoFailureChange: (failure: LogoFailure | null) => void;
-  onSaved: (company: CompanySettings, logoFailure: LogoFailure | null) => void;
+  logoMutations: LogoMutations;
+  awaitingEarlierWrite: boolean;
+  onSaved: SavedHandler;
 }) {
   const [current, setCurrent] = useState(company);
-  const currentLogoFailure =
-    logoFailure && logoFailure.companyId === current?.id ? logoFailure : null;
+  const currentLogoFailure = current && logoMutations.failureOf(current.id);
   const logo = useCompanyLogo(company?.id ?? null, currentLogoFailure);
   const [values, setValues] = useState(() => valuesFrom(company));
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [savedNotice, setSavedNotice] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const busy = saving || awaitingEarlierWrite;
   const [advancedOpen, setAdvancedOpen] = useState(company?.maticerts_account_id != null);
   const certificateAccountHelpId = useId();
   const input = (
@@ -343,27 +376,37 @@ function CompanyForm({
       )}
     </label>
   );
+  async function saveCompany(data: CompanyData, changesLogo: boolean) {
+    if (!current) return createCompany({ ...data, environment: "sandbox" });
+    if (changesLogo && matchesSaved(data, current)) return current;
+    return updateCompany(current.id, data);
+  }
+  async function saveWithLogo(data: CompanyData, change: LogoChange) {
+    const result = await saveCompany(data, true);
+    const failure = await logo.save(result.id, change);
+    logoMutations.setFailure(result.id, failure);
+    return { result, failure };
+  }
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    const logoUrl = logo.change?.kind === "remove" ? null : (current?.logo_url ?? null);
+    const { change } = logo;
+    const logoUrl = change?.kind === "remove" ? null : (current?.logo_url ?? null);
     const data = dataFrom(values, logoUrl);
     const goesLive = data.environment === "production" && current?.environment !== "production";
     if (goesLive && !window.confirm("Vas a configurar producción: las emisiones tendrán efectos fiscales. ¿Continuar?"))
       return;
-    setBusy(true);
+    setSaving(true);
     setError("");
     setFields({});
     setSavedNotice("");
     try {
-      const result = current
-        ? await updateCompany(current.id, data)
-        : await createCompany({ ...data, environment: "sandbox" });
-      const failure = await logo.save(result.id);
+      const { result, failure } = change
+        ? await logoMutations.track(current?.id ?? null, () => saveWithLogo(data, change))
+        : { result: await saveCompany(data, false), failure: null };
       setCurrent(result);
       setValues(valuesFrom(result));
       setSavedNotice(failure ? "" : "Empresa guardada.");
-      onLogoFailureChange(failure);
-      onSaved(result, failure);
+      await onSaved(result, failure);
     } catch (e) {
       setError((e as Error).message);
       if (e instanceof ApiError) {
@@ -371,16 +414,20 @@ function CompanyForm({
         if (e.fields.maticerts_account_id) setAdvancedOpen(true);
       }
     } finally {
-      setBusy(false);
+      setSaving(false);
     }
   }
-  async function retryLogo(companyId: string) {
-    setBusy(true);
+  async function retryLogo({ companyId, change }: LogoFailure) {
+    setSaving(true);
     setError("");
-    const failure = await logo.save(companyId);
-    onLogoFailureChange(failure);
+    setSavedNotice("");
+    const failure = await logoMutations.track(companyId, async () => {
+      const result = await logo.save(companyId, change);
+      logoMutations.setFailure(companyId, result);
+      return result;
+    });
     if (!failure) setSavedNotice("Logo actualizado.");
-    setBusy(false);
+    setSaving(false);
   }
   return (
     <form onSubmit={submit}>
@@ -403,7 +450,7 @@ function CompanyForm({
         <LogoFailureNotice
           failure={currentLogoFailure}
           busy={busy || logo.checking}
-          onRetry={() => void retryLogo(currentLogoFailure.companyId)}
+          onRetry={() => void retryLogo(currentLogoFailure)}
         />
       )}
       {savedNotice && (
@@ -412,96 +459,99 @@ function CompanyForm({
         </div>
       )}
       <EnvironmentNotice saved={current?.environment ?? null} />
-      <section className="form-section">
-        <div className="fields-grid">
-          {input("legal_name", "Razón social", "text", { required: true, maxLength: 200 })}
-          {input("nit", "NIT sin dígito de verificación", "text", {
-            required: true,
-            inputMode: "numeric",
-            pattern: "[1-9][0-9]{5,14}",
-          })}
-          {input("dv", "DV", "text", {
-            required: true,
-            inputMode: "numeric",
-            pattern: "[0-9]",
-            maxLength: 1,
-          })}
-          {current && (
-            <label>
-              Ambiente
-              <select
-                name="environment"
-                value={values.environment}
-                onChange={(e) => {
-                  setSavedNotice("");
-                  setValues((v) => ({ ...v, environment: e.target.value }));
-                }}
-              >
-                <option value="sandbox">Sandbox · pruebas</option>
-                <option value="production">Producción</option>
-              </select>
-            </label>
-          )}
-          {optionalFields.map(([key, label, type]) =>
-            key === "regime" ? (
-              <RegimeField
-                key={key}
-                value={values.regime}
-                savedValue={current?.regime ?? ""}
-                error={fields.regime}
-                onChange={(nextValue) => {
-                  setSavedNotice("");
-                  setValues((v) => ({ ...v, regime: nextValue }));
-                }}
-              />
-            ) : (
-              input(key, label, type)
-            ),
-          )}
-        </div>
-        <LogoField
-          logo={logo}
-          previousUrl={current?.logo_url ?? null}
-          serverError={fields.logo_url}
-          busy={busy}
-          onChanged={() => {
-            setSavedNotice("");
-            onLogoFailureChange(null);
-          }}
-        />
-        <details
-          className="advanced-options"
-          open={advancedOpen}
-          onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
-          onInvalid={(e) => {
-            e.currentTarget.open = true;
-          }}
-        >
-          <summary>Opciones avanzadas</summary>
+      <fieldset className="form-controls" disabled={busy}>
+        <section className="form-section">
           <div className="fields-grid">
-            {input("maticerts_account_id", "Cuenta de certificados (número)", "number", {
-              "aria-describedby": certificateAccountHelpId,
+            {input("legal_name", "Razón social", "text", { required: true, maxLength: 200 })}
+            {input("nit", "NIT sin dígito de verificación", "text", {
+              required: true,
+              inputMode: "numeric",
+              pattern: "[1-9][0-9]{5,14}",
             })}
+            {input("dv", "DV", "text", {
+              required: true,
+              inputMode: "numeric",
+              pattern: "[0-9]",
+              maxLength: 1,
+            })}
+            {current && (
+              <label>
+                Ambiente
+                <select
+                  name="environment"
+                  value={values.environment}
+                  onChange={(e) => {
+                    setSavedNotice("");
+                    setValues((v) => ({ ...v, environment: e.target.value }));
+                  }}
+                >
+                  <option value="sandbox">Sandbox · pruebas</option>
+                  <option value="production">Producción</option>
+                </select>
+              </label>
+            )}
+            {optionalFields.map(([key, label, type]) =>
+              key === "regime" ? (
+                <RegimeField
+                  key={key}
+                  environment={values.environment as Environment}
+                  value={values.regime}
+                  savedValue={current?.regime ?? ""}
+                  error={fields.regime}
+                  onChange={(nextValue) => {
+                    setSavedNotice("");
+                    setValues((v) => ({ ...v, regime: nextValue }));
+                  }}
+                />
+              ) : (
+                input(key, label, type)
+              ),
+            )}
           </div>
-          <p id={certificateAccountHelpId} className="small muted">
-            {certificateAccountHelpText}
-          </p>
-        </details>
-      </section>
-      <section className="form-section">
-        <div className="section-heading">
-          <div>
-            <div className="eyebrow">RESOLUCIÓN DE NUMERACIÓN</div>
-            <h2>Opcional hasta que vayas a emitir</h2>
+          <LogoField
+            logo={logo}
+            previousUrl={current?.logo_url ?? null}
+            serverError={fields.logo_url}
+            busy={busy}
+            onChanged={() => {
+              setSavedNotice("");
+              if (current) logoMutations.setFailure(current.id, null);
+            }}
+          />
+          <details
+            className="advanced-options"
+            open={advancedOpen}
+            onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+            onInvalid={(e) => {
+              e.currentTarget.open = true;
+            }}
+          >
+            <summary>Opciones avanzadas</summary>
+            <div className="fields-grid">
+              {input("maticerts_account_id", "Cuenta de certificados (número)", "number", {
+                "aria-describedby": certificateAccountHelpId,
+              })}
+            </div>
+            <p id={certificateAccountHelpId} className="small muted">
+              {certificateAccountHelpText}
+            </p>
+          </details>
+        </section>
+        <section className="form-section">
+          <div className="section-heading">
+            <div>
+              <div className="eyebrow">RESOLUCIÓN DE NUMERACIÓN</div>
+              <h2>Opcional hasta que vayas a emitir</h2>
+            </div>
+            <span className="small muted">Si llenas un campo, llénalos todos.</span>
           </div>
-          <span className="small muted">Si llenas un campo, llénalos todos.</span>
-        </div>
-        <div className="fields-grid">
-          {resolutionFields.map(([key, label, type]) =>
-            input(`resolution.${key}`, label, type, { required: hasResolution(values) }),
-          )}
-        </div>
-      </section>
+          <div className="fields-grid">
+            {resolutionFields.map(([key, label, type]) =>
+              input(`resolution.${key}`, label, type, { required: hasResolution(values) }),
+            )}
+          </div>
+        </section>
+      </fieldset>
       <p className="actions">
         <button className="btn btn-primary" disabled={busy || logo.checking}>
           {busy ? "Guardando…" : current ? "Guardar cambios" : "Crear empresa"}

@@ -129,6 +129,98 @@ impl From<NuevaEmpresa> for DatosEmpresa {
     }
 }
 
+fn resolucion_enviada<'de, D>(
+    deserializador: D,
+) -> Result<Option<Option<DatosResolucion>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::deserialize(deserializador).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CuerpoCambiosEmpresa {
+    nit: String,
+    dv: String,
+    legal_name: String,
+    environment: AmbientePublico,
+    #[serde(default)]
+    regime: Option<String>,
+    #[serde(default)]
+    logo_url: Option<String>,
+    #[serde(default)]
+    contact_email: Option<String>,
+    #[serde(default)]
+    contact_phone: Option<String>,
+    #[serde(default)]
+    contact_address: Option<String>,
+    #[serde(default)]
+    maticerts_account_id: Option<i64>,
+    #[serde(default)]
+    resolution: Option<DatosResolucion>,
+    #[serde(default, deserialize_with = "resolucion_enviada")]
+    credit_note_resolution: Option<Option<DatosResolucion>>,
+    #[serde(default, deserialize_with = "resolucion_enviada")]
+    debit_note_resolution: Option<Option<DatosResolucion>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "CuerpoCambiosEmpresa")]
+pub struct CambiosEmpresa {
+    pub datos: DatosEmpresa,
+    conserva_resolucion_nc: bool,
+    conserva_resolucion_nd: bool,
+}
+
+impl From<CuerpoCambiosEmpresa> for CambiosEmpresa {
+    fn from(cuerpo: CuerpoCambiosEmpresa) -> Self {
+        Self {
+            conserva_resolucion_nc: cuerpo.credit_note_resolution.is_none(),
+            conserva_resolucion_nd: cuerpo.debit_note_resolution.is_none(),
+            datos: DatosEmpresa {
+                nit: cuerpo.nit,
+                dv: cuerpo.dv,
+                legal_name: cuerpo.legal_name,
+                environment: cuerpo.environment,
+                regime: cuerpo.regime,
+                logo_url: cuerpo.logo_url,
+                contact_email: cuerpo.contact_email,
+                contact_phone: cuerpo.contact_phone,
+                contact_address: cuerpo.contact_address,
+                maticerts_account_id: cuerpo.maticerts_account_id,
+                resolution: cuerpo.resolution,
+                credit_note_resolution: cuerpo.credit_note_resolution.flatten(),
+                debit_note_resolution: cuerpo.debit_note_resolution.flatten(),
+            },
+        }
+    }
+}
+
+impl CambiosEmpresa {
+    pub fn validar(self) -> Result<Self, Vec<ErrorCampo>> {
+        Ok(Self {
+            datos: self.datos.validar()?,
+            ..self
+        })
+    }
+
+    pub fn aplicar_a(self, anterior: &DatosEmpresa) -> DatosEmpresa {
+        let mut datos = self.datos;
+        if self.conserva_resolucion_nc {
+            datos
+                .credit_note_resolution
+                .clone_from(&anterior.credit_note_resolution);
+        }
+        if self.conserva_resolucion_nd {
+            datos
+                .debit_note_resolution
+                .clone_from(&anterior.debit_note_resolution);
+        }
+        datos
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NuevoUsuario {

@@ -8,8 +8,10 @@ use super::{DependenciasAdministracion, ErrorCasoAdministracion};
 pub async fn consultar_regimenes_contables(
     deps: &DependenciasAdministracion,
     actor_id: Uuid,
+    ambiente_solicitado: Option<Ambiente>,
 ) -> Result<Vec<RegimenContable>, ErrorCasoAdministracion> {
-    let ambiente = resolver_ambiente_catalogo(deps, actor_id).await?;
+    let ambiente_actual = resolver_ambiente_catalogo(deps, actor_id).await?;
+    let ambiente = ambiente_solicitado.unwrap_or(ambiente_actual);
     let regimenes = cargar_catalogo(deps, actor_id, ambiente).await?;
     tracing::info!(
         target: "coral_api::administracion::catalogos",

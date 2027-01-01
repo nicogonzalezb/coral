@@ -8,7 +8,7 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 - `company_id` y `user_id` son UUID. El servidor valida membresía y rol en cada llamada.
 - Enums: `environment` = `sandbox` | `production`; `role` = `admin` | `facturador`; `tax_percent` = `"0"` | `"5"` | `"19"`; estado de factura = `draft` | `queued` | `submitting` | `authorized` | `rejected` | `unknown` | `validation_error` (ver «Estados de factura»).
 - Errores de administración: `{"code": "...", "detail": "..."}`. En `validation_failed`, `detail` es una lista `{loc, msg, allowed?}`.
-- Códigos: `unauthenticated`, `auth_unavailable`, `forbidden`, `not_found`, `validation_failed`, `bootstrap_not_allowed`, `company_already_exists`, `nit_in_use`, `nit_locked`, `environment_locked`, `token_must_be_removed`, `token_environment_mismatch`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `provider_rate_limited`, `casa_software_unavailable`, `logo_not_found`, `logo_empty`, `logo_too_large`, `logo_format_not_allowed`, `invoices_in_flight`, `user_already_member`, `last_active_admin`, `internal_error`.
+- Códigos: `unauthenticated`, `auth_unavailable`, `forbidden`, `not_found`, `validation_failed`, `bootstrap_not_allowed`, `company_already_exists`, `nit_in_use`, `nit_locked`, `environment_locked`, `token_must_be_removed`, `token_environment_mismatch`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `provider_rate_limited`, `casa_software_unavailable`, `logo_not_found`, `logo_empty`, `logo_too_large`, `logo_format_not_allowed`, `logo_busy`, `logo_upload_timeout`, `invoices_in_flight`, `user_already_member`, `last_active_admin`, `internal_error`.
 - Las rutas de facturas responden igual: `{"code": "...", "detail": "..."}`; en `validation_failed`, `detail` es la lista de campos.
 - Códigos de facturas: `not_found`, `forbidden`, `validation_failed`, `invalid_state`, `invoice_not_editable`, `content_locked`, `invoice_not_issuable`, `invoice_outdated`, `invoice_state_changed`, `emission_in_progress`, `idempotency_key_required`, `idempotency_key_invalid`, `idempotency_key_reused`, `provider_token_missing`, `provider_config_incomplete`, `token_invalid`, `token_nit_mismatch`, `provider_unavailable`, `internal_error`.
 
@@ -18,10 +18,10 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 |---|---|---|---|---|---|
 | `estado_instalacion` | `GET /setup` | — | `{can_create_company}` | autenticado | no |
 | `mi_perfil` | `GET /me` | — | usuario y empresas | autenticado | no |
-| `listar_regimenes_contables` | `GET /catalogs/accounting-regimes` | — | `{items: [{code, description}]}` | usuario inicial o admin | no |
+| `listar_regimenes_contables` | `GET /catalogs/accounting-regimes` | `environment` opcional (`sandbox` o `production`); sin él, el ambiente de la empresa | `{items: [{code, description}]}` | usuario inicial o admin | no |
 | `crear_empresa` | `POST /companies` | Empresa | Empresa con `id` | usuario inicial | sí |
 | `ver_empresa` | `GET /companies/{company_id}` | — | Empresa | admin | no |
-| `reemplazar_empresa` | `PUT /companies/{company_id}` | Empresa completa | Empresa | admin | sí |
+| `reemplazar_empresa` | `PUT /companies/{company_id}` | Empresa completa; las resoluciones de notas son opcionales (ver abajo) | Empresa | admin | sí |
 | `ver_logo` | `GET /companies/{company_id}/logo` | — | la imagen, con su `Content-Type` | admin | no, queda auditado |
 | `borrar_logo` | `DELETE /companies/{company_id}/logo` | — | 204 sin cuerpo | admin | sí |
 | `listar_usuarios` | `GET /companies/{company_id}/users` | — | `{items: [Usuario]}` | admin | no |
@@ -54,6 +54,8 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 | Archivo vacío | 422 `logo_empty` |
 | Más de 1 MiB (1.048.576 bytes) | 413 `logo_too_large` |
 | Contenido que no es PNG ni JPEG (incluido SVG), está truncado o no se puede decodificar, es un PNG animado, o mide más de 4096 píxeles por lado | 415 `logo_format_not_allowed` |
+| Otro logo en proceso | 429 `logo_busy` |
+| El archivo tarda más de 30 segundos en llegar | 408 `logo_upload_timeout` |
 | `GET` sin logo subido | 404 `logo_not_found` |
 
 - El tipo sale del contenido; el `Content-Type` y el nombre recibidos se ignoran. Se revisa la estructura y se decodifica la imagen completa antes de guardarla ([detalle](almacenamiento-logo.md#validación-del-archivo)). Una subida rechazada deja intacto el logo anterior.
@@ -71,13 +73,18 @@ El servidor MCP **no está construido**. Este documento fija qué endpoints ser�
 - La interfaz ya no pide `logo_url`: conserva el valor anterior al guardar otros datos o subir una imagen, y lo deja vacío cuando la persona quita el logo. Si había además un logo subido, borra ambos.
 - Al crear, la interfaz guarda primero la empresa y después sube la imagen. Si la subida falla, abre la empresa creada y permite reintentar solo el logo.
 
+### Resoluciones de notas en la empresa
+
+- En `PUT /companies/{company_id}`, omitir `credit_note_resolution` o `debit_note_resolution` conserva el valor guardado; `null` lo borra y un objeto lo reemplaza. Los demás campos opcionales se vacían si se omiten.
+- La interfaz no edita estas resoluciones, así que las omite. Así los rangos de 64 bits no pasan por los números de JavaScript, que pierden precisión por encima de 2^53 − 1.
+
 ### Regímenes de la empresa
 
 - **Catálogo elegido:** `GET /accounting-regime` de Matías (`tax_regime_id`, régimen contable), consultado a través del adaptador en `crates/infra` sin token ni `client_uuid`. Las opciones se guardan en memoria durante 5 minutos; al vencer se consulta de nuevo y, si el proveedor falla, no se usan las opciones vencidas.
 - **Valores verificados:** consulta pública en sandbox (`https://sandbox-api.matias-api.com/api/ubl2.1/accounting-regime`) y producción (`https://api-v2.matias-api.com/api/ubl2.1/accounting-regime`): `48` («Impuesto sobre las ventas – IVA») y `49` («No responsable de IVA»), ambos con `active: 1`. Solo se exponen y aceptan opciones activas; si el catálogo falla o viene vacío, no se inventan opciones.
 - **Valor estable en `regime`:** se guarda el código DIAN `code` (p. ej. `"48"`, `"49"`), no el `id` interno de Matías (puede variar por ambiente) ni la descripción.
 - **Diferencia frente a `GET /fiscal-regime`:** `/fiscal-regime` (`tax_level_id`) corresponde a responsabilidades fiscales (`O-13` Gran contribuyente, `O-15` Autorretenedor, `O-23` Agente de retención IVA, `O-47` Régimen simple de tributación, `R-99-PN` No aplica – Otros), un concepto distinto al régimen contable que queda fuera de `regime`.
-- **Validación y compatibilidad:** `POST /companies` y `PUT /companies/{company_id}` validan que un `regime` nuevo o modificado exista en las opciones activas del catálogo (de lo contrario responden `422 validation_failed` en `regime`). `null` sigue siendo válido. Un `PUT` puede conservar exactamente el valor previo de una empresa existente (incluso texto libre anterior) o borrarlo con `null`, aun si el proveedor no está disponible; la coincidencia se comprueba contra el valor almacenado en la misma transacción que escribe, sin contar espacios exteriores, y el valor almacenado queda intacto. Si falla la consulta al catálogo del proveedor, el endpoint responde `503 provider_unavailable` o `429 provider_rate_limited` sin inventar opciones.
+- **Validación y compatibilidad:** `POST /companies` y `PUT /companies/{company_id}` validan que un `regime` nuevo o modificado exista en las opciones activas del catálogo (de lo contrario responden `422 validation_failed` en `regime`). `null` sigue siendo válido. Si un `PUT` cambia `environment`, el `regime` se valida en el catálogo del ambiente de destino aunque no haya cambiado. Sin cambio de ambiente, un `PUT` puede conservar exactamente el valor previo de una empresa existente (incluso texto libre anterior) o borrarlo con `null`, aun si el proveedor no está disponible; la coincidencia se comprueba contra el valor almacenado en la misma transacción que escribe, sin contar espacios exteriores, y el valor almacenado queda intacto. Si falla la consulta al catálogo del proveedor, el endpoint responde `503 provider_unavailable` o `429 provider_rate_limited` sin inventar opciones.
 
 ## Conexión con Matías
 
